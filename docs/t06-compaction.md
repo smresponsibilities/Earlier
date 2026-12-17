@@ -1,0 +1,33 @@
+# T-06 compaction prototype
+
+This module accepts at most 120 already-owned WebP frames along with an idle
+permit. Nothing invokes it from capture or a browser alarm. No site access,
+manifest permissions, browser history, or browsing-data fixtures are involved.
+
+The media gate pins Mediabunny 1.66.8 as test tooling. The compaction module
+is not wired into the extension package yet. Encoding uses WebCodecs with
+16-pixel alignment, 4 fps, a two-second keyframe interval, and bounded
+backpressure. Mediabunny muxes VP9 Profile 0 WebM or AVC MP4 (fast start) and
+decodes first/middle/last samples for timestamp and dHash verification.
+Encoder configuration and permission to start do not establish that the
+hardware path ran; AV1 is deliberately not tried without a reliable hardware
+signal. Retrying in software never permits unverified output. A WebP strip uses
+16 sampled 320×200 tiles and is bounded to 80 KiB; failure leaves native frames.
+
+The publication seam requires immutable staging, SHA-256 readback and an atomic
+compare-and-swap over the segment revision plus frame mapping. A stale decision
+discards only uncommitted media. Ambiguous commit outcomes preserve files for
+reconciliation. **T-04 is not using this adapter and raw originals are never
+deleted by T-06.** Durable pointer recovery and source reclamation must be
+wired and verified before enabling automatic compaction.
+
+Gate 3 runs the 60-frame local scrolling fixture in Chromium on Linux and
+Windows, measures reduction and ten seek latencies, and uploads the sprite and
+an original/decoded/5× amplified diff. The gate asserts media correctness and
+positive savings; the 60% and 50 ms goals are reported rather than treated as
+hardware guarantees. Unit tests cover publication failure and pause. The
+software preference is not persisted across browser restarts in this slice.
+
+- [Mediabunny media sources](https://mediabunny.dev/guide/media-sources)
+- [Mediabunny media sinks](https://mediabunny.dev/guide/media-sinks)
+- [WebCodecs VideoEncoder](https://w3c.github.io/webcodecs/#videoencoder-interface)

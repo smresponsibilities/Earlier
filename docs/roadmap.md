@@ -1,0 +1,97 @@
+# Visual timeline extension — engineering roadmap
+
+Working codename: `daystrip-dev`. This is a local-first browser extension for reviewing your own browsing as visual segments and topic lanes. The demo uses only authored synthetic examples. Names shortlisted: Sortline, Dayskim, Skimline, Flipsheet. Drop Dayfold given the reported tracker/planner collision. The shortlist is not trademark clearance. Review the real interface after a 48-hour opt-in trial before choosing the public name. Keep branding in `packages/core/src/brand.ts` and `apps/extension/public/_locales/en/messages.json`; assert parity so changing the name never requires changing a storage key or browser ID.
+
+## Cross-cutting requirements
+
+- No capture, page extraction, or history import before separate, informed consent. No private/incognito or unknown-identity capture, no remote analytics, upload, favicon fetch, external CDN, or cloud sync. Strict CSP, local libraries, synthetic fixtures, and extension-attributable traffic checks; ordinary user browsing traffic is out of scope for the privacy assertion.
+- Chrome documents `activeTab` or `<all_urls>` for visible-tab screenshots. HTTP(S) match patterns alone are not a substitute. Preserve the no-`<all_urls>` constraint: MVP screenshots are deliberate toolbar/shortcut actions in the current foreground tab. Background screenshots are a deferred product decision, not a promised feature. Do not work around the browser permission model. Firefox requires a version supporting activeTab screenshot capture (126 or later).
+- Permissions are introduced at use: no required broad host grants; history and tab grouping optional where supported. Separate opt-in for history/metadata. Default to no body text; stage text extraction only after a distinct privacy review and granular site grant. A blocklisted URL is not the only way sensitive data can appear: page pixels and text can show private information on otherwise allowed pages. Show active state, meaningful controls, and clear revocation and deletion.
+- Fail closed at both capture boundaries: check site policy, stable window/tab ID, focus, navigation generation, URL and incognito/revocation again before any durable write. Skip absent, ambiguous, restricted, or changing context. Redact persisted query/fragment data by default; do not embed captured text fragments in outbound links by default.
+- Benchmarks in this document are acceptance targets on named fixtures, not measured results, store-compliance claims or timing guarantees. Record OS, browser, hardware, dataset, sample count and p95; report hardware coverage separately from hosted CI. Work one ticket at a time; status advances on evidence, not calendar dates. No deployment or store submission during foundation.
+
+## Epic 1 — Cross-browser foundation and pure core
+
+### T-01 · Workspace, target matrix, branding, CSP — next
+- Create a pinned pnpm workspace: pure TypeScript `packages/core`, boundary packages `media` and `storage`, Svelte 5 `packages/ui`, WXT `apps/extension`, and `apps/demo-site`. Keep feature work out of stubs.
+- Build Chrome, Edge, and Firefox MV3. Use `__MSG_extName__`/`__MSG_extDesc__` and stable Firefox dev ID; background shapes may differ. Keep Chromium-only offscreen out of Firefox and capability-gate other permissions. The brief listed tabs/storage/alarms/idle/unlimitedStorage plus optional history/tabGroups; defer unused privileged permissions rather than pre-grant them. Reject wildcard/file hosts. Strict `script-src 'self'; object-src 'self'; worker-src 'self'; connect-src 'none'` for extension pages; packaged workers, no inline/remote scripts. The scaffold must record nothing.
+- Use Vitest and `WxtVitest()`/fake browser; typecheck, lint, check all emitted manifests, build all targets and package Firefox. Keep service worker below 40 KiB gzipped and keep UI/media out of it. Inspect generated manifest/entrypoint differences in the job summary. Gate 1 Linux and Windows; actually load browsers before claiming runtime parity.
+
+### T-02 · dHash and privacy policy
+- Luma sample to 9×8 using coefficients .299/.587/.114, compare each adjacent pair into 64 bits, and implement Hamming distance with XOR/popcount. Validate sizes and malformed inputs.
+- Pure pre-capture policy: opt-in and active session, incognito, non-HTTP(S), browser stores, sensitive auth/checkout/2FA/password-manager/banking/tax presets, exact/wildcard subdomain or explicit allowlist, pause expiry. Normalize hostname/punycode, parse paths rather than matching entire raw URLs, precompile domain sets and pattern rules. Check again before persistence and discard bytes on redirects or uncertain state.
+- Gate 2: 120+ table/fuzz cases and synthetic RGBA fixtures, identical hash distance 0, cursor ≤2 and scroll ≥14 for specified fixtures only. Evaluate 0.05 ms policy target without brittle CI thresholds. `inspect:dhash` renders paired keep/drop images and distances.
+
+### T-03 · Segments, topics, offline search
+- Deterministic boundaries: idle >8m, local midnight, 45m cap; a lineage-breaking switch with >90s dwell and cosine <.12 can split. Attach <90s allowed chat/music/mail detours to parent; never exempt privacy. Organize day/week using domain and cleaned title/heading similarity with Coding & Docs, Research, Design, Shopping, Comms and Media buckets.
+- Rename, merge, split at frame, pin, hide domain. Maintain IDs, frame ordering, shard membership, and no orphans. BM25 weights title/headings/domain-URL/text = 3/2/1.8/1, prefix and domain/after/before/pinned/bucket operators, script-aware tokenization with CJK/Devanagari fixtures; optional text only. Monthly shards and incremental vectors; bind date parsing to documented timezone behavior.
+- Gate 2: 500-event GitHub/chat/docs/video/flight fixture; 10 ms/event and 60 ms/10k frames targets. `inspect:segments` writes raw trace, timeline and topic lanes. Merge/split/rename round-trip invariants.
+
+## Epic 2 — Storage and media
+
+### T-04 · OPFS binary vault and batched IndexedDB
+- v1 IDB metadata: frames (day+time, segment, domain, URL), segments (day+start, status, pinned), search_shards, settings, rules. Images/video/sprites in OPFS, not IDB. One dedicated storage worker owns sync handles; UI uses immutable finalized files via `getFile()`. Transfer ArrayBuffers.
+- Write, flush, close and verify generation files before committing metadata last. Use feature-detected moves or an immutable-generation journal, not assumed portable atomic rename. Never await OPFS/fetch/bitmap work inside an IDB transaction. Use getAll/bounded indexes and benchmark relaxed durability only where recovery permits it; confirm deletion and expiry with crash recovery. Feature-probe persist/estimate; on quota evict oldest unpinned only, preserve pins or pause with a visible storage warning.
+- Gate 3: 200 writes + concurrent reads, quota, eviction/retry, zero dangling committed references, recover orphans; p95 <25 ms target. Storage debug page displays counts, types, bytes, persistence and integrity check.
+
+### T-05 · Chromium/Firefox bridge and two-pass image filtering
+- Chromium single-flight offscreen startup with context detection and workers/blob reason as appropriate; page uses runtime messaging, background owns browser APIs. Firefox worker/event-page adapter with tested named fallback. Do not design around a version-only convenience API.
+- Decode JPEG data URL locally without fetch under `connect-src 'none'`. Downsample 9×8, hash, and skip same-URL distance ≤4 before a full frame decode/encode. Encode unique frame to WebP at width ≤1280, even height, quality .72; reuse bounded canvases, close all bitmaps, and serialize shared buffers. Scope session dedup state to tab/navigation identity without persisting private content.
+- Gates 3/4/5: ten simultaneous startup calls, 300 captures across suspension/restart, hash cross-engine comparisons with deterministic fixtures; heap/bitmap traces and <15 ms processing target. No claim that browser-level downsampling avoids internal decoder work.
+
+### T-06 · Compaction and hover sprites
+- Probe encoder+decoder and prove a round trip: VP9 profile 0 WebM, then AVC/H.264 MP4 fast start, then AV1 only when actual execution indicates a usable hardware path; `isConfigSupported` alone never proves hardware. Fall back to native WebP if unsupported or repeated failure; software retry after evidence of failure.
+- Align video dimensions to multiples of 16 where appropriate, 4 fps, keyframe every two seconds, ≤4 queued frames, close frames in finally, yield every eight frames. Only compact in allowed idle time, cancel on pause and preserve source on errors. Pack 12–20 sampled 320×200 tiles into a WebP sprite strip; keep native playback out of hover.
+- Before marking compaction committed, verify decoded first/mid/last dHash ≤6 and old/new index parity; preserve raw frames until durable pointer update and recovery pass. Gate 3 Linux/Windows: 60-frame trace, 60% size reduction target, 10 seeks <50 ms p95 target, sprite <80 KiB target, injected errors and zero frame loss. Upload original/decoded/5× diff and sprite; log hardware and fallback.
+
+## Epic 3 — Capture and interaction
+
+### T-07 · Capture coordinator and scoped hints
+- MVP: explicit active-tab screenshot gesture, opt-in, active idle state, verified foreground, policy before any browser capture, after capture and before persistence, rate ≤1 call/1.5s, JPEG 85, bounded transient handling without logging sensitive URLs. No silent background screenshots. Store an opener lineage reference only when authorized.
+- If separately approved and granted: sub-4 KiB document-idle page helper, strip campaign params, extract title/H1–H3, optional 600–1200 chars viewport text plus scroll percentage. Exclude forms, editable areas, private frames, auth/payment, scripts/nav/footer; evaluate sensitive page contexts, not just fields. SPA settle 900 ms, >40% viewport delta settle 1200 ms, signals no more than every four seconds; passive listeners and bounded idle work. Do not retain optional jump anchors without clear consent.
+- Gates 4/5: local fixture article, SPA, login, checkout, infinite scroll and idle; rapidly switch 15 tabs, verify no blocked/racing frames and no password text. Debug last 50 decisions by reason/size only. Automated test examples must distinguish gesture-gated behavior from deferred features.
+
+### T-08 · Visual onboarding and optional seven-day history
+- Fresh install opens welcome once and cannot record. Four screens: interactive packaged 12-frame sprite (45 KiB target), optional seven-day history (≤2,000 metadata visits; never render past screenshots), privacy controls with private exclusion locked and 7/14/30-day retention, then browser-aware pin/shortcut/start with explicit opt-in. Link optional imports. Explain local storage and acknowledge denied permissions.
+- Hydrate in bounded batches with processing progress; handle history revocation/removal; do not hide app-specific deletion behind browser permission. Gates 4/5/6 test zero pre-opt-in frames, scrub and seed history grouping, blocked domain, permission denial, and light/dark contact sheets. 25 visits <300 ms and 2,000 across batches <250 ms are targets subject to measurement.
+
+### T-09 · Overview, simulator theater and restore
+- Svelte full tab and optional side panel: proportional Day Ribbon, Timeline vs Organized switcher, virtualized cards with range, title, bucket, local badges/counts, collapsible detours, hover sprite canvas, accessible keyboard seeking. Theater plays selected segment at 2/4/8/16× with idle gaps, timeline, optional excerpt and Copy Standup Markdown. Rename/merge/split/pin/delete persist.
+- One-click jump uses canonical safe URL and optional scoped scroll fallback, separate opt-in for text fragments. Restore deduped opened links with optional group support/fallback window; confirm above 12 tabs. No remote favicons. Use rAF pointer coalescing, close bitmaps on eviction, max 28 cache entries, target six mounted cards and 60 fps.
+- Gates 4/6: hover pixels and timestamp, view regrouping, edit persistence, offline search highlight, jump ±5% on suitable fixtures, light/dark visuals.
+
+### T-10 · Popup, Tab Parachute and import
+- Status + active summary/scrub, overview, pause 15m/1h/today (also stop compaction), exclude site, Forget Last 15m/Wipe Domain. Avoid opening multiple readers to display counts. Target <25 KiB gzipped and <80 ms first paint.
+- User-initiated sweep: show tabs and confirm; permission/legal context check; persist and verify a recovery record before any tab closes. Preserve pinned/unsaved or uncertain tabs by default; handle partial closing and offer restore. No silent tab closes. Parse OneTab pipe text, Session Buddy JSON/CSV, and Toby JSON with bounded size, malformed-entry feedback, safe URLs, dedup and pinned output.
+- Gates 2/4/5: imports, immediate pause, durable frame/index deletion in <500 ms target, recover and restore after sweep; popup screenshots/profile.
+
+## Epic 4 — Reliability, privacy evidence and release
+
+### T-11 · Prune/recovery/portable backups/zero-network proof
+- Best-effort maintenance every six hours, prune in groups of five, age/size/pin policy, temporary generation cleanup and IDB/OPFS reconciliation. Optional local weekly metadata backup <500 KiB target and explicit timelapse exports. Be clear what blur does and doesn't protect; validate imports as untrusted input.
+- Gate 4/7: extension-attributable outbound detection across page/worker lifecycles, deterministic loopback-only fixtures and a deliberately failing negative control, crash during compaction, 500-frame heap slope soak. Test storage intact after crash before retry. CI summary: external extension traffic, orphan count, crash recovery, heap delta; don't log browsing data or claim the browser never uses the Internet.
+
+### T-12 · Interactive demo and reproducible releases
+- Same Svelte overview in zero-install site with 4 authored sample reels/sprites, <1.2 MB total target, theater lazy. Publish evidence-backed comparison pages for Toby, OneTab/Session Buddy, Dayflow on Windows, and Better History/TraceMind, with policy and verify-local guide. No blanket claims about competitor behavior.
+- Five 1280×800 screenshots, silent 15s clip, AMO reproducibility docs, Firefox source ZIP rebuild in clean container, tag-only CycloneDX SBOM. Validate Lighthouse 98+ target across categories on pinned runner and check desktop/mobile; get store-specific assent before submitting Chrome Web Store, AMO or Edge Add-ons. Gates 1 and 6.
+
+## CI, scripts and sequencing
+
+| Gate | Evidence | Commands |
+| --- | --- | --- |
+| 1 | Linux + Windows, frozen dependencies, lint/typecheck, three outputs, Firefox packaging and manifest diff | `pnpm check:all`, `pnpm build:chrome`, `pnpm build:edge`, `pnpm build:firefox`, `pnpm zip:firefox` |
+| 2 | Deterministic pure core and generated fixture imagery | `pnpm test:unit`, `pnpm inspect:dhash`, `pnpm inspect:segments` |
+| 3 | Real Chromium media/OPFS on Linux + Windows, preserved test artifacts | `pnpm test:browser-media`, `pnpm inspect:compression` |
+| 4 | Playwright bundled Chromium MV3 persistent context, Linux + Windows | `pnpm test:e2e:chromium`, `pnpm test:e2e:ui` |
+| 5 | Firefox WebDriver BiDi + verified `installExtension`, Linux | `pnpm test:e2e:firefox` |
+| 6 | Screenshots/visual review, tagged fixture manifests | Browser-specific visual suites |
+| 7 | Crash, soak, privacy and integrity reports | Dedicated privacy/recovery job |
+
+Days 1–3: T-01/02/03; Days 4–6: T-04/05 and gesture-only T-07 + thin T-09, then 48 hours of deliberate dogfooding; Days 7–10: T-06/08/09/10; Days 11–14: T-11/12, privacy review, evidence and launch readiness. No deadline is promised. T-01 establishes Gate 1 and starts Gate 2; later commands belong to their tickets.
+
+### Primary references
+
+- [WXT unit tooling](https://wxt.dev/guide/essentials/unit-testing), [Chrome extensions reference](https://developer.chrome.com/docs/extensions/reference/api), [Chrome policy update](https://developer.chrome.com/blog/cws-policy-updates-2026).
+- [Chrome tabs](https://developer.chrome.com/docs/extensions/reference/api/tabs), [Firefox captureVisibleTab](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabs/captureVisibleTab), [offscreen](https://developer.chrome.com/docs/extensions/reference/api/offscreen), [storage](https://developer.chrome.com/docs/extensions/reference/api/storage), [history](https://developer.chrome.com/docs/extensions/reference/api/history).
+- [Sync file handles](https://developer.mozilla.org/en-US/docs/Web/API/FileSystemSyncAccessHandle), [Mediabunny](https://mediabunny.dev/), [source](https://github.com/Vanilagy/mediabunny), [WebCodecs](https://developer.mozilla.org/en-US/docs/Web/API/WebCodecs_API), [VideoEncoder](https://developer.mozilla.org/en-US/docs/Web/API/VideoEncoder).
+- [Playwright extension tests](https://playwright.dev/docs/chrome-extensions), [WebdriverIO Web Extensions](https://webdriver.io/docs/extension-testing/web-extensions), [Vitest Browser Mode](https://vitest.dev/guide/browser/), [Vitest Playwright provider](https://vitest.dev/config/browser/playwright).

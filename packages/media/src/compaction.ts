@@ -23,11 +23,12 @@ function context(w:number,h:number) {
 }
 function digest(image: CanvasImageSource) {
   const sample=context(9,8);
+  sample.ctx.imageSmoothingQuality='high';
   sample.ctx.drawImage(image,0,0,9,8);
   return computeDHash64(sample.ctx.getImageData(0,0,9,8).data,9,8);
 }
 async function produce(moments: readonly RawMoment[], pick: Pick, preference: Preference, w:number,h:number, permit:IdlePermit) {
-  const config:VideoEncoderConfig={codec:pick.full,width:w,height:h,bitrate:500_000,framerate:4,
+  const config:VideoEncoderConfig={codec:pick.full,width:w,height:h,bitrate:1_200_000,framerate:4,
     latencyMode:'realtime',hardwareAcceleration:preference,...(pick.codec==='avc'?{avc:{format:'avc' as const}}:{})};
   const encode=await VideoEncoder.isConfigSupported(config);
   const decode=await VideoDecoder.isConfigSupported({codec:pick.full,codedWidth:w,codedHeight:h});
@@ -80,7 +81,7 @@ async function produce(moments: readonly RawMoment[], pick: Pick, preference: Pr
     throw error;
   } finally {if(encoder && encoder.state!=='closed') encoder.close();}
 }
-async function verify(blob:Blob,moments:readonly RawMoment[],permit:IdlePermit) {
+async function verify(blob:Blob,moments:readonly RawMoment[],w:number,h:number,permit:IdlePermit) {
   const input=new Input({source:new BlobSource(blob),formats:ALL_FORMATS});
   try {
     const track=await input.getPrimaryVideoTrack();
@@ -96,10 +97,11 @@ async function verify(blob:Blob,moments:readonly RawMoment[],permit:IdlePermit) 
         if(Math.abs(frame.timestamp-i/4)>0.001) throw new Error('Decoded frame timestamp mismatch');
         const src=await createImageBitmap(moments[i]!.webp);
         try {
-          const preview=context(320,200);
-          frame.draw(preview.ctx,0,0,320,200);
-          const distance=hammingDistance64(digest(src),digest(preview.cvs));
-          if(distance>6) throw new Error('Decoded dHash exceeds tolerance');
+          const preview=context(w,h), reference=context(w,h);
+          frame.draw(preview.ctx,0,0,w,h);
+          reference.ctx.drawImage(src,0,0,w,h);
+          const distance=hammingDistance64(digest(reference.cvs),digest(preview.cvs));
+          if(distance>6) throw new Error('Decoded dHash exceeds tolerance: '+distance+' at '+i);
           distances.push(distance);
         } finally {src.close();}
       } finally {frame.close();}
@@ -138,7 +140,7 @@ export async function compactMoments(moments:readonly RawMoment[],permit:IdlePer
   for(const pick of PICKS) for(const preference of (preferSoftware?['prefer-software']:['no-preference','prefer-software']) as Preference[]) {
     try {
       const media=await produce(moments,pick,preference,w,h,permit);
-      const deltas=await verify(media,moments,permit);
+      const deltas=await verify(media,moments,w,h,permit);
       const {sprite,spriteFrames}=await strip(moments,permit);
       if(media.size+sprite.size>=moments.reduce((sum,moment)=>sum+moment.webp.size,0)) {noSavings=true;onAttempt?.({codec:pick.codec,preference,result:'no-savings'});continue;}
       assertIdle(permit);

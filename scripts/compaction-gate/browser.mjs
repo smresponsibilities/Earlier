@@ -31,7 +31,9 @@ try {
   const {ALL_FORMATS,BlobSource,Input,VideoSampleSink}=await import('/mediabunny.mjs');
   const source=new OffscreenCanvas(320,600);
   const ctx=source.getContext('2d');
-  ctx.fillStyle='#e7ddcc';ctx.fillRect(0,0,320,600);
+  const background=ctx.createLinearGradient(0,0,320,0);
+  background.addColorStop(0,'#f0e8d8');background.addColorStop(.68,'#baad90');background.addColorStop(1,'#f3ece0');
+  ctx.fillStyle=background;ctx.fillRect(0,0,320,600);
   let seed=753;
   for(let i=0;i<8000;i++){
    seed=(1664525*seed+1013904223)>>>0;

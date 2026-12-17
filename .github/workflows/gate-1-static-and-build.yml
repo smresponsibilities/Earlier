@@ -34,8 +34,13 @@ jobs:
             cat "apps/extension/.output/$browser-mv3/manifest.json" >> "$GITHUB_STEP_SUMMARY"
             printf '\n\x60\x60\x60\n\n' >> "$GITHUB_STEP_SUMMARY"
           done
+      - name: Stage Firefox ZIPs
+        shell: bash
+        run: |
+          mkdir -p ci-artifacts/firefox
+          cp apps/extension/.output/*.zip ci-artifacts/firefox/
       - uses: actions/upload-artifact@v6
         with:
           name: firefox-packages-${{ runner.os }}
-          path: apps/extension/.output/*.zip
+          path: ci-artifacts/firefox/*.zip
           if-no-files-found: error

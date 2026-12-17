@@ -42,3 +42,11 @@ After screenshot acquisition, a future adapter must supply a fresh trusted
 context and current policy to `verifyAfterCapture` before writing anything;
 rejection means discard the buffer. T‑02 adds no acquisition, storage, or
 browser integration.
+
+## License
+
+Earlier’s original source code is licensed under the [GNU Affero General Public
+License, version 3 only](LICENSE) (`AGPL-3.0-only`). Third-party material remains
+under its own terms. The license does not grant permission to use the Earlier
+name, logo, or other artwork as branding for a fork. See [branding and
+attribution](TRADEMARKS.md).

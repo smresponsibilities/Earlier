@@ -17,15 +17,16 @@ signal. Retrying in software never permits unverified output. A WebP strip uses
 The publication seam requires immutable staging, SHA-256 readback and an atomic
 compare-and-swap over the segment revision plus frame mapping. A stale decision
 discards only uncommitted media. Ambiguous commit outcomes preserve files for
-reconciliation. **T-04 is not using this adapter and raw originals are never
-deleted by T-06.** Durable pointer recovery and source reclamation must be
-wired and verified before enabling automatic compaction.
+reconciliation. An isolated compaction worker shares the T-04 Web Lock namespace, writes actual
+OPFS files, validates ordered immutable source generations before an abortable
+strict IndexedDB transaction, and reopens and rehashes the assets on inspection.
+**Raw originals are never deleted by T-06.** Automatic reclamation of old reel
+and strip generations, source reclamation, and capture/UI integration are deferred.
 
 Gate 3 runs the 60-frame local scrolling fixture in Chromium on Linux and
 Windows, measures reduction and ten seek latencies, and uploads the sprite and
-an original/decoded/5× amplified diff. The gate asserts media correctness and
-positive savings; the 60% and 50 ms goals are reported rather than treated as
-hardware guarantees. Unit tests cover publication failure and pause. The
+an original/decoded/5× amplified diff. The gate asserts at least 60% savings and a 50 ms seek goal on the named
+fixture, not on every device or real capture. Unit tests cover publication failure and pause. The
 software preference is not persisted across browser restarts in this slice.
 
 - [Mediabunny media sources](https://mediabunny.dev/guide/media-sources)

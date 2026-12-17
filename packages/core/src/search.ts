@@ -100,11 +100,14 @@ class Shard {
     let low = 0, high = terms.length;
     while (low < high) {
       const middle = (low + high) >>> 1;
-      if (terms[middle] < prefix) low = middle + 1; else high = middle;
+      // middle is strictly below terms.length while low < high.
+      if (terms[middle]! < prefix) low = middle + 1; else high = middle;
     }
     const result: string[] = this.postings.has(prefix) ? [prefix] : [];
-    for (; low < terms.length && terms[low].startsWith(prefix) && result.length < 48; low++) {
-      if (terms[low] !== prefix) result.push(terms[low]);
+    for (; result.length < 48; low++) {
+      const candidate = terms[low];
+      if (!candidate?.startsWith(prefix)) break;
+      if (candidate !== prefix) result.push(candidate);
     }
     return result;
   }

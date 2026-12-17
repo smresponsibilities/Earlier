@@ -33,7 +33,13 @@ export function tokenize(input: string): string[] {
     if (NO_SPACE.test(word)) {
       const units = word.match(/[\p{L}\p{N}]\p{M}*/gu) ?? [];
       if (units.length < 2) terms.push(word);
-      else for (let i = 1; i < units.length; i++) terms.push(units[i - 1] + units[i]);
+      else {
+        let previous: string | undefined;
+        for (const unit of units) {
+          if (previous !== undefined) terms.push(previous + unit);
+          previous = unit;
+        }
+      }
     } else terms.push(word);
   }
   return terms;
@@ -78,6 +84,11 @@ function overlap(a: Vector, b: Vector, weight: (term: string) => number): number
 }
 type MutableSegment = { id: string; title: string; frames: Visit[]; detours: Visit[]; pinned: boolean };
 function compareFrames(a: Visit, b: Visit): number { return a.at - b.at || (a.id < b.id ? -1 : a.id === b.id ? 0 : 1); }
+function firstFrame(segment: Segment): Visit {
+  const frame = segment.frames[0];
+  if (!frame) throw new Error('Expected a nonempty segment: ' + segment.id);
+  return frame;
+}
 const snapshot = (s: MutableSegment): Segment => ({ ...s, frames: [...s.frames], detours: [...s.detours] });
 
 /** Incremental deterministic segmentation with active-document frequency statistics. */
@@ -104,7 +115,7 @@ export class SegmentClusterer {
     const previous = this.last;
     const boundary = !active || !previous || previous.day !== frame.day ||
       frame.at - (previous.at + previous.dwellMs) > MAX_IDLE ||
-      frame.at - active.frames[0].at >= MAX_SEGMENT;
+      frame.at - firstFrame(active).at >= MAX_SEGMENT;
     const lastMain = active?.frames.at(-1);
     const detour = !boundary && lastMain && lastMain.tabId !== frame.tabId && frame.dwellMs < DETOUR_MAX &&
       (classify(frame) === 'Comms' || classify(frame) === 'Media');
@@ -151,13 +162,14 @@ export interface TopicLane { readonly id: string; readonly bucket: Bucket; reado
 export class TopicOrganizer {
   organize(segments: readonly Segment[]): TopicLane[] {
     const lanes: { id: string; bucket: Bucket; segments: Segment[]; terms: Set<string> }[] = [];
-    for (const segment of [...segments].sort((a, b) => compareFrames(a.frames[0], b.frames[0]))) {
+    for (const segment of [...segments].sort((a, b) => compareFrames(firstFrame(a), firstFrame(b)))) {
       const counts = new Map<Bucket, number>();
       for (const frame of segment.frames) {
         const bucket = classify(frame);
         counts.set(bucket, (counts.get(bucket) ?? 0) + Math.max(frame.dwellMs, 1));
       }
-      const bucket = [...counts].sort((a, b) => b[1] - a[1])[0][0];
+      const bucket = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (!bucket) throw new Error('Expected a nonempty segment: ' + segment.id);
       const terms = new Set(tokenize([segment.title, ...segment.frames.map(describe)].join(' ')));
       let best: typeof lanes[number] | undefined;
       let score = 0.15;
@@ -207,8 +219,8 @@ export class SegmentEditor {
   splitSegmentAtFrame(id: string, frameId: string): string {
     const a = this.get(id);
     const index = a.frames.findIndex(frame => frame.id === frameId);
-    if (index < 1) throw new Error('Split must leave a frame on both sides');
     const point = a.frames[index];
+    if (index < 1 || !point) throw new Error('Split must leave a frame on both sides');
     let newId = id + ':' + point.id;
     while (this.items.some(item => item.id === newId)) newId += ':split';
     this.replace(id, { ...a, frames: a.frames.slice(0, index), detours: a.detours.filter(frame => compareFrames(frame, point) < 0) });
@@ -222,7 +234,7 @@ export class SegmentEditor {
     else this.hidden.delete(host);
   }
   segments(): Segment[] {
-    return [...this.items].sort((a, b) => compareFrames(a.frames[0], b.frames[0])).map(item => ({
+    return [...this.items].sort((a, b) => compareFrames(firstFrame(a), firstFrame(b))).map(item => ({
       ...item, frames: [...item.frames], detours: [...item.detours]
     }));
   }
@@ -231,8 +243,9 @@ export class SegmentEditor {
     const keeps = (frame: Visit): boolean => !hidden.some(domain => hostIs(hostname(frame.url), domain));
     return this.segments().flatMap(item => {
       const frames = item.frames.filter(keeps);
-      if (!frames.length) return [];
-      const title = keeps(item.frames[0]) ? item.title : frames[0].title || hostname(frames[0].url);
+      const firstVisible = frames[0];
+      if (!firstVisible) return [];
+      const title = keeps(firstFrame(item)) ? item.title : firstVisible.title || hostname(firstVisible.url);
       return [{ ...item, title, frames, detours: item.detours.filter(keeps) }];
     });
   }

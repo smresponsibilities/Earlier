@@ -38,6 +38,11 @@ export async function publishReel(db:IDBDatabase,vault:FileSystemDirectoryHandle
     spriteFrames.some((n,i)=>!Number.isInteger(n)||n<0||n>=snapshot.sources.length||(i>0&&n<=spriteFrames[i-1]!))||
     !['vp9','avc'].includes(codec)||!(reel instanceof ArrayBuffer)||!(strip instanceof ArrayBuffer)||
     !reel.byteLength||reel.byteLength>32*1024*1024||!strip.byteLength||strip.byteLength>80*1024)throw new Error('Invalid compaction proof');
+  const videoMagic=new Uint8Array(reel,0,Math.min(reel.byteLength,8));
+  const stripMagic=new Uint8Array(strip,0,Math.min(strip.byteLength,12));
+  const ascii=(data:Uint8Array,start:number,end:number)=>String.fromCharCode(...data.slice(start,end));
+  if(ascii(stripMagic,0,4)!=='RIFF'||ascii(stripMagic,8,12)!=='WEBP'||
+    (codec==='vp9' ? ![0x1a,0x45,0xdf,0xa3].every((x,i)=>videoMagic[i]===x) : ascii(videoMagic,4,8)!=='ftyp')) throw new Error('Compaction container signature mismatch');
   checkSignal(signal);
   const directory=await vault.getDirectoryHandle('compactions',{create:true});
   const staged:string[]=[];

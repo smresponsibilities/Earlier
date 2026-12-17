@@ -1,8 +1,12 @@
 import { commit, DIRECTORY, openVault, readRequest } from './vault.ts';
+import { compactBefore, loadMonth, saveBase, SEARCH_STORES } from './search-storage.ts';
+import type { Change } from './search-storage.ts';
 import type { Draft, Frame, Segment } from './vault.ts';
 
 type Input =
   | { kind: 'put'; frame: Draft; buffer: ArrayBuffer }
+  | { kind: 'putBatch'; frames: { frame: Draft; buffer: ArrayBuffer }[]; durability?: 'strict' | 'relaxed' }
+  | { kind: 'forget'; day: string; after: number; before: number }
   | { kind: 'segment'; segment: Segment }
   | { kind: 'delete'; segment: string }
   | { kind: 'repair' }
@@ -27,23 +31,103 @@ async function writeFrame(dir: FileSystemDirectoryHandle, frame: Draft, bytes: A
       sync.flush();
     } finally { sync.close(); }
     if ((await handle.getFile()).size !== bytes.byteLength) throw new Error('Generation size mismatch');
-    return { ...frame, file, bytes: bytes.byteLength };
+    return { id:frame.id, ts:frame.ts, day:frame.day, segment:frame.segment, domain:frame.domain, url:frame.url,
+      file, bytes:bytes.byteLength, reelOffsetMs:frame.reelOffsetMs ?? null, stripIndex:frame.stripIndex ?? null,
+      dpr:frame.dpr ?? 1, zoomFactor:frame.zoomFactor ?? 1, source:frame.source ?? 'browser' };
   } catch (error) {
     await remove(dir, file).catch(() => {});
     throw error;
   }
 }
-async function erase(db: IDBDatabase, dir: FileSystemDirectoryHandle, id: string) {
-  const frames: Frame[] = await readRequest(db.transaction('frames').objectStore('frames').index('by_segment').getAll(id));
-  // Commit metadata first so interrupted deletion leaves only orphan generations.
-  await commit(db, STORE, tx => {
-    tx.objectStore('segments').delete(id);
+async function purge(db: IDBDatabase, dir: FileSystemDirectoryHandle, frames: Frame[], segment?: string) {
+  const months = new Map<string, Awaited<ReturnType<typeof loadMonth>>>();
+  for (const frame of frames) {
+    const month = frame.day.slice(0,7);
+    const loaded = months.get(month) ?? await loadMonth(db, month);
+    loaded.index.remove(frame.id);
+    months.set(month, loaded);
+  }
+  await commit(db, [...STORE, ...SEARCH_STORES], tx => {
+    if (segment !== undefined) tx.objectStore('segments').delete(segment);
     for (const frame of frames) tx.objectStore('frames').delete(frame.id);
+    for (const [month, index] of months) saveBase(tx, month, index);
   });
-  for (const f of frames) await remove(dir, f.file).catch(() => {});
+  for (const frame of frames) await remove(dir, frame.file).catch(() => {});
   return frames.length;
 }
+function forSegment(db: IDBDatabase, id: string): Promise<Frame[]> {
+  return readRequest(db.transaction('frames').objectStore('frames').index('by_segment').getAll(id));
+}
 const isQuota = (e: unknown) => e instanceof DOMException && e.name === 'QuotaExceededError';
+const safeText = (value: unknown, max: number) => typeof value === 'string' ? value.slice(0, max) : '';
+const positive = (n: number | undefined) => typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 1;
+const offset = (n: number | null | undefined) => typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
+const DAY = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
+async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: {frame:Draft;buffer:ArrayBuffer}[], durability: 'strict' | 'relaxed') {
+  if (!Array.isArray(items) || !items.length || items.length > 25 ||
+      new Set(items.map(item => item.frame.id)).size !== items.length) throw new Error('Expected 1–25 distinct frames');
+  const changes: Change[] = [];
+  const previous: Frame[] = [];
+  const protectedSegments = new Set<string>();
+  const drafts: {frame:Draft;buffer:ArrayBuffer}[] = [];
+  for (const {frame:f, buffer} of items) {
+    if (!f.id || !f.segment || !Number.isFinite(f.ts) || !(buffer instanceof ArrayBuffer) || !buffer.byteLength ||
+        buffer.byteLength > 16 * 1024 * 1024 || !DAY.test(f.day) || [f.id,f.segment,f.domain,f.url].some(v => typeof v !== 'string')) throw new Error('Invalid frame');
+    const parent = await readRequest(db.transaction('segments').objectStore('segments').get(f.segment)) as Segment | undefined;
+    if (!parent) throw new Error('Unknown segment');
+    protectedSegments.add(f.segment);
+    const before = await readRequest(db.transaction('frames').objectStore('frames').get(f.id)) as Frame | undefined;
+    const monthKey = f.day.slice(0, 7);
+    if (before) {
+      previous.push(before);
+      protectedSegments.add(before.segment);
+      if (before.day.slice(0, 7) !== monthKey) changes.push({version:1,monthKey:before.day.slice(0,7),op:'delete',frameId:f.id});
+    }
+    const draft: Draft = {
+      id:f.id,ts:f.ts,day:f.day,segment:f.segment,domain:safeText(f.domain, 255),url:safeText(f.url, 4096),
+      dpr:positive(f.dpr),zoomFactor:positive(f.zoomFactor),reelOffsetMs:offset(f.reelOffsetMs),stripIndex:offset(f.stripIndex),
+      source:f.source === 'desktop' ? 'desktop' : 'browser',
+    };
+    changes.push({version:1,monthKey,op:'upsert',payload:{id:draft.id,day:draft.day,url:draft.url,title:safeText(f.title, 512),
+      headings:Array.isArray(f.headings) ? f.headings.slice(0, 24).map(v => safeText(v, 256)) : undefined,
+      visibleText:safeText(f.visibleText, 1200),bucket:safeText(f.bucket, 80),pinned:parent.pinned}});
+    drafts.push({frame:draft,buffer});
+  }
+  // Replacements use strict durability before unlinking old generations.
+  const selectedDurability = previous.length ? 'strict' : durability;
+  const put = async () => {
+    await compactBefore(db, changes);
+    const rows: Frame[] = [];
+    try {
+      for (const {frame,buffer} of drafts) rows.push(await writeFrame(dir, frame, buffer));
+      await commit(db, ['frames','search_deltas'], tx => {
+        for (const row of rows) tx.objectStore('frames').put(row);
+        for (const change of changes) tx.objectStore('search_deltas').add(change);
+      }, selectedDurability);
+    } catch (error) {
+      for (const row of rows) await remove(dir, row.file).catch(() => {});
+      throw error;
+    }
+    for (const row of previous) await remove(dir, row.file).catch(() => {});
+    return rows;
+  };
+  try { return await put(); } catch (error) {
+    if (!isQuota(error)) throw error;
+    const segments: Segment[] = await readRequest(db.transaction('segments').objectStore('segments').index('by_pinned').getAll(0));
+    const choices = segments.filter(s => !s.pinned && !protectedSegments.has(s.id)).sort((a,b) => a.start - b.start || (a.id < b.id ? -1 : 1));
+    for (const choice of choices) {
+      const rows = await forSegment(db, choice.id);
+      if (!rows.length) continue;
+      await purge(db, dir, rows, choice.id);
+      try { return await put(); }
+      catch (retry) {
+        if (isQuota(retry)) throw new Error('Storage full after retry; pinned segments were preserved');
+        throw retry;
+      }
+    }
+    throw new Error('Storage full; pinned segments were preserved');
+  }
+}
 async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: Input): Promise<unknown> {
   switch (input.kind) {
     case 'estimate': return navigator.storage.estimate?.() ?? {};
@@ -51,46 +135,17 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
     case 'segment': {
       const s = input.segment;
       if (!s.id || !Number.isFinite(s.start) || !/^\d{4}-\d{2}-\d{2}$/.test(s.day) || typeof s.pinned !== 'boolean') throw new Error('Invalid segment');
-      return commit(db, ['segments'], tx => tx.objectStore('segments').put({id:s.id, day:s.day, start:s.start, status:String(s.status), pinned:s.pinned, pinKey:Number(s.pinned)}));
+      return commit(db, ['segments'], tx => tx.objectStore('segments').put({id:s.id, day:s.day, start:s.start, status:String(s.status), pinned:s.pinned, pinKey:Number(s.pinned), reelPath:safeText(s.reelPath,512)||null, reelCodec:safeText(s.reelCodec,80)||null, stripPath:safeText(s.stripPath,512)||null, aiSummary:safeText(s.aiSummary,2000)||null}));
     }
-    case 'delete': return erase(db, dir, input.segment);
-    case 'put': {
-      const f = input.frame, buffer = input.buffer;
-      if (!f.id || !f.segment || !Number.isFinite(f.ts) || !(buffer instanceof ArrayBuffer) || !buffer.byteLength ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(f.day) || [f.id, f.domain, f.url].some(v => typeof v !== 'string')) throw new Error('Invalid frame');
-      const parent = await readRequest(db.transaction('segments').objectStore('segments').get(f.segment));
-      if (!parent) throw new Error('Unknown segment');
-      // Pick only typed metadata; never persist caller-supplied binary or arbitrary properties.
-      const draft = { id:f.id, ts:f.ts, day:f.day, segment:f.segment, domain:f.domain, url:f.url };
-      const previous: Frame | undefined = await readRequest(db.transaction('frames').objectStore('frames').get(f.id));
-      const put = async () => {
-        const row = await writeFrame(dir, draft, buffer);
-        try { await commit(db, ['frames'], tx => tx.objectStore('frames').put(row)); }
-        catch (error) { await remove(dir, row.file).catch(() => {}); throw error; }
-        if (previous) await remove(dir, previous.file).catch(() => {});
-        return row;
-      };
-      try { return await put(); }
-      catch (error) {
-        if (!isQuota(error)) throw error;
-        const rows: Segment[] = await readRequest(db.transaction('segments').objectStore('segments').index('by_pinned').getAll(0));
-        const choices = rows.filter(s => s.id !== f.segment && s.id !== previous?.segment).sort((a,b) => a.start - b.start || (a.id < b.id ? -1 : 1));
-        // Drop at most one nonempty, oldest eligible segment before retrying.
-        let freed = false;
-        for (const choice of choices) {
-          const count = await readRequest(db.transaction('frames').objectStore('frames').index('by_segment').count(choice.id));
-          if (!count) continue;
-          await erase(db, dir, choice.id);
-          freed = true;
-          break;
-        }
-        if (!freed) throw new Error('Storage full; pinned segments were preserved');
-        try { return await put(); } catch (retry) {
-          if (isQuota(retry)) throw new Error('Storage full after retry; pinned segments were preserved');
-          throw retry;
-        }
-      }
+    case 'delete': return purge(db, dir, await forSegment(db, input.segment), input.segment);
+    case 'forget': {
+      if (!DAY.test(input.day) || !Number.isFinite(input.after) || !Number.isFinite(input.before) || input.after > input.before) throw new Error('Invalid forget range');
+      const range = IDBKeyRange.bound([input.day,input.after], [input.day,input.before]);
+      const rows: Frame[] = await readRequest(db.transaction('frames').objectStore('frames').index('by_day_ts').getAll(range));
+      return purge(db, dir, rows);
     }
+    case 'put': return (await putBatch(db, dir, [input], 'strict'))[0];
+    case 'putBatch': return putBatch(db, dir, input.frames, input.durability === 'relaxed' ? 'relaxed' : 'strict');
     case 'repair': {
       const rows: Frame[] = await readRequest(db.transaction('frames').objectStore('frames').getAll());
       const files = new Set(rows.map(r => r.file));

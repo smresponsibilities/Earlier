@@ -7,9 +7,10 @@ const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>Fixture</title>'); return; }
-    const file = /^\/(index|vault|vault-worker)\.ts$/.exec(url.pathname)?.[1];
+    const file = /^\/(index|vault|vault-worker|search-storage|search|chaptering)\.ts$/.exec(url.pathname)?.[1];
     if (!file) { res.writeHead(404); res.end(); return; }
-    let code = await readFile(new URL('../../packages/storage/src/' + file + '.ts', import.meta.url), 'utf8');
+    let code = await readFile(new URL('../../packages/' + (file === 'search' || file === 'chaptering' ? 'core' : 'storage') + '/src/' + file + '.ts', import.meta.url), 'utf8');
+    code = code.replace('../../core/src/search.ts', './search.ts');
     if (file === 'vault-worker') code += `
       const realWrite = FileSystemSyncAccessHandle.prototype.write;
       let failures = Number(new URL(self.location.href).searchParams.get('quota') || 0);
@@ -46,8 +47,8 @@ try {
     await putSegment('old', false, 2);
     await putSegment('later', false, 3);
     const put = (id, segment, target=client) => {
-      const buffer = Uint8Array.from({ length: 4096 }, (_, index) => index % 251).buffer;
-      const frame = { id, day:'2026-12-18', ts:Number(id.slice(1)) || 0, segment, domain:'example.org', url:'https://example.org/' };
+      const buffer = Uint8Array.from({ length: 35000 }, (_, index) => index % 251).buffer;
+      const frame = { id, day:'2026-12-18', ts:Number(id.slice(1)) || 0, title: id === 'evict' ? 'obsolete delta' : 'renderer chapter ' + id, visibleText:'synthetic browsing fixture', segment, domain:'example.org', url:'https://example.org/' };
       const sent = target.request({ kind:'put', frame, buffer });
       if (target === client && buffer.byteLength !== 0) throw new Error('Buffer not transferred');
       return sent;
@@ -60,7 +61,7 @@ try {
     const reader = (async () => {
       while (writing) {
         const pinned = await readFrame(db, dir, 'pin');
-        if (!pinned || pinned.size !== 4096) throw new Error('Concurrent immutable read failed');
+        if (!pinned || pinned.size !== 35000) throw new Error('Concurrent immutable read failed');
         reads++;
         await new Promise(resolve => setTimeout(resolve, 1));
       }
@@ -73,19 +74,28 @@ try {
     const quota = new Worker('/vault-worker.ts?quota=1', {type:'module'});
     const result = await new Promise((resolve,reject) => {
       quota.onmessage = ({data}) => data.error ? reject(Error(data.error)) : resolve(data.value);
-      quota.postMessage({id:7,input:{kind:'put',frame:{id:'retry',day:'2026-12-18',ts:1,segment:'later',domain:'example.org',url:'https://example.org/'},buffer:new ArrayBuffer(4096)}});
+      quota.postMessage({id:7,input:{kind:'put',frame:{id:'retry',day:'2026-12-18',ts:1,segment:'later',domain:'example.org',url:'https://example.org/'},buffer:new ArrayBuffer(35000)}});
     });
     quota.terminate();
     if (!result.file || await readFrame(db,dir,'evict') || !(await readFrame(db,dir,'pin'))) throw new Error('Quota recovery failed');
+    const { searchMonth } = await import('/index.ts');
+    const startRead = performance.now();
     const rows = await framesOnDay(db, '2026-12-18');
+    const fullDayMs = performance.now()-startRead;
+    if ((await searchMonth(db,'2026-12','obsolete')).length) throw new Error('Quota eviction left a ghost search hit');
+    const priorHits = await searchMonth(db,'2026-12','renderer');
+    const reopened = await openVault();
+    const nextHits = await searchMonth(reopened,'2026-12','renderer');
+    if (!priorHits.length || JSON.stringify(priorHits)!==JSON.stringify(nextHits)) throw new Error('Monthly BM25 ranks did not round-trip');
+    reopened.close();
     if (rows.length !== 202) throw new Error('Incorrect metadata count: '+rows.length);
     const broken = await readFrame(db, dir, 'retry');
-    if (broken?.size !== 4096) throw new Error('Missing committed bytes');
+    if (broken?.size !== 35000) throw new Error('Missing committed bytes');
     let replacing = true;
     const sameFrameReads = (async () => {
       let count = 0;
       while (replacing) {
-        if ((await readFrame(db,dir,'retry'))?.size !== 4096) throw new Error('Same-frame replacement lost a reader');
+        if ((await readFrame(db,dir,'retry'))?.size !== 35000) throw new Error('Same-frame replacement lost a reader');
         count++;
       }
       return count;
@@ -95,7 +105,7 @@ try {
     const replacementReads = await sameFrameReads;
     if (!replacementReads) throw new Error('Same-frame reader did not run');
     client.close(); db.close();
-    return { reads, replacementReads, samples };
+    return { reads, replacementReads, samples, fullDayMs };
   });
   const parallel = second.evaluate(async () => {
     for (let i=0; i<20; i++) {
@@ -109,9 +119,9 @@ try {
     const { VaultClient, DIRECTORY, openVault, framesOnDay } = await import('/index.ts');
     const client = new VaultClient();
     const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY);
-    await dir.getFileHandle('frame-0101', {create:true});
+    for (let i=0;i<10;i++) await dir.getFileHandle('frame-010'+i, {create:true});
     const repaired = await client.request({kind:'repair'});
-    if (repaired.pruned !== 1 || repaired.missing.length) throw new Error(JSON.stringify(repaired));
+    if (repaired.pruned !== 10 || repaired.missing.length) throw new Error(JSON.stringify(repaired));
     const db = await openVault();
     const target = (await framesOnDay(db, '2026-12-18')).find(row => row.id === 'f0');
     // Deliberate fixture-only disk damage, after every writer has stopped.
@@ -122,9 +132,20 @@ try {
       if (report.pruned || report.missing.length !== 1 || report.missing[0] !== 'f0') throw new Error(JSON.stringify(report));
       if (!(await framesOnDay(db, '2026-12-18')).some(row => row.id === 'f0')) throw new Error('Repair silently discarded metadata');
     }
+    const {searchMonth} = await import('/index.ts');
+    await client.request({kind:'segment',segment:{id:'batch',day:'2026-12-18',start:4,status:'ready',pinned:false}});
+    const batch = ['batchone','batchtwo'].map((id,i)=>({frame:{ id, title:'batchedfixture', day:'2026-12-18', ts:301+i, segment:'batch',domain:'example.org',url:'https://example.org/' },buffer:new ArrayBuffer(35000)}));
+    const pending = client.request({kind:'putBatch',frames:batch,durability:'relaxed'});
+    if (batch.some(item=>item.buffer.byteLength !== 0)) throw new Error('Batch did not transfer buffers');
+    await pending;
+    if ((await searchMonth(db,'2026-12','batchedfixture')).length !== 2) throw new Error('Batch search rows missing');
+    await client.request({kind:'forget',day:'2026-12-18',after:301,before:301});
+    if ((await searchMonth(db,'2026-12','batchedfixture')).length !== 1) throw new Error('Forget left ghost hits');
+    await client.request({kind:'delete',segment:'batch'});
+    if ((await searchMonth(db,'2026-12','batchedfixture')).length) throw new Error('Delete left ghost hits');
     db.close(); client.close();
   });
   assert.equal(result.samples.length, 200);
   const p95 = result.samples.sort((a,b)=>a-b)[189];
-  console.log(JSON.stringify({ writes:200, concurrentReads:result.reads, replacementReads:result.replacementReads, p95Ms:p95, targetMs:25, targetMet:p95 < 25 }));
+  console.log(JSON.stringify({ writes:200, concurrentReads:result.reads, replacementReads:result.replacementReads, p95Ms:p95, fullDayMs:result.fullDayMs, targetMs:25, targetMet:p95 < 25 }));
 } finally { await browser?.close(); server.close(); }

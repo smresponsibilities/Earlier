@@ -1,7 +1,10 @@
 import type { Draft, Segment } from './vault.ts';
 export * from './vault.ts';
+export { searchMonth } from './search-storage.ts';
 type Request =
   | { kind: 'put'; frame: Draft; buffer: ArrayBuffer }
+  | { kind: 'putBatch'; frames: {frame: Draft;buffer: ArrayBuffer}[]; durability?: 'strict' | 'relaxed' }
+  | { kind: 'forget'; day: string; after: number; before: number }
   | { kind: 'segment'; segment: Segment }
   | { kind: 'delete'; segment: string }
   | { kind: 'repair' | 'estimate' | 'persist' };
@@ -26,7 +29,7 @@ export class VaultClient {
       if (this.closed) { reject(new Error('Storage worker is closed')); return; }
       const id = ++this.sequence;
       this.pending.set(id, { resolve, reject });
-      try { this.worker.postMessage({ id, input }, input.kind === 'put' ? [input.buffer] : []); }
+      try { this.worker.postMessage({ id, input }, input.kind === 'put' ? [input.buffer] : input.kind === 'putBatch' ? input.frames.map(item => item.buffer) : []); }
       catch (error) { this.pending.delete(id); reject(error); }
     });
   }

@@ -1,9 +1,15 @@
 export interface Frame {
   id: string; day: string; ts: number; segment: string; domain: string; url: string;
   file: string; bytes: number;
+  reelOffsetMs: number | null; stripIndex: number | null; dpr: number; zoomFactor: number; source: 'browser' | 'desktop';
 }
-export interface Segment { id: string; day: string; start: number; status: string; pinned: boolean }
-export interface Draft { id: string; day: string; ts: number; segment: string; domain: string; url: string }
+export interface Segment { id: string; day: string; start: number; status: string; pinned: boolean;
+  reelPath?: string | null; reelCodec?: string | null; stripPath?: string | null; aiSummary?: string | null;
+}
+export interface Draft { id: string; day: string; ts: number; segment: string; domain: string; url: string;
+  title?: string; headings?: readonly string[]; visibleText?: string; bucket?: string;
+  reelOffsetMs?: number | null; stripIndex?: number | null; dpr?: number; zoomFactor?: number; source?: 'browser' | 'desktop';
+}
 export const DIRECTORY = 'earlier-vault-v1';
 export function openVault(name = 'earlier-vault-v1'): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -15,6 +21,8 @@ export function openVault(name = 'earlier-vault-v1'): Promise<IDBDatabase> {
       segments.createIndex('by_day_start', ['day', 'start']);
       segments.createIndex('by_status', 'status');
       segments.createIndex('by_pinned', 'pinKey');
+      req.result.createObjectStore('meta', { keyPath: 'id' }).put({ id:'schemaVersion', schemaVersion:1 });
+      req.result.createObjectStore('search_deltas', { keyPath: 'id', autoIncrement: true }).createIndex('by_month', 'monthKey');
       for (const store of ['search_shards', 'settings', 'rules']) req.result.createObjectStore(store, { keyPath: 'id' });
     };
     req.onerror = () => reject(req.error);
@@ -25,9 +33,9 @@ export function openVault(name = 'earlier-vault-v1'): Promise<IDBDatabase> {
 export function readRequest<T>(r: IDBRequest<T>): Promise<T> {
   return new Promise((ok, fail) => { r.onsuccess = () => ok(r.result); r.onerror = () => fail(r.error); });
 }
-export function commit(db: IDBDatabase, stores: string[], write: (tx: IDBTransaction) => void): Promise<void> {
+export function commit(db: IDBDatabase, stores: string[], write: (tx: IDBTransaction) => void, durability: IDBTransactionDurability = 'strict'): Promise<void> {
   return new Promise((ok, fail) => {
-    const tx = db.transaction(stores, 'readwrite', { durability: 'strict' });
+    const tx = db.transaction(stores, 'readwrite', { durability });
     tx.oncomplete = () => ok();
     tx.onabort = () => fail(tx.error ?? new Error('Storage transaction aborted'));
     try { write(tx); } catch (error) { tx.abort(); fail(error); }

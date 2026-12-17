@@ -7,6 +7,8 @@ const repo=new URL('../../',import.meta.url);
 const routes = new Map([
  ['/compaction.ts','packages/media/src/compaction.ts'],
  ['/core/src/dhash.ts','packages/core/src/dhash.ts'],
+ ...['index','vault','vault-worker','search-storage','compaction-vault','compaction-vault-worker'].map(name=>['/storage/'+name+'.ts','packages/storage/src/'+name+'.ts']),
+ ...['search','chaptering'].map(name=>['/core/src/'+name+'.ts','packages/core/src/'+name+'.ts']),
  ['/mediabunny.mjs','node_modules/mediabunny/dist/bundles/mediabunny.mjs'],
 ]);
 const server=createServer(async(req,res)=>{
@@ -16,7 +18,7 @@ const server=createServer(async(req,res)=>{
   const name=routes.get(path);
   if(!name){res.writeHead(404);return res.end();}
   let source=await readFile(new URL(name,repo),'utf8');
-  if(path.endsWith('.ts'))source=stripTypeScriptTypes(source.replace('../../core/src/dhash.ts','/core/src/dhash.ts'),{mode:'transform'});
+  if(path.endsWith('.ts'))source=stripTypeScriptTypes(source.replaceAll('../../core/src/','/core/src/'),{mode:'transform'});
   res.setHeader('Content-Type','text/javascript');res.end(source);
  }catch(error){res.writeHead(500);res.end(String(error));}
 });
@@ -70,6 +72,48 @@ try {
   finally { globalThis.VideoEncoder=NativeEncoder; }
   if(!forced || (retry.kind==='verified'&&!retry.softwareRetry)) throw new Error('Software retry not exercised');
   if(result.kind!=='verified') throw new Error('No verified browser compaction: '+result.reason+' '+JSON.stringify(attempts));
+  const { VaultClient, openVault, DIRECTORY, readFrame }=await import('/storage/index.ts');
+  const vault=new VaultClient();
+  const id='synthetic-reel';
+  await vault.request({kind:'segment',segment:{id,day:'2026-12-18',start:0,status:'ready',pinned:true}});
+  const draft=(moment,i,buffer)=>({frame:{id:moment.id,segment:id,day:'2026-12-18',ts:i,domain:'example.org',url:'https://example.org/'},buffer});
+  for(let start=0;start<items.length;start+=20){
+    const batch=await Promise.all(items.slice(start,start+20).map(async (moment,index)=>draft(moment,start+index,await moment.webp.arrayBuffer())));
+    await vault.request({kind:'putBatch',frames:batch});
+  }
+  const make=()=>new Worker('/storage/compaction-vault-worker.ts',{type:'module'});
+  const ask=(worker,request,transfer=[])=>new Promise((resolve,reject)=>{
+    worker.onmessage=({data})=>data.error?reject(new Error(data.error)):resolve(data.result);
+    worker.onerror=()=>reject(new Error('Compaction vault worker failed'));
+    worker.postMessage({id:1,request},transfer);
+  });
+  let worker=make();
+  try {
+    const snapshot=await ask(worker,{kind:'snapshot',segmentId:id});
+    const request=async ()=>{
+      const [reel,strip]=await Promise.all([result.media.arrayBuffer(),result.sprite.arrayBuffer()]);
+      const parcel={snapshot,codec:result.codec,reel,strip,deltas:result.deltas,offsets:result.offsets,spriteFrames:result.spriteFrames};
+      const published=await ask(worker,{kind:'publish',candidate:parcel},[reel,strip]);
+      if(reel.byteLength||strip.byteLength)throw new Error('Compaction bytes were not transferred');
+      return published;
+    };
+    const committed=await request();
+    worker.terminate(); worker=make();
+    const restored=await ask(worker,{kind:'inspect',segmentId:id});
+    if(restored?.video.sha256!==committed.video.sha256)throw new Error('Compaction pointer did not survive worker restart');
+    const raw=await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY);
+    const db=await openVault();
+    try {
+      for(const moment of items)if(!(await readFrame(db,raw,moment.id)))throw new Error('Compaction lost a raw frame');
+      const media=await raw.getDirectoryHandle('compactions');
+      await media.removeEntry(committed.video.id);
+      if(await ask(worker,{kind:'inspect',segmentId:id}))throw new Error('Recovery exposed a missing reel');
+      await vault.request({kind:'put',...draft(items[0],0,await items[0].webp.arrayBuffer())});
+      let stale=false;
+      try{await request();}catch(error){stale=String(error).includes('generation mapping changed');}
+      if(!stale || !(await readFrame(db,raw,items[0].id)))throw new Error('Stale same-logical-ID source not rejected');
+    }finally{db.close();}
+  }finally{worker.terminate();vault.close();}
   const input=new Input({source:new BlobSource(result.media),formats:ALL_FORMATS});
   let seekP95;
   let diff;

@@ -4,7 +4,7 @@
 
 Earlier is in development. The current scaffold builds for Chrome, Edge, and Firefox. It has no browsing capture, history import, host access, or external network integration. The demo scaffold can be built locally; there’s no public demo or store install yet.
 
-[Development roadmap](docs/roadmap.md) · [Build locally](#build-and-review) · [Branding and attribution](TRADEMARKS.md)
+[Development roadmap](docs/roadmap.md) · [Build locally](#build-and-review) · [Branding and attribution](TRADEMARKS.md) · [Security](SECURITY.md)
 
 ```text
 Browser popup and demo → shared Svelte UI

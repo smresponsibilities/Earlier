@@ -28,7 +28,7 @@ function digest(image: CanvasImageSource) {
   return computeDHash64(sample.ctx.getImageData(0,0,9,8).data,9,8);
 }
 async function produce(moments: readonly RawMoment[], pick: Pick, preference: Preference, w:number,h:number, permit:IdlePermit) {
-  const config:VideoEncoderConfig={codec:pick.full,width:w,height:h,bitrate:1_200_000,framerate:4,
+  const config:VideoEncoderConfig={codec:pick.full,width:w,height:h,bitrate:Math.max(80_000,Math.round(w*h*1.45)),framerate:4,
     latencyMode:'realtime',hardwareAcceleration:preference,...(pick.codec==='avc'?{avc:{format:'avc' as const}}:{})};
   const encode=await VideoEncoder.isConfigSupported(config);
   const decode=await VideoDecoder.isConfigSupported({codec:pick.full,codedWidth:w,codedHeight:h});
@@ -118,7 +118,7 @@ async function strip(moments:readonly RawMoment[],permit:IdlePermit) {
     const bitmap=await createImageBitmap(moments[i]!.webp);
     try{sprite.ctx.drawImage(bitmap,tile*320,0,320,200);}finally{bitmap.close();}
   }
-  for (const quality of [0.55,0.4,0.25]) {
+  for (const quality of [0.42,0.32,0.22]) {
     assertIdle(permit);
     const image=await sprite.cvs.convertToBlob({type:'image/webp',quality});
     if(image.type==='image/webp' && image.size<=80*1024) return {sprite:image,spriteFrames};

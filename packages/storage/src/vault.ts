@@ -1,0 +1,50 @@
+export interface Frame {
+  id: string; day: string; ts: number; segment: string; domain: string; url: string;
+  file: string; bytes: number;
+}
+export interface Segment { id: string; day: string; start: number; status: string; pinned: boolean }
+export interface Draft { id: string; day: string; ts: number; segment: string; domain: string; url: string }
+export const DIRECTORY = 'earlier-vault-v1';
+export function openVault(name = 'earlier-vault-v1'): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(name, 1);
+    req.onupgradeneeded = () => {
+      const frames = req.result.createObjectStore('frames', { keyPath: 'id' });
+      for (const [name, key] of [['by_day_ts', ['day', 'ts']], ['by_segment', 'segment'], ['by_domain', 'domain'], ['by_url', 'url']] as const) frames.createIndex(name, typeof key === 'string' ? key : [...key]);
+      const segments = req.result.createObjectStore('segments', { keyPath: 'id' });
+      segments.createIndex('by_day_start', ['day', 'start']);
+      segments.createIndex('by_status', 'status');
+      segments.createIndex('by_pinned', 'pinKey');
+      for (const store of ['search_shards', 'settings', 'rules']) req.result.createObjectStore(store, { keyPath: 'id' });
+    };
+    req.onerror = () => reject(req.error);
+    req.onblocked = () => reject(new Error('Storage upgrade blocked by another tab'));
+    req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); resolve(req.result); };
+  });
+}
+export function readRequest<T>(r: IDBRequest<T>): Promise<T> {
+  return new Promise((ok, fail) => { r.onsuccess = () => ok(r.result); r.onerror = () => fail(r.error); });
+}
+export function commit(db: IDBDatabase, stores: string[], write: (tx: IDBTransaction) => void): Promise<void> {
+  return new Promise((ok, fail) => {
+    const tx = db.transaction(stores, 'readwrite', { durability: 'strict' });
+    tx.oncomplete = () => ok();
+    tx.onabort = () => fail(tx.error ?? new Error('Storage transaction aborted'));
+    try { write(tx); } catch (error) { tx.abort(); fail(error); }
+  });
+}
+export function framesOnDay(db: IDBDatabase, day: string): Promise<Frame[]> {
+  const range = IDBKeyRange.bound([day, -Infinity], [day, Infinity]);
+  return readRequest(db.transaction('frames').objectStore('frames').index('by_day_ts').getAll(range));
+}
+export async function readFrame(db: IDBDatabase, dir: FileSystemDirectoryHandle, id: string): Promise<File | undefined> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const row: Frame | undefined = await readRequest(db.transaction('frames').objectStore('frames').get(id));
+    if (!row) return undefined;
+    try { return await (await dir.getFileHandle(row.file)).getFile(); }
+    catch (error) {
+      if (!(error instanceof DOMException && error.name === 'NotFoundError') || attempt > 0) throw error;
+    }
+  }
+  return undefined;
+}

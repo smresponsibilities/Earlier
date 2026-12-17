@@ -53,7 +53,8 @@ try {
   let denied=false;
   try { await compactMoments(items,{...permit,stillIdle:()=>false}); } catch(e){denied=e.name==='AbortError';}
   if(!denied)throw new Error('Idle gate did not abort');
-  const result=await compactMoments(items,permit);
+  const attempts=[];
+  const result=await compactMoments(items,permit,false,value=>attempts.push(value));
   const NativeEncoder=globalThis.VideoEncoder;
   let forced=0;
   globalThis.VideoEncoder=class extends NativeEncoder {
@@ -66,7 +67,7 @@ try {
   try { retry=await compactMoments(items.slice(0,16),permit); }
   finally { globalThis.VideoEncoder=NativeEncoder; }
   if(!forced || (retry.kind==='verified'&&!retry.softwareRetry)) throw new Error('Software retry not exercised');
-  if(result.kind!=='verified') throw new Error('No verified browser compaction: '+result.reason);
+  if(result.kind!=='verified') throw new Error('No verified browser compaction: '+result.reason+' '+JSON.stringify(attempts));
   const input=new Input({source:new BlobSource(result.media),formats:ALL_FORMATS});
   let seekP95;
   let diff;
@@ -98,11 +99,14 @@ try {
     spriteBytes:result.sprite.size, sprite:Array.from(new Uint8Array(await result.sprite.arrayBuffer())),diff};
  });
  assert.deepEqual(pass.dimensions,[5120,200]);
+ assert.equal(pass.deltas.length,3);
  assert.ok(pass.deltas.every(x=>x<=6));
- assert.ok(pass.reduction>0);
+ assert.ok(pass.reduction>=.60,'reduction '+pass.reduction+' below .60');
+ assert.ok(pass.seekP95<50,'seek p95 '+pass.seekP95+' ms');
  const {sprite,diff,...summary}=pass;
  console.log(JSON.stringify({...summary,reductionTargetMet:pass.reduction>=.60,seekTargetMet:pass.seekP95<50}));
  await mkdir('tests/artifacts/compaction',{recursive:true});
+ await writeFile('tests/artifacts/compaction/metrics.json',JSON.stringify(summary,null,2));
  await writeFile('tests/artifacts/compaction/sprite.webp',Uint8Array.from(sprite));
  await writeFile('tests/artifacts/compaction/compaction-diff.png',Uint8Array.from(diff));
 }finally{await browser?.close();server.close();}

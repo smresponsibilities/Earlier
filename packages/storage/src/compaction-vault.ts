@@ -104,3 +104,32 @@ export async function inspectReel(db:IDBDatabase,vault:FileSystemDirectoryHandle
     return row;
   } catch {return undefined;}
 }
+
+export function invalidateCompactions(tx:IDBTransaction,segments:Iterable<string>):void {
+  for(const id of segments)tx.objectStore('settings').delete(key(id));
+}
+export async function currentCompactionFiles(db:IDBDatabase,segments:Iterable<string>):Promise<string[]> {
+  const keys=[...new Set(segments)].map(key);
+  if(!keys.length)return [];
+  const store=db.transaction('settings').objectStore('settings');
+  const rows=await Promise.all(keys.map(id=>readRequest(store.get(id))));
+  return rows.flatMap(row=>[row?.video?.id,row?.sprite?.id]).filter((id):id is string=>typeof id==='string'&&UUID.test(id));
+}
+export async function unlinkCompactionFiles(vault:FileSystemDirectoryHandle,files:readonly string[]):Promise<void> {
+  if(!files.length)return;
+  let dir:FileSystemDirectoryHandle;
+  try{dir=await vault.getDirectoryHandle('compactions');}catch{return;}
+  for(const file of files)if(UUID.test(file))await dir.removeEntry(file).catch(()=>{});
+}
+export async function reconcileCompactionFiles(db:IDBDatabase,vault:FileSystemDirectoryHandle):Promise<number> {
+  let dir:FileSystemDirectoryHandle;
+  try{dir=await vault.getDirectoryHandle('compactions');}catch{return 0;}
+  // Only called under the same origin-wide publication lock.
+  const store=db.transaction('settings').objectStore('settings');
+  const rows=await readRequest(store.getAll(IDBKeyRange.bound('compaction:','compaction:\uffff')));
+  const referenced=new Set(rows.flatMap(row=>[row.video?.id,row.sprite?.id]));
+  let pruned=0;
+  const enumerable=dir as FileSystemDirectoryHandle & {keys():AsyncIterable<string>};
+  for await (const id of enumerable.keys())if(UUID.test(id)&&!referenced.has(id)){await dir.removeEntry(id);pruned++;}
+  return pruned;
+}

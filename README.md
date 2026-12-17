@@ -1,8 +1,18 @@
-# Earlier extension workspace
+# Earlier
 
-Development foundation for a local visual timeline, currently built under the temporary name Daystrip Dev. No capture, content scripts, external network calls, host access, or history requests are implemented in T‑01. Optional declarations (history, and tab groups on Chromium) do not grant access. No build requests offscreen or any mandatory permission. The relevant capability tickets own the later permission requests and Chromium offscreen bridge.
+**A local visual timeline for finding a page you want to return to.**
 
-See [the ticket roadmap](docs/roadmap.md).
+Earlier is in development. The current scaffold builds for Chrome, Edge, and Firefox. It has no browsing capture, history import, host access, or external network integration. The demo scaffold can be built locally; there’s no public demo or store install yet.
+
+[Development roadmap](docs/roadmap.md) · [Build locally](#build-and-review) · [Branding and attribution](TRADEMARKS.md)
+
+```text
+Browser popup and demo → shared Svelte UI
+                               ↓
+                       pure TypeScript core
+```
+
+The capture, storage, and media pipeline is planned, not shipped. The roadmap tracks what still needs browser and privacy verification.
 
 ## Build and review
 

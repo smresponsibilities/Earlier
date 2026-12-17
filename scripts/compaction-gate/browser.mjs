@@ -71,6 +71,12 @@ try {
   try { retry=await compactMoments(items.slice(0,16),permit); }
   finally { globalThis.VideoEncoder=NativeEncoder; }
   if(!forced || (retry.kind==='verified'&&!retry.softwareRetry)) throw new Error('Software retry not exercised');
+  if(result.codec==='vp9' && retry.kind!=='verified') throw new Error('Software VP9 retry failed on supported runner');
+  globalThis.VideoEncoder=undefined;
+  try {
+    const native=await compactMoments(items,permit);
+    if(native.kind!=='native'||native.reason!=='webcodecs-unavailable'||items.length!==60)throw new Error('Unsupported codec did not keep native frames');
+  } finally { globalThis.VideoEncoder=NativeEncoder; }
   if(result.kind!=='verified') throw new Error('No verified browser compaction: '+result.reason+' '+JSON.stringify(attempts));
   const { VaultClient, openVault, DIRECTORY, readFrame }=await import('/storage/index.ts');
   const vault=new VaultClient();

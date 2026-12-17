@@ -31,3 +31,4 @@ jobs:
       - run: npm exec -y pnpm@11.25.0 -- build
       - run: node scripts/check-build.mjs
       - run: node scripts/image-gate/chromium-extension.mjs
+      - run: node scripts/image-gate/firefox-extension.mjs

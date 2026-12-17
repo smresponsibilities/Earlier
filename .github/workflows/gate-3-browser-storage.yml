@@ -11,6 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Playwright 1.58.2 Chromium does not support the Ubuntu 26.04 ubuntu-latest image.
         os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
@@ -19,9 +20,9 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - run: npm install --prefix scripts/storage-gate --no-save --no-package-lock playwright@1.58.2 typescript@5.9.3 vitest@4.0.18 @vitest/browser-playwright@4.0.18
-      - run: node scripts/storage-gate/node_modules/typescript/bin/tsc --noEmit --strict --skipLibCheck --noUncheckedIndexedAccess --target es2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --lib es2022,dom,dom.iterable,webworker packages/storage/src/index.ts packages/storage/src/vault-worker.ts
-      - run: npx --prefix scripts/storage-gate playwright install chromium
+      - run: npm install --no-save --no-package-lock playwright@1.58.2 typescript@5.9.3 vitest@4.0.18 @vitest/browser-playwright@4.0.18
+      - run: node node_modules/typescript/bin/tsc --noEmit --strict --skipLibCheck --noUncheckedIndexedAccess --target es2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --lib es2022,dom,dom.iterable,webworker packages/storage/src/index.ts packages/storage/src/vault-worker.ts
+      - run: npx --no-install playwright install chromium
       - run: node scripts/storage-gate/test.mjs
       - timeout-minutes: 2
-        run: node scripts/storage-gate/node_modules/vitest/vitest.mjs run --config scripts/storage-gate/vitest.config.mjs
+        run: node node_modules/vitest/vitest.mjs run --config scripts/storage-gate/vitest.config.mjs

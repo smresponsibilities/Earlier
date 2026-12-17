@@ -36,7 +36,8 @@ try {
         const msg=JSON.parse(event.data);
         if(msg.id!==id)return;
         cleanup();
-        msg.type==='success'?resolve(msg.result):reject(new Error(method+': '+msg.error+' '+msg.message));
+        if(msg.type==='success') resolve(msg.result);
+        else reject(new Error(method+': '+msg.error+' '+msg.message));
       };
       const limit=setTimeout(()=>{cleanup();reject(new Error(method+' timed out'));},20000);
       const cleanup=()=>{clearTimeout(limit);ws.removeEventListener('message',done);};

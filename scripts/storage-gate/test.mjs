@@ -81,8 +81,21 @@ try {
     if (rows.length !== 202) throw new Error('Incorrect metadata count: '+rows.length);
     const broken = await readFrame(db, dir, 'retry');
     if (broken?.size !== 4096) throw new Error('Missing committed bytes');
+    let replacing = true;
+    const sameFrameReads = (async () => {
+      let count = 0;
+      while (replacing) {
+        if ((await readFrame(db,dir,'retry'))?.size !== 4096) throw new Error('Same-frame replacement lost a reader');
+        count++;
+      }
+      return count;
+    })();
+    try { for (let i = 0; i < 8; i++) await put('retry','later'); }
+    finally { replacing = false; }
+    const replacementReads = await sameFrameReads;
+    if (!replacementReads) throw new Error('Same-frame reader did not run');
     client.close(); db.close();
-    return { reads, samples };
+    return { reads, replacementReads, samples };
   });
   const parallel = second.evaluate(async () => {
     for (let i=0; i<20; i++) {
@@ -93,15 +106,25 @@ try {
   });
   const [result] = await Promise.all([work, parallel]);
   await page.evaluate(async () => {
-    const { VaultClient, DIRECTORY } = await import('/index.ts');
+    const { VaultClient, DIRECTORY, openVault, framesOnDay } = await import('/index.ts');
     const client = new VaultClient();
     const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY);
     await dir.getFileHandle('frame-0101', {create:true});
     const repaired = await client.request({kind:'repair'});
     if (repaired.pruned !== 1 || repaired.missing.length) throw new Error(JSON.stringify(repaired));
-    client.close();
+    const db = await openVault();
+    const target = (await framesOnDay(db, '2026-12-18')).find(row => row.id === 'f0');
+    // Deliberate fixture-only disk damage, after every writer has stopped.
+    await dir.removeEntry(target.file);
+    await dir.getFileHandle(target.file, { create:true });
+    for (let pass = 0; pass < 2; pass++) {
+      const report = await client.request({kind:'repair'});
+      if (report.pruned || report.missing.length !== 1 || report.missing[0] !== 'f0') throw new Error(JSON.stringify(report));
+      if (!(await framesOnDay(db, '2026-12-18')).some(row => row.id === 'f0')) throw new Error('Repair silently discarded metadata');
+    }
+    db.close(); client.close();
   });
   assert.equal(result.samples.length, 200);
   const p95 = result.samples.sort((a,b)=>a-b)[189];
-  console.log(JSON.stringify({ writes:200, concurrentReads:result.reads, p95Ms:p95, targetMs:25, targetMet:p95 < 25 }));
+  console.log(JSON.stringify({ writes:200, concurrentReads:result.reads, replacementReads:result.replacementReads, p95Ms:p95, targetMs:25, targetMet:p95 < 25 }));
 } finally { await browser?.close(); server.close(); }

@@ -96,9 +96,9 @@ try {
   let worker=make();
   try {
     const snapshot=await ask(worker,{kind:'snapshot',segmentId:id});
-    const request=async ()=>{
+    const request=async (expected=snapshot)=>{
       const [reel,strip]=await Promise.all([result.media.arrayBuffer(),result.sprite.arrayBuffer()]);
-      const parcel={snapshot,codec:result.codec,reel,strip,deltas:result.deltas,offsets:result.offsets,spriteFrames:result.spriteFrames};
+      const parcel={snapshot:expected,codec:result.codec,reel,strip,deltas:result.deltas,offsets:result.offsets,spriteFrames:result.spriteFrames};
       const published=await ask(worker,{kind:'publish',candidate:parcel},[reel,strip]);
       if(reel.byteLength||strip.byteLength)throw new Error('Compaction bytes were not transferred');
       return published;
@@ -114,10 +114,26 @@ try {
       const media=await raw.getDirectoryHandle('compactions');
       await media.removeEntry(committed.video.id);
       if(await ask(worker,{kind:'inspect',segmentId:id}))throw new Error('Recovery exposed a missing reel');
+      const fresh=await request();
       await vault.request({kind:'put',...draft(items[0],0,await items[0].webp.arrayBuffer())});
+      const orphan=await media.getFileHandle(fresh.sprite.id).then(()=>true,()=>false);
+      if(orphan||await ask(worker,{kind:'inspect',segmentId:id}))throw new Error('Replacement retained old derived files');
+      const beforeRepair=await vault.request({kind:'repair'});
+      if(beforeRepair.reelsPruned<1)throw new Error('Restart cleanup did not reclaim an old derived generation');
       let stale=false;
       try{await request();}catch(error){stale=String(error).includes('generation mapping changed');}
       if(!stale || !(await readFrame(db,raw,items[0].id)))throw new Error('Stale same-logical-ID source not rejected');
+      const next=await ask(worker,{kind:'snapshot',segmentId:id});
+      const forForget=await request(next);
+      await vault.request({kind:'forget',day:'2026-12-18',after:0,before:0});
+      if(await readFrame(db,raw,items[0].id)||!(await readFrame(db,raw,items[1].id))||
+        await ask(worker,{kind:'inspect',segmentId:id})||
+        await media.getFileHandle(forForget.video.id).then(()=>true,()=>false))throw new Error('Forget retained derived pixels or removed neighbor raw frame');
+      await vault.request({kind:'put',...draft(items[0],0,await items[0].webp.arrayBuffer())});
+      const forDelete=await request(await ask(worker,{kind:'snapshot',segmentId:id}));
+      await vault.request({kind:'delete',segment:id});
+      if(await readFrame(db,raw,items[1].id)||await ask(worker,{kind:'inspect',segmentId:id})||
+        await media.getFileHandle(forDelete.sprite.id).then(()=>true,()=>false))throw new Error('Delete retained raw or derived files');
     }finally{db.close();}
   }finally{worker.terminate();vault.close();}
   const input=new Input({source:new BlobSource(result.media),formats:ALL_FORMATS});

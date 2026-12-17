@@ -1,0 +1,20 @@
+{
+  "name": "@earlier/demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "svelte-check --tsconfig ./tsconfig.json"
+  },
+  "dependencies": {
+    "@earlier/ui": "workspace:*",
+    "svelte": "5.55.1"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "6.2.4",
+    "svelte-check": "4.4.5",
+    "typescript": "5.9.3",
+    "vite": "7.3.1",
+    "@types/node": "24.10.9"
+  }
+}

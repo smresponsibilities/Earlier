@@ -1,0 +1,22 @@
+{
+  "name": "earlier-workspace",
+  "private": true,
+  "packageManager": "pnpm@11.25.0",
+  "engines": { "node": ">=24 <25" },
+  "scripts": {
+    "typecheck": "pnpm --filter @earlier/extension typecheck && pnpm --filter @earlier/demo typecheck",
+    "lint": "oxlint apps packages scripts",
+    "build": "pnpm build:chrome && pnpm build:edge && pnpm build:firefox && pnpm build:demo",
+    "build:chrome": "pnpm --filter @earlier/extension build:chrome",
+    "build:edge": "pnpm --filter @earlier/extension build:edge",
+    "build:firefox": "pnpm --filter @earlier/extension build:firefox",
+    "build:demo": "pnpm --filter @earlier/demo build",
+    "zip:firefox": "pnpm --filter @earlier/extension zip:firefox",
+    "test:unit": "pnpm --filter @earlier/extension test:unit",
+    "check:manifest": "node scripts/check-build.mjs",
+    "check:all": "pnpm lint && pnpm typecheck && pnpm test:unit && pnpm build && pnpm check:manifest && pnpm zip:firefox"
+  },
+  "devDependencies": {
+    "oxlint": "1.62.0"
+  }
+}

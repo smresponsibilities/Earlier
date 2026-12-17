@@ -1,4 +1,5 @@
 import { commit, DIRECTORY, openVault, readRequest } from './vault.ts';
+import { currentCompactionFiles, invalidateCompactions, reconcileCompactionFiles, unlinkCompactionFiles } from './compaction-vault.ts';
 import { compactBefore, loadMonth, saveBase, SEARCH_STORES } from './search-storage.ts';
 import type { Change } from './search-storage.ts';
 import type { Draft, Frame, Segment } from './vault.ts';
@@ -47,12 +48,17 @@ async function purge(db: IDBDatabase, dir: FileSystemDirectoryHandle, frames: Fr
     loaded.index.remove(frame.id);
     months.set(month, loaded);
   }
-  await commit(db, [...STORE, ...SEARCH_STORES], tx => {
+  const affected = new Set(frames.map(frame=>frame.segment));
+  if(segment!==undefined)affected.add(segment);
+  const derived=await currentCompactionFiles(db, affected);
+  await commit(db, [...STORE, ...SEARCH_STORES, 'settings'], tx => {
+    invalidateCompactions(tx,affected);
     if (segment !== undefined) tx.objectStore('segments').delete(segment);
     for (const frame of frames) tx.objectStore('frames').delete(frame.id);
     for (const [month, index] of months) saveBase(tx, month, index);
   });
   for (const frame of frames) await remove(dir, frame.file).catch(() => {});
+  await unlinkCompactionFiles(dir,derived);
   return frames.length;
 }
 function forSegment(db: IDBDatabase, id: string): Promise<Frame[]> {
@@ -94,13 +100,15 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
     drafts.push({frame:draft,buffer});
   }
   // Replacements use strict durability before unlinking old generations.
-  const selectedDurability = previous.length ? 'strict' : durability;
+  const derived=await currentCompactionFiles(db, protectedSegments);
+  const selectedDurability = previous.length || derived.length ? 'strict' : durability;
   const put = async () => {
     await compactBefore(db, changes);
     const rows: Frame[] = [];
     try {
       for (const {frame,buffer} of drafts) rows.push(await writeFrame(dir, frame, buffer));
-      await commit(db, ['frames','search_deltas'], tx => {
+      await commit(db, ['frames','search_deltas','settings'], tx => {
+        invalidateCompactions(tx,protectedSegments);
         for (const row of rows) tx.objectStore('frames').put(row);
         for (const change of changes) tx.objectStore('search_deltas').add(change);
       }, selectedDurability);
@@ -109,6 +117,7 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
       throw error;
     }
     for (const row of previous) await remove(dir, row.file).catch(() => {});
+    await unlinkCompactionFiles(dir,derived);
     return rows;
   };
   try { return await put(); } catch (error) {
@@ -157,7 +166,7 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
       let pruned = 0;
       const enumerable = dir as FileSystemDirectoryHandle & { keys(): AsyncIterable<string> };
       for await (const file of enumerable.keys()) if (generation.test(file) && !files.has(file)) { await remove(dir, file); pruned++; }
-      return { pruned, missing };
+      return { pruned, missing, reelsPruned:await reconcileCompactionFiles(db,dir) };
     }
     default: throw new Error('Unknown storage operation');
   }

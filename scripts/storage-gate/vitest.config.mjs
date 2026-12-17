@@ -3,7 +3,9 @@ import { playwright } from '@vitest/browser-playwright';
 
 export default defineConfig({
   test: {
+    testTimeout: 20_000,
+    teardownTimeout: 5_000,
     include: ['scripts/storage-gate/vault.browser.test.ts'],
-    browser: { enabled: true, provider: playwright(), headless: true, instances: [{ browser: 'chromium' }] },
+    browser: { enabled: true, provider: playwright(), api: { host:'127.0.0.1' }, connectTimeout:30_000, headless: true, instances: [{ browser: 'chromium' }] },
   },
 });

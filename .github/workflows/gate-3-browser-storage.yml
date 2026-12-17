@@ -7,6 +7,7 @@ permissions:
   contents: read
 jobs:
   real-storage:
+    timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
@@ -22,4 +23,5 @@ jobs:
       - run: node scripts/storage-gate/node_modules/typescript/bin/tsc --noEmit --strict --skipLibCheck --noUncheckedIndexedAccess --target es2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --lib es2022,dom,dom.iterable,webworker packages/storage/src/index.ts packages/storage/src/vault-worker.ts
       - run: npx --prefix scripts/storage-gate playwright install chromium
       - run: node scripts/storage-gate/test.mjs
-      - run: node scripts/storage-gate/node_modules/vitest/vitest.mjs run --config scripts/storage-gate/vitest.config.mjs
+      - timeout-minutes: 2
+        run: node scripts/storage-gate/node_modules/vitest/vitest.mjs run --config scripts/storage-gate/vitest.config.mjs

@@ -44,12 +44,22 @@ try {
         ctx.fillStyle=gradient;
         ctx.fillRect(0,0,320,160);
         const jpeg=fixture.toDataURL('image/jpeg',0.9);
+        const counts={sample:0,full:0,closed:0};
+        const decode=globalThis.createImageBitmap.bind(globalThis);
+        const close=ImageBitmap.prototype.close;
+        globalThis.createImageBitmap=async (...args) => {
+          if (args[1]?.resizeWidth===9 && args[1]?.resizeHeight===8) counts.sample++;
+          else counts.full++;
+          return decode(...args);
+        };
+        ImageBitmap.prototype.close=function() { counts.closed++; return close.call(this); };
         const p=new ImageProcessor();
         const first=await p.transform(jpeg,undefined,true);
         if(first.duplicate) throw new Error('Expected baseline encode');
         let duplicates=0, unique=0;
         const start=performance.now();
         for(let i=0;i<50;i++) if((await p.transform(jpeg,first.hash,true)).duplicate) duplicates++;
+        const duplicateFullDecodes=counts.full-1;
         for(let i=0;i<50;i++) {
           const changed=ctx.createLinearGradient(0,0,320,0);
           changed.addColorStop(0,'rgb('+String(205+i)+',255,255)');
@@ -59,10 +69,13 @@ try {
           const sample=fixture.toDataURL('image/jpeg',0.9);
           if(!(await p.transform(sample,first.hash,true)).duplicate) unique++;
         }
-        return {hash:first.hash,width:first.width,height:first.height,mime:first.image.type,duplicates,unique,ms:performance.now()-start};
+        for(let i=0;i<200;i++) await p.transform(jpeg,first.hash,true);
+        return {counts,duplicateFullDecodes,hash:first.hash,width:first.width,height:first.height,mime:first.image.type,duplicates,unique,ms:performance.now()-start};
       });
       assert.equal(result.duplicates,50);
       assert.equal(result.unique,50);
+      assert.equal(result.duplicateFullDecodes,0);
+      assert.deepEqual(result.counts,{sample:301,full:51,closed:352});
       assert.equal(result.width % 16,0);
       assert.equal(result.height % 16,0);
       assert.match(result.mime,/^image\/(webp|jpeg)$/);

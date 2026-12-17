@@ -32,7 +32,7 @@ try {
   });
   assert.equal(replies.first?.duplicate,false,JSON.stringify(replies));
   assert.equal(replies.first.mime,'image/webp');
-  assert(!Object.hasOwn(replies.first,'buffer'));
+  assert.deepEqual(Object.keys(replies.first).sort(), ['bytes','duplicate','hash','height','mime','width']);
   assert.equal(replies.second?.duplicate,true,JSON.stringify(replies));
   await background.evaluate(() => chrome.offscreen.closeDocument());
   const received=await page.evaluate(() => chrome.runtime.sendMessage(window.__imageFixture));

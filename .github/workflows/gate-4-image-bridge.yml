@@ -9,6 +9,7 @@ permissions:
 jobs:
   image:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -18,6 +19,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
+          package-manager-cache: false
       - run: node --test scripts/image-gate/test.mjs
       - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2
       - if: runner.os == 'Linux'

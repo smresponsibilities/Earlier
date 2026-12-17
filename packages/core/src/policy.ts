@@ -1,0 +1,147 @@
+export interface CaptureContext {
+  readonly url: string;
+  readonly tabId: number;
+  readonly windowId: number;
+  readonly navigationGeneration: number;
+  readonly consentGeneration: number;
+  readonly captureEnabled: boolean;
+  readonly foregroundGesture: boolean;
+  readonly focused: boolean;
+  readonly incognito: boolean;
+  readonly idleState: 'active' | 'idle' | 'locked';
+  readonly now: number;
+}
+
+export interface PolicyOptions {
+  readonly block?: readonly string[];
+  readonly allow?: readonly string[];
+  readonly allowlistOnly?: boolean;
+  readonly pauseUntil?: number;
+}
+
+export type Decision = 'allowed' | 'inactive' | 'private' | 'context' | 'paused' |
+  'unsafe-url' | 'browser-store' | 'sensitive' | 'user-block' | 'not-allowed';
+
+const STORES = new Set(['chromewebstore.google.com', 'addons.mozilla.org', 'microsoftedge.microsoft.com']);
+const SENSITIVE_HOSTS = new Set([
+  '1password.com', 'bitwarden.com', 'lastpass.com', 'dashlane.com', 'keepersecurity.com',
+  'bankofamerica.com', 'chase.com', 'wellsfargo.com', 'hdfcbank.com', 'icicibank.com',
+  'onlinesbi.com', 'sbi.bank.in', 'netbanking.hdfcbank.com', 'incometax.gov.in',
+  'irs.gov', 'turbotax.intuit.com',
+]);
+const SECRET_PATH = /(?:^|[\/._-])(?:login|signin|sign-in|oauth2?|sso|2fa|mfa|checkout|billing|payments?|reset-password)(?:$|[\/._-])/i;
+const CHROME_LEGACY_STORE = /^\/webstore(?:\/|$)/i;
+type Rules = { exact: Set<string>; suffix: Set<string> };
+
+function parseUrl(raw: string): URL | null {
+  // Reject parser repair of spaces/backslashes and malformed or noncanonical authorities.
+  if (typeof raw !== 'string' || !/^https?:\/\/[^/]/i.test(raw) ||
+      /[\u0000-\u0020\u007f\\]/.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    if ((url.protocol !== 'https:' && url.protocol !== 'http:') ||
+        !url.hostname || url.username || url.password) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+function hostOf(url: URL): string {
+  return url.hostname.replace(/\.$/, '').toLowerCase();
+}
+
+function subdomainIn(host: string, suffix: ReadonlySet<string>): boolean {
+  for (let dot = host.indexOf('.'); dot >= 0; dot = host.indexOf('.', dot + 1)) {
+    if (suffix.has(host.slice(dot + 1))) return true;
+  }
+  return false;
+}
+
+function compileRules(values: readonly string[]): Rules {
+  const exact = new Set<string>();
+  const suffix = new Set<string>();
+  for (const raw of values) {
+    const rule = raw.trim();
+    const wildcard = rule.startsWith('*.');
+    const input = wildcard ? rule.slice(2) : rule;
+    const u = parseUrl('https://' + input);
+    if (!u || /[\/@?#*:%]/.test(input) || !hostOf(u).includes('.') ||
+        !hostOf(u).split('.').every(label => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label))) {
+      throw new TypeError('Invalid hostname rule');
+    }
+    (wildcard ? suffix : exact).add(hostOf(u));
+  }
+  return { exact, suffix };
+}
+
+function matches(host: string, rules: Rules): boolean {
+  return rules.exact.has(host) || subdomainIn(host, rules.suffix);
+}
+
+function decodedPath(path: string): string | null {
+  try {
+    // Bounded decoding; residual encoded bytes are ambiguous rather than trusted.
+    for (let i = 0; i < 2 && /%[0-9a-f]{2}/i.test(path); i++) path = decodeURIComponent(path);
+    return /%|[\u0000-\u001f\u007f]/.test(path) ? null : path;
+  } catch {
+    return null;
+  }
+}
+
+const validId = (id: number) => Number.isSafeInteger(id) && id >= 0;
+
+export class PolicyEngine {
+  private readonly block: Rules;
+  private readonly allow: Rules;
+  private readonly allowlistOnly: boolean;
+  private readonly pauseUntil: number;
+
+  constructor(options: PolicyOptions = {}) {
+    this.block = compileRules(options.block ?? []);
+    this.allow = compileRules(options.allow ?? []);
+    this.allowlistOnly = options.allowlistOnly === true;
+    this.pauseUntil = options.pauseUntil ?? 0;
+    if (!Number.isFinite(this.pauseUntil) || this.pauseUntil < 0) throw new RangeError('Invalid pause expiry');
+  }
+
+  decide(ctx: CaptureContext): Decision {
+    if (ctx.incognito !== false) return 'private';
+    if (ctx.captureEnabled !== true || ctx.idleState !== 'active') return 'inactive';
+    if (ctx.foregroundGesture !== true || ctx.focused !== true ||
+        !validId(ctx.tabId) || !validId(ctx.windowId) || !validId(ctx.navigationGeneration) ||
+        !validId(ctx.consentGeneration) || !Number.isFinite(ctx.now) || ctx.now < 0) return 'context';
+    if (ctx.now < this.pauseUntil) return 'paused';
+    const u = parseUrl(ctx.url);
+    if (!u) return 'unsafe-url';
+    const host = hostOf(u);
+    const path = decodedPath(u.pathname);
+    if (path === null) return 'unsafe-url';
+    if (STORES.has(host) || subdomainIn(host, STORES) ||
+        (host === 'chrome.google.com' && CHROME_LEGACY_STORE.test(path))) return 'browser-store';
+    if (SENSITIVE_HOSTS.has(host) || subdomainIn(host, SENSITIVE_HOSTS) ||
+        SECRET_PATH.test(path.replace(/[;\\]/g, '/'))) return 'sensitive';
+    if (matches(host, this.block)) return 'user-block';
+    if (this.allowlistOnly && !matches(host, this.allow)) return 'not-allowed';
+    return 'allowed';
+  }
+
+  shouldCapture(ctx: CaptureContext): boolean {
+    return this.decide(ctx) === 'allowed';
+  }
+
+  /** Reassess using the newest policy, before any durable write. No I/O here. */
+  verifyAfterCapture(before: CaptureContext, after: CaptureContext): boolean {
+    return this.shouldCapture(before) && this.shouldCapture(after) && after.now >= before.now &&
+      before.tabId === after.tabId && before.windowId === after.windowId &&
+      before.navigationGeneration === after.navigationGeneration &&
+      before.consentGeneration === after.consentGeneration &&
+      verifyPostCaptureUrl(before.url, after.url);
+  }
+}
+
+export function verifyPostCaptureUrl(initialUrl: string, finalTabUrl: string): boolean {
+  const before = parseUrl(initialUrl);
+  const after = parseUrl(finalTabUrl);
+  return before !== null && after !== null && before.href === after.href;
+}

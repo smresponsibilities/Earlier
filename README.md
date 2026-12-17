@@ -18,3 +18,17 @@ This runs lint, type checks, unit tests, Chrome/Edge/Firefox MV3 and demo builds
 To load the build manually, use the matching browser: the Chrome/Edge extensions page's Load unpacked action, or Firefox `about:debugging` → This Firefox → Load Temporary Add-on. The popup should show **Capture off**. Gate 1 runs on Linux and Windows; browser behavior and media are later gates.
 
 The temporary UI name/description live in `packages/core/src/brand.ts`; the manifest equivalents live in `apps/extension/public/_locales/en/messages.json`. The unit test keeps them in sync. The Firefox extension ID is intentionally stable across name changes.
+
+## Offline capture policy primitives (T‑02)
+
+`pnpm test:core` exercises only synthetic inputs; `pnpm inspect:dhash` writes
+`tests/artifacts/dhash-sheet.png` (identical, changed cursor, 40% scroll).
+The dHash is a visual heuristic, not a privacy decision. The policy denies
+unknown, inactive, unfocused and private contexts, known restricted sites and
+preset sensitive paths. Presets are examples, not a guarantee that permitted
+screens lack sensitive information. Exact and wildcard rules operate on
+hostnames; `*.example.org` does not include its apex, and block rules win.
+After screenshot acquisition, a future adapter must supply a fresh trusted
+context and current policy to `verifyAfterCapture` before writing anything;
+rejection means discard the buffer. T‑02 adds no acquisition, storage, or
+browser integration.

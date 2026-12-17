@@ -5,3 +5,7 @@ export const FOUNDATION = Object.freeze({
   hostAccessEnabled: false,
   pageTextEnabled: false,
 } as const);
+
+export { computeDHash64, hammingDistance64 } from './dhash';
+export { PolicyEngine, verifyPostCaptureUrl } from './policy';
+export type { CaptureContext, Decision, PolicyOptions } from './policy';

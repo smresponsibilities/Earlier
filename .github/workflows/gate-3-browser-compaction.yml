@@ -22,7 +22,7 @@ jobs:
           package-manager-cache: false
       - run: npm install --no-save --no-package-lock playwright@1.58.2 typescript@5.9.3 mediabunny@1.66.8
       - run: npx --no-install playwright install chromium
-      - run: node node_modules/typescript/bin/tsc --noEmit --strict --skipLibCheck --noUncheckedIndexedAccess --target es2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --lib es2022,dom,dom.iterable,webworker packages/media/src/compaction.ts packages/media/src/compaction-journal.ts
+      - run: node node_modules/typescript/bin/tsc --noEmit --strict --skipLibCheck --noUncheckedIndexedAccess --target es2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --lib es2022,dom,dom.iterable,webworker packages/media/src/compaction.ts packages/media/src/compaction-journal.ts packages/storage/src/compaction-vault-worker.ts
       - run: node --test scripts/compaction-gate/journal.test.mjs
       - run: node scripts/compaction-gate/browser.mjs
       - uses: actions/upload-artifact@v6

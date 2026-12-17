@@ -20,8 +20,12 @@ discards only uncommitted media. Ambiguous commit outcomes preserve files for
 reconciliation. An isolated compaction worker shares the T-04 Web Lock namespace, writes actual
 OPFS files, validates ordered immutable source generations before an abortable
 strict IndexedDB transaction, and reopens and rehashes the assets on inspection.
-**Raw originals are never deleted by T-06.** Automatic reclamation of old reel
-and strip generations, source reclamation, and capture/UI integration are deferred.
+**Raw originals are never deleted by T-06.** T-04 metadata changes atomically remove affected reel pointers and then unlink
+old outputs; repair sweeps orphaned compaction generations under the same lock.
+Raw source reclamation and capture/UI integration remain deferred. A shared reel
+would retain a forgotten frame's pixels, or lose neighbors if deleted before
+redaction. Do not enable raw reclamation until per-frame reads and targeted
+repacking/redaction can preserve those semantics.
 
 Gate 3 runs the 60-frame local scrolling fixture in Chromium on Linux and
 Windows, measures reduction and ten seek latencies, and uploads the sprite and

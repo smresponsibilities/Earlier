@@ -19,7 +19,7 @@ for (const browser of ['chrome', 'edge', 'firefox']) {
   assert.equal(manifest.incognito, 'not_allowed');
   assert.equal(manifest.content_security_policy.extension_pages, csp);
   for (const key of blocked) assert(!manifest[key]?.length && (Array.isArray(manifest[key]) || manifest[key] === undefined), browser + ': unexpected ' + key);
-  assert.deepEqual(manifest.permissions ?? [], [], browser + ': unexpected mandatory permission');
+  assert.deepEqual((manifest.permissions ?? []).toSorted(), firefox ? ['storage'] : ['offscreen', 'storage'], browser + ': unexpected mandatory permission');
   assert.deepEqual(manifest.optional_permissions?.toSorted(), firefox ? ['history'] : ['history', 'tabGroups']);
   assert.deepEqual(JSON.parse(await readFile(new URL('_locales/en/messages.json', folder), 'utf8')), locale);
   const background = manifest.background;
@@ -42,5 +42,15 @@ for (const browser of ['chrome', 'edge', 'firefox']) {
   assert(gzip <= maxBackgroundBytes);
   assert(await stat(new URL(manifest.action.default_popup, folder)));
   const dirs = await readdir(folder);
-  console.log(browser + ': MV3, permission-free, strict CSP; background ' + gzip + ' bytes gzip; ' + dirs.length + ' output entries');
+  assert.equal(dirs.includes('image-offscreen.html'), !firefox);
+  assert((await readdir(new URL('assets/', folder))).some(file => /^image-worker-.*[.]js$/.test(file)));
+  if (!firefox) {
+    const chunkDir = new URL('chunks/', folder);
+    const loader = (await readdir(chunkDir)).find(file => /^image-offscreen-.*[.]js$/.test(file));
+    assert(loader, browser + ': missing offscreen loader');
+    const body = await readFile(new URL(loader, chunkDir), 'utf8');
+    assert.match(body, /\/assets\/image-worker-[^"']+[.]js/);
+    assert.doesNotMatch(body, /image-worker[.]ts/);
+  }
+  console.log(browser + ': MV3, exact permissions, strict CSP; background ' + gzip + ' bytes gzip; ' + dirs.length + ' output entries');
 }

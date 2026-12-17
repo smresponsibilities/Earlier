@@ -1,0 +1,31 @@
+name: Gate 4 Image Bridge
+on:
+  push:
+    branches: [main, 'feat/t05-*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  image:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - run: node --test scripts/image-gate/test.mjs
+      - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2
+      - if: runner.os == 'Linux'
+        run: node .test-tools/node_modules/playwright/cli.js install --with-deps chromium firefox
+      - if: runner.os == 'Windows'
+        run: node .test-tools/node_modules/playwright/cli.js install chromium firefox
+      - run: node scripts/image-gate/browser.mjs
+      - run: npm exec -y pnpm@11.25.0 -- install --frozen-lockfile
+      - run: npm exec -y pnpm@11.25.0 -- build
+      - run: node scripts/check-build.mjs
+      - run: node scripts/image-gate/chromium-extension.mjs

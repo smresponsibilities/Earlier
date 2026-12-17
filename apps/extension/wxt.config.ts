@@ -6,7 +6,7 @@ export default defineConfig({
   zip: {
     sourcesRoot: fileURLToPath(new URL('../..', import.meta.url)),
     includeSources: ['README.md', 'docs/roadmap.md', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
-      'apps/extension/{entrypoints,public}/**', 'apps/extension/*.{json,ts}',
+      'apps/extension/{entrypoints,public,media}/**', 'apps/extension/*.{json,ts}',
       'apps/demo-site/{src/**,*.html,*.json,*.ts}', 'packages/*/{package.json,src/**}'],
   },
   vite: () => ({ plugins: [svelte({
@@ -28,8 +28,9 @@ export default defineConfig({
     content_security_policy: {
       extension_pages: "script-src 'self'; object-src 'self'; worker-src 'self'; connect-src 'none'",
     },
-    // No mandatory permissions or host access. These optional capabilities
+    // Session-only dedup, plus Chromium offscreen image processing. No host access. These optional capabilities
     // cannot be requested by this build; consent entry points come later.
+    permissions: browser === 'firefox' ? ['storage'] : ['storage', 'offscreen'],
     optional_permissions: browser === 'firefox' ? ['history'] : ['history', 'tabGroups'],
     ...(browser === 'firefox' ? {
       browser_specific_settings: {

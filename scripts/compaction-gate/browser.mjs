@@ -144,13 +144,13 @@ try {
     reduction:1-(result.media.size+result.sprite.size)/sourceBytes,seekP95,sourceBytes,reelBytes:result.media.size,
     spriteBytes:result.sprite.size, sprite:Array.from(new Uint8Array(await result.sprite.arrayBuffer())),diff};
  });
+ const {sprite,diff,...summary}=pass;
+ console.log(JSON.stringify({...summary,reductionTargetMet:pass.reduction>=.60,seekTargetMet:pass.seekP95<50}));
  assert.deepEqual(pass.dimensions,[5120,200]);
  assert.equal(pass.deltas.length,3);
  assert.ok(pass.deltas.every(x=>x<=6));
  assert.ok(pass.reduction>=.60,'reduction '+pass.reduction+' below .60');
  assert.ok(pass.seekP95<50,'seek p95 '+pass.seekP95+' ms');
- const {sprite,diff,...summary}=pass;
- console.log(JSON.stringify({...summary,reductionTargetMet:pass.reduction>=.60,seekTargetMet:pass.seekP95<50}));
  await mkdir('tests/artifacts/compaction',{recursive:true});
  await writeFile('tests/artifacts/compaction/metrics.json',JSON.stringify(summary,null,2));
  await writeFile('tests/artifacts/compaction/sprite.webp',Uint8Array.from(sprite));

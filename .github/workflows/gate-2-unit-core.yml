@@ -16,10 +16,16 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - run: node --test packages/core/tests/capture-policy.test.ts
+      - run: node --test packages/core/tests/capture-policy.test.ts packages/core/tests/chaptering-search.test.ts
       - run: node scripts/inspect-dhash.mjs
       - uses: actions/upload-artifact@v6
         with:
           name: dhash-fixture-sheet
           path: tests/artifacts/dhash-sheet.png
+          if-no-files-found: error
+      - run: node scripts/inspect-segments.mjs
+      - uses: actions/upload-artifact@v6
+        with:
+          name: segment-fixture-report
+          path: tests/artifacts/segment-report.html
           if-no-files-found: error

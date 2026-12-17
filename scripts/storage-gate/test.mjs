@@ -49,8 +49,31 @@ try {
     await putSegment('pinned', true, 1);
     await putSegment('old', false, 2);
     await putSegment('later', false, 3);
+    // Encode reproducible noisy pixels and calibrate quality to a ~35 KB real WebP.
+    const canvas = new OffscreenCanvas(256, 256);
+    const context = canvas.getContext('2d');
+    const pixels = context.createImageData(256, 256);
+    let seed=0x58973;
+    for(let i=0;i<pixels.data.length;i+=4) {
+      seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
+      pixels.data[i]=seed & 255; pixels.data[i+1]=(seed>>>8)&255;
+      pixels.data[i+2]=(seed>>>16)&255; pixels.data[i+3]=255;
+    }
+    context.putImageData(pixels,0,0);
+    let lo=0, hi=1, best;
+    for (let i=0;i<11;i++) {
+      const quality=(lo+hi)/2;
+      const candidate=await canvas.convertToBlob({type:'image/webp',quality});
+      if (!best || Math.abs(candidate.size-35000)<Math.abs(best.size-35000)) best=candidate;
+      if(candidate.size<35000) lo=quality; else hi=quality;
+    }
+    if (best.type!=='image/webp' || Math.abs(best.size-35000)>3000) throw new Error('WebP fixture outside size budget: ' + best.size);
+    const decoded=await createImageBitmap(best);
+    if(decoded.width!==256 || decoded.height!==256) throw new Error('Invalid WebP fixture');
+    decoded.close();
+    const webp=await best.arrayBuffer();
     const put = (id, segment, target=client) => {
-      const buffer = Uint8Array.from({ length: 35000 }, (_, index) => index % 251).buffer;
+      const buffer = webp.slice(0);
       const frame = { id, day:'2026-12-18', ts:Number(id.slice(1)) || 0, title: id === 'evict' ? 'obsolete delta' : 'renderer chapter ' + id, visibleText:'synthetic browsing fixture', segment, domain:'example.org', url:'https://example.org/' };
       const sent = target.request({ kind:'put', frame, buffer });
       if (target === client && buffer.byteLength !== 0) throw new Error('Buffer not transferred');
@@ -64,7 +87,7 @@ try {
     const reader = (async () => {
       while (writing) {
         const pinned = await readFrame(db, dir, 'pin');
-        if (!pinned || pinned.size !== 35000) throw new Error('Concurrent immutable read failed');
+        if (!pinned || pinned.size !== webp.byteLength) throw new Error('Concurrent immutable read failed');
         reads++;
         await new Promise(resolve => setTimeout(resolve, 1));
       }
@@ -77,7 +100,7 @@ try {
     const quota = new Worker('/vault-worker.ts?quota=1', {type:'module'});
     const result = await new Promise((resolve,reject) => {
       quota.onmessage = ({data}) => data.error ? reject(Error(data.error)) : resolve(data.value);
-      quota.postMessage({id:7,input:{kind:'put',frame:{id:'retry',day:'2026-12-18',ts:1,segment:'later',domain:'example.org',url:'https://example.org/'},buffer:new ArrayBuffer(35000)}});
+      quota.postMessage({id:7,input:{kind:'put',frame:{id:'retry',day:'2026-12-18',ts:1,segment:'later',domain:'example.org',url:'https://example.org/'},buffer:webp.slice(0)}});
     });
     quota.terminate();
     if (!result.file || await readFrame(db,dir,'evict') || !(await readFrame(db,dir,'pin'))) throw new Error('Quota recovery failed');
@@ -93,12 +116,12 @@ try {
     reopened.close();
     if (rows.length !== 202) throw new Error('Incorrect metadata count: '+rows.length);
     const broken = await readFrame(db, dir, 'retry');
-    if (broken?.size !== 35000) throw new Error('Missing committed bytes');
+    if (broken?.size !== webp.byteLength) throw new Error('Missing committed bytes');
     let replacing = true;
     const sameFrameReads = (async () => {
       let count = 0;
       while (replacing) {
-        if ((await readFrame(db,dir,'retry'))?.size !== 35000) throw new Error('Same-frame replacement lost a reader');
+        if ((await readFrame(db,dir,'retry'))?.size !== webp.byteLength) throw new Error('Same-frame replacement lost a reader');
         count++;
       }
       return count;
@@ -108,7 +131,7 @@ try {
     const replacementReads = await sameFrameReads;
     if (!replacementReads) throw new Error('Same-frame reader did not run');
     client.close(); db.close();
-    return { reads, replacementReads, samples, fullDayMs };
+    return { reads, replacementReads, samples, fullDayMs, webpBytes:webp.byteLength };
   });
   const parallel = second.evaluate(async () => {
     for (let i=0; i<20; i++) {
@@ -160,5 +183,5 @@ try {
   });
   assert.equal(result.samples.length, 200);
   const p95 = result.samples.sort((a,b)=>a-b)[189];
-  console.log(JSON.stringify({ writes:200, concurrentReads:result.reads, replacementReads:result.replacementReads, p95Ms:p95, fullDayMs:result.fullDayMs, targetMs:25, targetMet:p95 < 25 }));
+  console.log(JSON.stringify({ writes:200, concurrentReads:result.reads, replacementReads:result.replacementReads, webpBytes:result.webpBytes, p95Ms:p95, fullDayMs:result.fullDayMs, targetMs:25, targetMet:p95 < 25 }));
 } finally { await browser?.close(); server.close(); }

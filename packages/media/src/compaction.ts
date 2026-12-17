@@ -38,15 +38,17 @@ async function produce(moments: readonly RawMoment[], pick: Pick, preference: Pr
   const output=new Output({format:pick.codec==='vp9'?new WebMOutputFormat():new Mp4OutputFormat({fastStart:'in-memory'}),target});
   const source=new EncodedVideoPacketSource(pick.codec);
   output.addVideoTrack(source,{frameRate:4});
-  await output.start();
   let error: unknown;
   let pending=Promise.resolve();
   let waiting=0;
-  const encoder=new VideoEncoder({error(e){error=e;},output(chunk,metadata){
+  let encoder: VideoEncoder | undefined;
+  try {
+    await output.start();
+    const active = new VideoEncoder({error(e){error=e;},output(chunk,metadata){
     waiting++;
     pending=pending.then(()=>source.add(EncodedPacket.fromEncodedChunk(chunk),metadata)).catch(e=>{error??=e;}).finally(()=>{waiting--;});
-  }});
-  try {
+    }});
+    encoder=active;
     encoder.configure(config);
     for (const [i,moment] of moments.entries()) {
       assertIdle(permit);
@@ -72,11 +74,11 @@ async function produce(moments: readonly RawMoment[], pick: Pick, preference: Pr
     if(!target.buffer?.byteLength) throw new Error('Empty reel');
     return new Blob([target.buffer],{type:pick.type});
   } catch(error) {
-    if(encoder.state!=='closed') encoder.close();
+    if(encoder && encoder.state!=='closed') encoder.close();
     await pending;
     await output.cancel().catch(()=>{});
     throw error;
-  } finally {if(encoder.state!=='closed') encoder.close();}
+  } finally {if(encoder && encoder.state!=='closed') encoder.close();}
 }
 async function verify(blob:Blob,moments:readonly RawMoment[],permit:IdlePermit) {
   const input=new Input({source:new BlobSource(blob),formats:ALL_FORMATS});
@@ -121,25 +123,31 @@ async function strip(moments:readonly RawMoment[],permit:IdlePermit) {
   }
   throw new Error('Verified WebP sprite exceeded budget');
 }
-export async function compactMoments(moments:readonly RawMoment[],permit:IdlePermit,preferSoftware=false):Promise<Compaction> {
+export async function compactMoments(moments:readonly RawMoment[],permit:IdlePermit,preferSoftware=false,onAttempt?: (attempt:{ codec:Pick['codec']; preference:Preference; result:string })=>void):Promise<Compaction> {
   if(moments.length<12 || moments.length>120 || new Set(moments.map(x=>x.id)).size!==moments.length ||
     moments.some(x=>x.webp.type!=='image/webp'|| !x.webp.size || x.webp.size>2_000_000)) return {kind:'native',reason:'invalid-input'};
   assertIdle(permit);
   if(typeof VideoEncoder==='undefined'||typeof VideoDecoder==='undefined') return {kind:'native',reason:'webcodecs-unavailable'};
-  const first=await createImageBitmap(moments[0]!.webp);
+  let first: ImageBitmap;
+  try { first=await createImageBitmap(moments[0]!.webp); }
+  catch { assertIdle(permit); return {kind:'native',reason:'invalid-webp'}; }
   const scale=Math.min(1,1280/first.width,720/first.height);
   const w=Math.max(16,Math.floor(first.width*scale/16)*16),h=Math.max(16,Math.floor(first.height*scale/16)*16);
   first.close();
+  let noSavings=false;
   for(const pick of PICKS) for(const preference of (preferSoftware?['prefer-software']:['no-preference','prefer-software']) as Preference[]) {
     try {
       const media=await produce(moments,pick,preference,w,h,permit);
       const deltas=await verify(media,moments,permit);
       const {sprite,spriteFrames}=await strip(moments,permit);
-      if(media.size+sprite.size>=moments.reduce((sum,moment)=>sum+moment.webp.size,0)) return {kind:'native',reason:'no-savings'};
+      if(media.size+sprite.size>=moments.reduce((sum,moment)=>sum+moment.webp.size,0)) {noSavings=true;onAttempt?.({codec:pick.codec,preference,result:'no-savings'});continue;}
       assertIdle(permit);
       return {kind:'verified',media,sprite,deltas,spriteFrames,codec:pick.codec,softwareRetry:preference==='prefer-software',
         offsets:moments.map((_,i)=>i*INTERVAL/1000),frameIds:moments.map(m=>m.id)};
-    } catch (error) {if (permit.signal.aborted||!permit.stillIdle()||(error instanceof DOMException&&error.name==='AbortError')) throw error;}
+    } catch (error) {
+      if (permit.signal.aborted||!permit.stillIdle()||(error instanceof DOMException&&error.name==='AbortError')) throw error;
+      onAttempt?.({codec:pick.codec,preference,result:String(error)});
+    }
   }
-  return {kind:'native',reason:'no-verified-codec'};
+  return {kind:'native',reason:noSavings?'no-savings':'no-verified-codec'};
 }

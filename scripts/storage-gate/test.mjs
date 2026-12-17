@@ -13,8 +13,11 @@ const server = createServer(async (req, res) => {
     code = code.replace('../../core/src/search.ts', './search.ts');
     if (file === 'vault-worker') code += `
       const realWrite = FileSystemSyncAccessHandle.prototype.write;
-      let failures = Number(new URL(self.location.href).searchParams.get('quota') || 0);
+      const query = new URL(self.location.href).searchParams;
+      let failures = Number(query.get('quota') || 0), writeAttempt = 0;
+      const fatalAt = Number(query.get('fatalAt') || 0);
       FileSystemSyncAccessHandle.prototype.write = function (...args) {
+        if (++writeAttempt === fatalAt) throw new Error('Synthetic stage failure');
         if (failures-- > 0) throw new DOMException('Synthetic quota exhaustion', 'QuotaExceededError');
         return realWrite.apply(this,args);
       };`;
@@ -135,6 +138,16 @@ try {
     const {searchMonth} = await import('/index.ts');
     await client.request({kind:'segment',segment:{id:'batch',day:'2026-12-18',start:4,status:'ready',pinned:false}});
     const batch = ['batchone','batchtwo'].map((id,i)=>({frame:{ id, title:'batchedfixture', day:'2026-12-18', ts:301+i, segment:'batch',domain:'example.org',url:'https://example.org/' },buffer:new ArrayBuffer(35000)}));
+    const negative = new Worker('/vault-worker.ts?fatalAt=2', {type:'module'});
+    const failed = await new Promise(resolve => {
+      negative.onmessage = ({data}) => resolve(data.error);
+      negative.postMessage({id:10,input:{kind:'putBatch',frames:batch}});
+    });
+    negative.terminate();
+    if (failed !== 'Synthetic stage failure') throw new Error('Fixture did not hit stage failure');
+    if ((await framesOnDay(db,'2026-12-18')).some(row => row.segment === 'batch') ||
+        (await searchMonth(db,'2026-12','batchedfixture')).length) throw new Error('Batch partially committed');
+    if ((await client.request({kind:'repair'})).pruned) throw new Error('Failed batch leaked staged binary');
     const pending = client.request({kind:'putBatch',frames:batch,durability:'relaxed'});
     if (batch.some(item=>item.buffer.byteLength !== 0)) throw new Error('Batch did not transfer buffers');
     await pending;

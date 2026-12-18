@@ -1,4 +1,5 @@
 import { browser } from 'wxt/browser';
+import { exclusionHost } from './exclusion';
 import { mountManualCapture } from './manual-capture';
 
 const KEY = 'earlier-privacy-v1';
@@ -60,9 +61,7 @@ action('Exclude this site', async () => {
   if (win.type !== 'normal' || !win.focused || win.incognito !== false || win.id === undefined) throw new Error('No eligible window');
   const [tab] = await browser.tabs.query({active:true, windowId:win.id});
   if (!tab?.url || tab.incognito !== false) throw new Error('No eligible site');
-  const url = new URL(tab.url);
-  if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password) throw new Error('No eligible site');
-  const host = url.hostname;
+  const host = exclusionHost(tab.url);
   await update(prior => ({excludedDomains: [...new Set([...(Array.isArray(prior.excludedDomains) ? prior.excludedDomains : []), host])]}));
 });
 quick.append(state, actions);

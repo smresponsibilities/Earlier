@@ -129,7 +129,7 @@ try {
   await timelineSlider.press('End');
   assert.equal(await timelineSlider.inputValue(), '1');
   assert.equal(await overview.getByText('denied.test').count(), 0);
-  await overview.getByLabel('Label').fill('Saved documentation');
+  await overview.getByLabel('Label', {exact:true}).fill('Saved documentation');
   await overview.getByRole('button', {name:'Rename'}).click();
   await overview.getByRole('button', {name:'Pin segment'}).click();
   await overview.getByRole('button', {name:'Unpin segment'}).waitFor();

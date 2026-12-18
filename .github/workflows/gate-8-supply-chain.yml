@@ -28,9 +28,12 @@ jobs:
       - name: Run supply-chain and local fixture regressions
         shell: bash
         run: |
+          set -o pipefail
+          d=tests/artifacts/supply-chain
+          mkdir -p "$d"
           export EARLIER_CYCLONEDX_SCHEMA_DIR="$RUNNER_TEMP/earlier-cdx-schema"
-          node scripts/supply-chain/validate-sbom.mjs --prepare-schemas "$EARLIER_CYCLONEDX_SCHEMA_DIR"
-          node --test scripts/supply-chain/check-licenses.test.mjs scripts/supply-chain/validate-sbom.test.mjs scripts/smoke/fixture-server.test.mjs
+          node scripts/supply-chain/validate-sbom.mjs --prepare-schemas "$EARLIER_CYCLONEDX_SCHEMA_DIR" 2>&1 | tee "$d/schema-setup.log"
+          node --test scripts/supply-chain/check-licenses.test.mjs scripts/supply-chain/validate-sbom.test.mjs scripts/smoke/fixture-server.test.mjs 2>&1 | tee "$d/regressions.log"
       - run: node scripts/assets/generate-icons.mjs --check
       - name: Parse the Windows smoke launcher without opening browsers
         if: runner.os == 'Windows'
@@ -65,8 +68,9 @@ jobs:
       - name: Verify installed licenses and audit production dependencies
         shell: bash
         run: |
+          set -o pipefail
           mkdir -p tests/artifacts/supply-chain
-          node scripts/supply-chain/check-licenses.mjs --check --json-output tests/artifacts/supply-chain/licenses.json
+          node scripts/supply-chain/check-licenses.mjs --check --json-output tests/artifacts/supply-chain/licenses.json 2>&1 | tee tests/artifacts/supply-chain/license-check.log
           pnpm audit --prod --audit-level=moderate --json > tests/artifacts/supply-chain/audit.json
           # WXT code is rendered into the browser bundles despite its devDependency edge.
           pnpm audit --audit-level=moderate --json > tests/artifacts/supply-chain/audit-full.json
@@ -86,7 +90,7 @@ jobs:
           node scripts/supply-chain/validate-sbom.mjs "$d/earlier.cdx.json" "$RUNNER_TEMP/earlier-cdx-schema"
           cat THIRD_PARTY_NOTICES.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: ${{ !cancelled() && hashFiles('tests/artifacts/supply-chain/audit.json') != '' }}
+        if: ${{ !cancelled() && hashFiles('tests/artifacts/supply-chain/*') != '' }}
         with:
           name: gate-8-supply-chain-${{ runner.os }}
           path: tests/artifacts/supply-chain/

@@ -2,10 +2,12 @@
   import { onMount, tick } from 'svelte';
   import { browser } from 'wxt/browser';
   import { cluster, dayKey, safeOrigin, type Moment, type Block } from './model';
-  import { load, localFrame, saveEdit, type Edit } from './data';
+  import { load, localFrame, saveEdit, setSegmentPin, type Edit } from './data';
 
   let moments = $state<Moment[]>([]);
   let days = $state<string[]>([]);
+  let pins = $state<Record<string, boolean>>({});
+  const isPinned = (b: Block) => b.segment ? Boolean(pins[b.segment]) : Boolean(edits[b.id]?.pinned);
   let edits = $state<Record<string, Edit>>({});
   let day = $state('');
   let query = $state('');
@@ -20,7 +22,7 @@
   let detail: HTMLElement | undefined = $state();
   const blocks = $derived(cluster(moments.filter(m => dayKey(m.ts) === day)));
   const title = (b: Block) => edits[b.id]?.title || new URL(b.origin).hostname;
-  const matches = $derived(blocks.filter(b => (!pinnedOnly || edits[b.id]?.pinned) &&
+  const matches = $derived(blocks.filter(b => (!pinnedOnly || isPinned(b)) &&
     (title(b) + ' ' + b.origin).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
   const shown = $derived(matches.slice(0, count));
   const lanes = $derived(organized ? [...new Set(shown.map(b => b.origin))] : ['Timeline']);
@@ -32,18 +34,32 @@
 
   onMount(() => {
     let alive = true;
+    let importsInvalidated = false;
     void load().then(result => {
       if (!alive) return;
-      moments = result.moments; days = result.days; edits = result.edits; day = days[0] ?? ''; ready = true;
+      moments = importsInvalidated ? result.moments.filter(m => m.frame) : result.moments;
+      days = [...new Set(moments.map(m => dayKey(m.ts)))].sort().reverse();
+      edits = result.edits; pins = result.pins; day = days[0] ?? ''; ready = true;
     }).catch(() => { if (alive) { status = 'Could not open local storage.'; ready = true; } });
     const clearImports = () => {
+      importsInvalidated = true;
       moments = moments.filter(m => m.frame);
       days = [...new Set(moments.map(m => dayKey(m.ts)))].sort().reverse();
       if (!days.includes(day)) selectDay(days[0] ?? '');
     };
     const revoked = (p: {permissions?: string[]}) => { if (p.permissions?.includes('history')) clearImports(); };
+    const cleared = (message: unknown, sender: {id?: string}) => {
+      if (sender.id === browser.runtime.id && message && typeof message === 'object' &&
+          'route' in message && message.route === 'history-import-cleared') clearImports();
+    };
     browser.permissions.onRemoved.addListener(revoked);
-    return () => { alive = false; cancelAnimationFrame(raf); browser.permissions.onRemoved.removeListener(revoked); };
+    browser.runtime.onMessage.addListener(cleared);
+    return () => {
+      alive = false;
+      cancelAnimationFrame(raf);
+      browser.permissions.onRemoved.removeListener(revoked);
+      browser.runtime.onMessage.removeListener(cleared);
+    };
 
   });
   $effect(() => {
@@ -87,6 +103,12 @@
     try { await saveEdit(b.id, patch); edits = {...edits, [b.id]: {...edits[b.id], ...patch}}; status = 'Overview saved.'; }
     catch { status = 'Could not save the edit.'; }
   }
+  async function togglePin(b: Block) {
+    const pinned = !isPinned(b);
+    if (!b.segment) return edit(b, {pinned});
+    try { await setSegmentPin(b.segment, pinned); pins = {...pins, [b.segment]:pinned}; status = 'Overview saved.'; }
+    catch { status = 'Could not save the vault pin.'; }
+  }
   async function openSite(raw: string) {
     const origin = safeOrigin(raw);
     if (!origin) return;
@@ -124,7 +146,7 @@
           <section><h2>{organized ? new URL(lane).hostname : lane}</h2>
             {#each shown.filter(b => !organized || b.origin === lane) as b (b.id)}
               <button class="card" aria-pressed={selected === b.id} onclick={() => select(b, true)} onpointermove={e => scrub(e, b)}>
-                <strong>{title(b)}{edits[b.id]?.pinned ? ' · Pinned' : ''}</strong>
+                <strong>{title(b)}{isPinned(b) ? ' · Pinned' : ''}</strong>
                 <span>{time(b.start)} · {b.moments.length} {b.moments.length === 1 ? 'moment' : 'moments'}</span>
               </button>
             {/each}
@@ -143,7 +165,7 @@
           <form onsubmit={e => {e.preventDefault(); const value = new FormData(e.currentTarget).get('title'); if (typeof value === 'string') void edit(block, {title: value.trim().slice(0, 100)});}}>
             <label>Label <input name="title" maxlength="100" value={title(block)}></label><button type="submit">Rename</button>
           </form>
-          <button onclick={() => void edit(block, {pinned: !edits[block.id]?.pinned})}>{edits[block.id]?.pinned ? 'Unpin segment' : 'Pin segment'}</button>
+          <button onclick={() => void togglePin(block)}>{isPinned(block) ? 'Unpin segment' : 'Pin segment'}</button>
           <button onclick={() => void openSite(block.origin)}>Open saved site</button>
         {:else}<p>Select a segment to inspect its saved moments.</p>{/if}
       </section>

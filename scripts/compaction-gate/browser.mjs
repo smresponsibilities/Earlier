@@ -50,6 +50,7 @@ try {
   const items=[];
   for(let i=0;i<60;i++){
    fc.drawImage(source,0,i*5,320,192,0,0,320,192);
+   if(i===0){fc.fillStyle='#ff00ff';fc.fillRect(80,64,64,64);}
    items.push({id:String(i),webp:await frame.convertToBlob({type:'image/webp',quality:.9})});
   }
   const abort=new AbortController();
@@ -78,6 +79,42 @@ try {
     if(native.kind!=='native'||native.reason!=='webcodecs-unavailable'||items.length!==60)throw new Error('Unsupported codec did not keep native frames');
   } finally { globalThis.VideoEncoder=NativeEncoder; }
   if(result.kind!=='verified') throw new Error('No verified browser compaction: '+result.reason+' '+JSON.stringify(attempts));
+  // Prove the marker test is sensitive to pixels in BOTH derived formats.
+  const canvasMarker=new OffscreenCanvas(320,192);
+  const markerCtx=canvasMarker.getContext('2d',{willReadFrequently:true});
+  const markerPixels=(ctx,w,h)=>{
+    const pixels=ctx.getImageData(0,0,w,h).data;
+    let count=0;
+    for(let i=0;i<pixels.length;i+=4) if(pixels[i]>170&&pixels[i+1]<90&&pixels[i+2]>170)count++;
+    return count>256;
+  };
+  const scanDerived=async (derived,n)=>{
+    const bitmap=await createImageBitmap(derived.sprite);
+    let strip;
+    try{
+      const canvas=new OffscreenCanvas(bitmap.width,bitmap.height);
+      const ctx=canvas.getContext('2d',{willReadFrequently:true});
+      ctx.drawImage(bitmap,0,0);
+      strip=markerPixels(ctx,bitmap.width,bitmap.height);
+    }finally{bitmap.close();}
+    const input=new Input({source:new BlobSource(derived.media),formats:ALL_FORMATS});
+    let reel=false;
+    try{
+      const sink=new VideoSampleSink(await input.getPrimaryVideoTrack());
+      for(let i=0;i<n;i++){
+        const sample=await sink.getSample(i/4);
+        if(!sample||Math.abs(sample.timestamp-i/4)>.001)throw new Error('Canary scan skipped a frame');
+        try{
+          markerCtx.clearRect(0,0,320,192);
+          sample.draw(markerCtx,0,0,320,192);
+          reel=markerPixels(markerCtx,320,192)||reel;
+        }finally{sample.close();}
+      }
+    }finally{input.dispose();}
+    return {strip,reel};
+  };
+  const withCanary=await scanDerived(result,items.length);
+  if(!withCanary.strip||!withCanary.reel)throw new Error('Positive control: reel and strip must both contain canary');
   const { VaultClient, openVault, DIRECTORY, readFrame }=await import('/storage/index.ts');
   const vault=new VaultClient();
   const id='synthetic-reel';
@@ -96,9 +133,9 @@ try {
   let worker=make();
   try {
     const snapshot=await ask(worker,{kind:'snapshot',segmentId:id});
-    const request=async (expected=snapshot)=>{
-      const [reel,strip]=await Promise.all([result.media.arrayBuffer(),result.sprite.arrayBuffer()]);
-      const parcel={snapshot:expected,codec:result.codec,reel,strip,deltas:result.deltas,offsets:result.offsets,spriteFrames:result.spriteFrames};
+    const request=async (expected=snapshot,derived=result)=>{
+      const [reel,strip]=await Promise.all([derived.media.arrayBuffer(),derived.sprite.arrayBuffer()]);
+      const parcel={snapshot:expected,codec:derived.codec,reel,strip,deltas:derived.deltas,offsets:derived.offsets,spriteFrames:derived.spriteFrames};
       const published=await ask(worker,{kind:'publish',candidate:parcel},[reel,strip]);
       if(reel.byteLength||strip.byteLength)throw new Error('Compaction bytes were not transferred');
       return published;
@@ -128,12 +165,20 @@ try {
       await vault.request({kind:'forget',day:'2026-12-18',after:0,before:0});
       if(await readFrame(db,raw,items[0].id)||!(await readFrame(db,raw,items[1].id))||
         await ask(worker,{kind:'inspect',segmentId:id})||
-        await media.getFileHandle(forForget.video.id).then(()=>true,()=>false))throw new Error('Forget retained derived pixels or removed neighbor raw frame');
-      await vault.request({kind:'put',...draft(items[0],0,await items[0].webp.arrayBuffer())});
-      const forDelete=await request(await ask(worker,{kind:'snapshot',segmentId:id}));
+        await media.getFileHandle(forForget.video.id).then(()=>true,()=>false)||
+        await media.getFileHandle(forForget.sprite.id).then(()=>true,()=>false))throw new Error('Forget retained derived pixels or removed neighbor raw frame');
+      const survivors=await Promise.all(items.slice(1).map(async ({id})=>({id,webp:await readFrame(db,raw,id)})));
+      if(survivors.some(m=>!m.webp))throw new Error('Survivor raw frame missing');
+      const repacked=await compactMoments(survivors,permit);
+      if(repacked.kind!=='verified')throw new Error('Canary repack not verified');
+      const forDelete=await request(await ask(worker,{kind:'snapshot',segmentId:id}),repacked);
+      const readPublished=async meta=>await (await media.getFileHandle(meta.id)).getFile();
+      const withoutCanary=await scanDerived({media:await readPublished(forDelete.video),sprite:await readPublished(forDelete.sprite)},survivors.length);
+      if(withoutCanary.reel||withoutCanary.strip)throw new Error('Canary survived in a newly published artifact');
       await vault.request({kind:'delete',segment:id});
       if(await readFrame(db,raw,items[1].id)||await ask(worker,{kind:'inspect',segmentId:id})||
-        await media.getFileHandle(forDelete.sprite.id).then(()=>true,()=>false))throw new Error('Delete retained raw or derived files');
+        await media.getFileHandle(forDelete.sprite.id).then(()=>true,()=>false)||
+        await media.getFileHandle(forDelete.video.id).then(()=>true,()=>false))throw new Error('Delete retained raw or derived files');
     }finally{db.close();}
   }finally{worker.terminate();vault.close();}
   const input=new Input({source:new BlobSource(result.media),formats:ALL_FORMATS});

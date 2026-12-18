@@ -1,5 +1,6 @@
-import { parseCaptureUrl } from '@earlier/core';
-import { isExactRecord } from './sender';
+// Gate 4 runs this dependency-free seam in native Node before workspace install.
+import { parseCaptureUrl } from '../../../packages/core/src/policy.ts';
+import { isExactRecord } from './sender.ts';
 const MAX_RECORDS = 64;
 const SESSION_KEY = 'earlier-image-cache-v1';
 export interface NavigationIdentity { tabId: number; openerTabId: number | null; navigationId: string; url: string }

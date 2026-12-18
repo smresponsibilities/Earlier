@@ -32,6 +32,8 @@ test('session dedup bound, salt scope, and no raw navigation URL storage', async
   const storage = { get: async () => values, set: async items => { values = items; } };
   const nav = { tabId: 1, openerTabId: 2, navigationId:'n0', url:'https://fixture.test/a' };
   assert(isNavigationIdentity(nav));
+  assert.equal(isNavigationIdentity({ ...nav, url: 'https://user:secret@fixture.test/' }), false);
+  await assert.rejects(readImageSession(storage, { ...nav, url: 'file:///tmp/example' }), /Invalid navigation identity/);
   const first = await readImageSession(storage,nav);
   await first.save('0000000000000000');
   assert.equal((await readImageSession(storage,nav)).hash, '0000000000000000');

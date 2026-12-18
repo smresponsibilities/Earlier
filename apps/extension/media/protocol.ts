@@ -1,5 +1,5 @@
-import { isExactRecord } from './sender';
-import { isNavigationIdentity, type NavigationIdentity } from './session';
+import { isExactRecord } from './sender.ts';
+import { isNavigationIdentity, type NavigationIdentity } from './session.ts';
 export interface ImageRequest {
   route: 'offscreen-image' | 'synthetic-image';
   jpeg: string;

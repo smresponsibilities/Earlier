@@ -1,0 +1,136 @@
+import { browser } from 'wxt/browser';
+import { PolicyEngine } from '@earlier/core';
+import { VaultClient } from '../../../../packages/storage/src/index.ts';
+import { CaptureCoordinator, type CaptureSnapshot } from '../../media/capture-coordinator';
+
+const KEY = 'earlier-privacy-v1';
+const LIMIT = 'earlier-manual-capture-last';
+const LOCK = 'earlier-manual-capture';
+type Settings = { pauseUntil?: number; excludedDomains?: string[] };
+
+export function mountManualCapture(target: HTMLElement) {
+  const section = document.createElement('section');
+  const heading = document.createElement('h2');
+  heading.textContent = 'Save a screenshot locally';
+  const privacy = document.createElement('p');
+  privacy.textContent = 'Saves the visible page to this browser, including any visible personal content. Nothing is captured automatically. Do not save sensitive pages.';
+  const label = document.createElement('label');
+  const checked = document.createElement('input');
+  checked.type = 'checkbox';
+  label.append(checked, ' Allow one screenshot of this tab');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = 'Save current tab';
+  button.disabled = true;
+  const status = document.createElement('p');
+  status.setAttribute('role', 'status');
+  section.append(heading, privacy, label, button, status);
+  target.append(section);
+
+  let running = false, alive = true, epoch = 0;
+  const changed = () => { epoch++; };
+  const storageChanged = (changes: Record<string, unknown>, area: string) => {
+    if (area === 'local' && Object.hasOwn(changes, KEY)) changed();
+  };
+  browser.tabs.onUpdated.addListener(changed);
+  browser.tabs.onActivated.addListener(changed);
+  browser.tabs.onRemoved.addListener(changed);
+  browser.windows.onFocusChanged.addListener(changed);
+  browser.storage.onChanged.addListener(storageChanged);
+  window.addEventListener('pagehide', () => {
+    alive = false; changed();
+    browser.tabs.onUpdated.removeListener(changed);
+    browser.tabs.onActivated.removeListener(changed);
+    browser.tabs.onRemoved.removeListener(changed);
+    browser.windows.onFocusChanged.removeListener(changed);
+    browser.storage.onChanged.removeListener(storageChanged);
+  }, { once: true });
+
+  const focused = async () => {
+    const win = await browser.windows.getCurrent();
+    if (!win.focused || win.type !== 'normal' || win.incognito !== false || win.id === undefined) return null;
+    const [tab] = await browser.tabs.query({active:true,windowId:win.id});
+    if (!tab?.url || tab.status !== 'complete' || tab.incognito !== false || tab.id === undefined || tab.windowId !== win.id) return null;
+    const url = new URL(tab.url);
+    if (url.search || url.hash) return null;
+    return {url:tab.url, tabId:tab.id, windowId:win.id};
+  };
+  const initial = focused().catch(() => null);
+  checked.addEventListener('change', () => { changed(); button.disabled = !checked.checked || running; });
+
+  button.addEventListener('click', event => {
+    if (!event.isTrusted || !navigator.userActivation?.isActive || !checked.checked || running || !alive) return;
+    running = true;
+    checked.disabled = true;
+    button.disabled = true;
+    const clickedEpoch = epoch;
+    void (async () => {
+      if (!navigator.locks || !browser.storage.session) return 'unavailable';
+      return navigator.locks.request(LOCK, { ifAvailable:true }, async lock => {
+        if (!lock || !alive || epoch !== clickedEpoch) return 'busy';
+        const pinned = await initial;
+        if (!pinned) return 'blocked';
+        let options: Settings = {};
+        const snapshot = async (): Promise<CaptureSnapshot | null> => {
+          if (!alive || !checked.checked || epoch !== clickedEpoch) return null;
+          const raw = (await browser.storage.local.get(KEY))[KEY];
+          options = raw && typeof raw === 'object' ? raw as Settings : {};
+          const tab = await focused();
+          if (!tab || !alive || epoch !== clickedEpoch || tab.tabId !== pinned.tabId ||
+              tab.windowId !== pinned.windowId || tab.url !== pinned.url) return null;
+          return {...tab,captureEnabled:true,foregroundGesture:true,focused:true,incognito:false,idleState:'active',
+            consentGeneration:clickedEpoch,navigationGeneration:clickedEpoch,focusGeneration:clickedEpoch,now:Date.now()};
+        };
+        const client = new VaultClient();
+        try {
+          const coordinator = new CaptureCoordinator({
+            now: () => performance.now(),
+            snapshot,
+            policy: () => new PolicyEngine({...(options.excludedDomains ? {block:options.excludedDomains} : {}),
+              ...(options.pauseUntil === undefined ? {} : {pauseUntil:options.pauseUntil})}),
+            acquire: async (windowId, format) => {
+              const local = browser.storage.session;
+              const now = Date.now();
+              const last = (await local.get(LIMIT))[LIMIT];
+              if (typeof last === 'number' && now - last < 1500) throw new Error('Capture rate limited');
+              await local.set({[LIMIT]:now});
+              if (!await snapshot()) throw new Error('Tab changed');
+              const data = await browser.tabs.captureVisibleTab(windowId,format);
+              const match = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(data);
+              if (!match?.[1] || match[1].length > 24 * 1024 * 1024) throw new Error('Invalid image response');
+              return Uint8Array.from(atob(match[1]), ch => ch.charCodeAt(0));
+            },
+            prepare: async (input) => {
+              const bitmap = await createImageBitmap(new Blob([new Uint8Array(input)],{type:'image/jpeg'}));
+              try {
+                const scale = Math.min(1,1280/Math.max(bitmap.width,bitmap.height));
+                const canvas = new OffscreenCanvas(Math.max(1,Math.round(bitmap.width*scale)),Math.max(1,Math.round(bitmap.height*scale)));
+                const ctx = canvas.getContext('2d');
+                if (!ctx) return null;
+                ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+                const webp = await canvas.convertToBlob({type:'image/webp',quality:0.72});
+                return webp.type === 'image/webp' ? webp : null;
+              } finally { bitmap.close(); }
+            },
+            commit: async (webp, authorize) => {
+              const ts = Date.now();
+              const id = crypto.randomUUID();
+              const origin = new URL(pinned.url);
+              await client.guardedPut({id, segment:id, day:new Date(ts).toISOString().slice(0,10),
+                ts,domain:origin.hostname,url:origin.origin+'/'},await webp.arrayBuffer(),authorize);
+              return true;
+            },
+          });
+          return await coordinator.capture();
+        } finally { client.close(); }
+      });
+    })().then(result => {
+      status.textContent = result === 'stored' ? 'Screenshot saved in this browser.' : 'Screenshot was not saved. Reopen on a permitted tab and try again.';
+    }, () => { status.textContent = 'Screenshot was not saved.'; }).finally(() => {
+      checked.checked = false;
+      checked.disabled = false;
+      running = false;
+      button.disabled = true;
+    });
+  });
+}

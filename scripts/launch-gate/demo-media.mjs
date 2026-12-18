@@ -56,6 +56,35 @@ try {
   await page.getByRole('button',{name:'Code review, frame 1',exact:true}).focus();
   await page.keyboard.press('Enter');
   await page.getByText('Frame 1 of 3',{exact:true}).waitFor();
+  // Keyboard focus takes precedence over incidental mouse movement; only an
+  // explicit step selection is announced, not passive pointer previews.
+  const step = page.getByRole('button',{name:'Code review, frame 2',exact:true});
+  await page.keyboard.press('Tab');
+  assert.equal(await step.evaluate(node=>node.matches(':focus-visible')),true);
+  await page.getByRole('button',{name:'Route planning, frame 3',exact:true}).hover();
+  await page.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));
+  assert.equal(await page.getByRole('heading',{name:'Code review',exact:true}).count(),1);
+  assert.equal(await step.evaluate(node=>node===document.activeElement),true);
+  await page.keyboard.press('Space');
+  assert.match(await page.getByRole('status').innerText(),/^Code review, frame 2 of 3\./);
+  assert.equal(await step.getAttribute('aria-current'),'step');
+  const reduced = await browser.newContext({reducedMotion:'reduce'});
+  await reduced.route('**/*',route=>new URL(route.request().url()).origin===url ? route.continue() : route.abort());
+  try {
+    const quiet = await reduced.newPage();
+    await quiet.goto(url);
+    const target = quiet.getByRole('button',{name:'Route planning, frame 3',exact:true});
+    assert.equal(await quiet.getByText('Hover across the day to preview.').isVisible(),false);
+    await target.hover();
+    await quiet.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));
+    assert.equal(await quiet.getByRole('heading',{name:'Code review',exact:true}).count(),1);
+    assert.equal(await quiet.getByRole('status').innerText(),'');
+    await target.click();
+    assert.equal(await target.getAttribute('aria-current'),'step');
+    assert.match(await quiet.getByRole('status').innerText(),/^Route planning, frame 3 of 3\./);
+  } finally {
+    await reduced.close();
+  }
   const mobile = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   await mobile.route('**/*',route=>new URL(route.request().url()).origin===url ? route.continue() : route.abort());
   try{

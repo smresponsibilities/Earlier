@@ -82,6 +82,51 @@ try {
   assert.equal(await page.evaluate(async () => (await indexedDB.databases()).some(db=>db.name==='earlier-vault-v1')),false);
   console.log('Chromium packaged popup refused synthetic and extension-page capture; no durable vault opened.');
   console.log('Chromium packaged extension emitted metadata only and restored dedup after offscreen replacement.');
+  const overview = await context.newPage();
+  const overviewErrors = [];
+  const overviewNetwork = [];
+  overview.on('pageerror', err => overviewErrors.push(String(err)));
+  overview.on('request', req => { if (/^https?:/.test(req.url())) overviewNetwork.push(req.url()); });
+  await overview.goto(extension + '/rewind.html');
+  await overview.getByText('No saved moments yet.').waitFor();
+  await overview.evaluate(async () => {
+    const db = await new Promise((ok, fail) => {
+      const request = indexedDB.open('earlier-onboarding', 1);
+      request.onsuccess = () => ok(request.result);
+      request.onerror = () => fail(request.error);
+    });
+    try {
+      const ts = +new Date(2026, 11, 18, 12, 30);
+      const tx = db.transaction('settings', 'readwrite');
+      await new Promise((ok, fail) => {
+        tx.oncomplete = ok;
+        tx.onabort = () => fail(tx.error);
+        tx.objectStore('settings').put({onboardingCompleted:true, captureEnabled:false, retentionDays:30, excludedDomains:[],
+          history:[{origin:'https://fixture.test',ts},{origin:'https://fixture.test',ts:ts+1000},{origin:'https://denied.test/personal',ts}]}, 'earlier-privacy-v1');
+      });
+    } finally { db.close(); }
+  });
+  await overview.reload();
+  await overview.getByRole('button', {name:/fixture\.test/}).click();
+  const timelineSlider = overview.getByRole('slider', {name:'Moment'});
+  await timelineSlider.focus();
+  await timelineSlider.press('End');
+  assert.equal(await timelineSlider.inputValue(), '1');
+  assert.equal(await overview.getByText('denied.test').count(), 0);
+  await overview.getByLabel('Label').fill('Saved documentation');
+  await overview.getByRole('button', {name:'Rename'}).click();
+  await overview.getByRole('button', {name:'Pin segment'}).click();
+  await overview.getByRole('button', {name:'Unpin segment'}).waitFor();
+  await overview.reload();
+  await overview.getByRole('button', {name:'Organized'}).click();
+  await overview.getByRole('heading', {name:'fixture.test'}).waitFor();
+  await overview.getByRole('checkbox', {name:'Pinned'}).check();
+  await overview.getByRole('button', {name:/Saved documentation/}).waitFor();
+  await overview.getByRole('searchbox').fill('no-match');
+  await overview.getByText('No matching segments.').waitFor();
+  assert.deepEqual(overviewNetwork, []);
+  assert.deepEqual(overviewErrors, []);
+  console.log('Chromium packaged overview: local filtering, keyboard scrub, labels and pins persisted; no observed outbound requests.');
 } finally {
   await context?.close();
   await rm(profile,{force:true,recursive:true});

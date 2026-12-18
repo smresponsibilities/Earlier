@@ -26,7 +26,7 @@ test('real Chromium worker transfers, writes and indexes a WebP', async () => {
   } finally { db.close(); client.close(); }
 });
 
-import { CaptureCoordinator, type CaptureSnapshot } from '../../apps/extension/media/capture-coordinator.ts';
+import { CaptureCoordinator, type CaptureSnapshot } from '../../packages/core/src/capture-coordinator.ts';
 import { PolicyEngine } from '../../packages/core/src/policy.ts';
 
 

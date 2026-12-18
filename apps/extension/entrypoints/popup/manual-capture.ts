@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { PolicyEngine } from '@earlier/core';
+import { readCaptureForeground } from './capture-foreground';
 import { makeVaultClient } from '../../media/vault-client';
 import { CaptureCoordinator, type CaptureSnapshot } from '../../media/capture-coordinator';
 
@@ -46,15 +47,10 @@ export function mountManualCapture(target: HTMLElement) {
     browser.storage.onChanged.removeListener(storageChanged);
   }, { once: true });
 
-  const focused = async () => {
-    const win = await browser.windows.getCurrent();
-    if (!win.focused || win.type !== 'normal' || win.incognito !== false || win.id === undefined) return null;
-    const [tab] = await browser.tabs.query({active:true,windowId:win.id});
-    if (!tab?.url || tab.status !== 'complete' || tab.incognito !== false || tab.id === undefined || tab.windowId !== win.id) return null;
-    const url = new URL(tab.url);
-    if (url.search || url.hash) return null;
-    return {url:tab.url, tabId:tab.id, windowId:win.id};
-  };
+  const focused = () => readCaptureForeground({
+    current: () => browser.windows.getCurrent(),
+    activeTabs: windowId => browser.tabs.query({active:true,windowId}),
+  });
   const initial = focused().catch(() => null);
   checked.addEventListener('change', () => { changed(); button.disabled = !checked.checked || running; });
 

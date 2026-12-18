@@ -122,14 +122,22 @@
       // T-07 manual capture reads this exact preference key. No history is placed in extension settings.
       if (browser.storage?.local) {
         const key = 'earlier-privacy-v1';
-        const current: unknown = (await browser.storage.local.get(key))[key];
-        if (token !== generation) return;
-        await browser.storage.local.set({
-          [key]: {
-            ...(current && typeof current === 'object' ? current : {}),
-            onboardingCompleted: next.onboardingCompleted, captureEnabled: false,
-            retentionDays: next.retentionDays, excludedDomains: next.excludedDomains,
-          },
+        if (!navigator.locks) throw new Error('Settings lock unavailable');
+        await navigator.locks.request('earlier-popup-settings', async () => {
+          const current: unknown = (await browser.storage.local.get(key))[key];
+          if (token !== generation) return;
+          const stored = current && typeof current === 'object' ? current : {};
+          const previous = 'excludedDomains' in stored && Array.isArray(stored.excludedDomains)
+            ? stored.excludedDomains.filter((value): value is string => typeof value === 'string') : [];
+          next.excludedDomains = [...new Set([...previous, ...next.excludedDomains])];
+          if (useHistory) next.history = prepareHistory(rows, Date.now(), next.excludedDomains);
+          await browser.storage.local.set({
+            [key]: {
+              ...stored,
+              onboardingCompleted: next.onboardingCompleted, captureEnabled: false,
+              retentionDays: next.retentionDays, excludedDomains: next.excludedDomains,
+            },
+          });
         });
       }
       await saveOnboarding(next, () => token === generation, previewEpoch);

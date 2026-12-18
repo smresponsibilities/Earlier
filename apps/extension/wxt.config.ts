@@ -30,7 +30,7 @@ export default defineConfig({
     },
     // Session-only dedup, plus Chromium offscreen image processing. No host access. These optional capabilities
     // cannot be requested by this build; consent entry points come later.
-    permissions: browser === 'firefox' ? ['storage'] : ['storage', 'offscreen'],
+    permissions: browser === 'firefox' ? ['storage', 'activeTab'] : ['storage', 'offscreen', 'activeTab'],
     optional_permissions: browser === 'firefox' ? ['history'] : ['history', 'tabGroups'],
     ...(browser === 'firefox' ? {
       browser_specific_settings: {

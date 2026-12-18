@@ -75,6 +75,49 @@ Working codename: `daystrip-dev`. This is a local-first browser extension for re
 - Same Svelte overview in zero-install site with 4 authored sample reels/sprites, <1.2 MB total target, theater lazy. Publish evidence-backed comparison pages for Toby, OneTab/Session Buddy, Dayflow on Windows, and Better History/TraceMind, with policy and verify-local guide. No blanket claims about competitor behavior.
 - Five 1280×800 screenshots, silent 15s clip, AMO reproducibility docs, Firefox source ZIP rebuild in clean container, tag-only CycloneDX SBOM. Validate Lighthouse 98+ target across categories on pinned runner and check desktop/mobile; get store-specific assent before submitting Chrome Web Store, AMO or Edge Add-ons. Gates 1 and 6.
 
+## Epic 5 — Hardening, assets and capture correctness
+
+### T-13 · Untrusted page data and extension boundaries
+- Parse navigation and import URLs once; allow only absolute HTTP(S), reject embedded credentials, and avoid retaining sensitive anchors or query values. Text-fragment hints are opt-in, minimized, bounded and never appended to a URL with credentials or token-like fragment data.
+- Render page-derived data and search highlights as escaped text nodes. Validate exact message shapes and trusted sender context for each operation; content scripts cannot delete data, export, or change policy. Centralize unsafe-sink checks and keep strict CSP.
+- Inspect the lint report and synthetic malformed-input/authorization fixtures. Gates 1/2/4: strict build, URL and message invariants, inert rendering in an isolated browser profile.
+- [Chrome extension CSP](https://developer.chrome.com/docs/extensions/reference/manifest/content-security-policy).
+
+### T-14 · Offline site icons
+- Start with deterministic local monograms on all browsers. Never dereference a remote favicon or call a third-party icon proxy, including during import or on cache misses. Chromium's browser-local favicon endpoint is an optional enhancement only after no-network behavior is verified; no Firefox permission or policy weakening.
+- Bound any later rasterized local icon cache to one per registrable scope with byte and entry caps, expiry, and eviction. No raw page-supplied SVG in extension UI; bounded bitmap cache and release on teardown.
+- Inspect using offline DevTools and gate artifacts. Gates 3/4/5: cold and warm caches, imported domains with no icons, decode failures and zero extension-attributable external image requests.
+- [Chrome favicon API guide](https://developer.chrome.com/docs/extensions/how-to/ui/favicons).
+
+### T-15 · Crash-safe migrations
+- Before requesting an IndexedDB version upgrade, coordinate writers and finalize a local recovery snapshot. Inside the upgrade transaction use transaction-scoped IDB operations only; don't await OPFS. Prefer additive changes or copy/verify/swap; never delete and recreate a user store as recovery.
+- Test version fixtures, blocked upgrades, concurrent readers, injected failure, record and pinned-frame parity, and restart recovery. Put rescue export/retry in the storage diagnostic screen. Keep snapshots local, time-bounded, and visible to users.
+- Gate 3: run Chromium upgrade and rollback fixtures on Linux and Windows. Inspect the version and recovery artifact, with no real user data in CI.
+
+### T-16 · Multi-window, zoom and capture hygiene
+- Require the active, focused normal window and verify tab/window identity immediately before and after capture. Pass the explicit window ID. Skip popups, private windows, tiny or unknown windows. Keep dedup state per window/tab/navigation.
+- Store finite, bounded CSS viewport, zoom, DPR and scroll ratios; prefer a safe fragment when opted in and otherwise reapply the ratio against the new scroll extent. Keep fixture tests separate from physical Windows mixed-DPI acceptance.
+- Gate 4: two normal windows and popup exclusion, independent dedup, zoom/resize replay and jump-back within the agreed tolerance. Inspect sanitized diagnostics; no sensitive URLs in logs.
+
+## Epic 6 — Accessibility, future interfaces and supply chain
+
+### T-17 · Keyboard, accessibility and localization
+- Typed browser i18n with shared English keys and demo fallback. Check key parity, direction-aware CSS, long strings, and reduced motion. Respect focused inputs, provide remapping or an off switch for single-character shortcuts, and avoid focus traps.
+- Use native seek controls where practical; expose spoken timestamps and support keyboard-only search, scrub, pin and jump-back. Measure axe findings separately from manual WCAG assessment.
+- Gates 2/4/6: locale parity, keyboard E2E, light/dark plus pseudo-localized screenshots and axe report; manually inspect focus order and screen-reader announcements.
+
+### T-18 · Optional local summarization and companion contracts
+- Keep deterministic titles offline by default. Feature-detect on-device summarization only after opt-in; disclose browser-managed model downloads separately. Pass minimal titles/headings, never raw pixels. Keep the versioned browser/desktop event contract independent of transports; validate bounds, payload version and provenance, never auto-navigate deep links.
+- Ollama and native messaging are future explicit opt-ins. A loopback adapter would require a separate trust-boundary and CSP review, minimal host permissions and exact prompt preview. Do not loosen default CSP or add network/native access now.
+- Gates 2/4: missing/downloadable/error summarizer fallbacks, mixed synthetic contract fixtures and unchanged zero-network behavior with optional features off.
+- [Chrome on-device AI](https://developer.chrome.com/docs/ai/built-in) · [Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging).
+
+### T-19 · Dependency governance and reproducible store artifacts
+- Generate third-party notices from shipped dependencies. Parse SPDX expressions and require review for unknown terms, exceptions, bundled copyleft and MPL secondary-license restrictions; a license label alone is not an approval. Check the exact Mediabunny package before adoption and preserve its upstream notices.
+- Run production dependency audit and review high/critical findings. Pin Actions and use least-privilege jobs. On release tags generate CycloneDX SBOM and SHA-256 ZIP checksums, and rebuild Firefox from the source archive with only the declared install phase using network.
+- Gate 8: synthetic incompatible/NOASSERTION package failures, SBOM validation, hash readback and clean Firefox rebuild. Store uploads are out of scope until credentials and platform-specific draft semantics are verified; no automatic publishing.
+- [Mozilla MPL FAQ](https://www.mozilla.org/en-US/MPL/2.0/FAQ/) · [AMO source submissions](https://extensionworkshop.com/documentation/publish/source-code-submission/) · [CycloneDX](https://cyclonedx.org/).
+
 ## CI, scripts and sequencing
 
 | Gate | Evidence | Commands |
@@ -86,6 +129,7 @@ Working codename: `daystrip-dev`. This is a local-first browser extension for re
 | 5 | Firefox WebDriver BiDi + verified `installExtension`, Linux | `pnpm test:e2e:firefox` |
 | 6 | Screenshots/visual review, tagged fixture manifests | Browser-specific visual suites |
 | 7 | Crash, soak, privacy and integrity reports | Dedicated privacy/recovery job |
+| 8 | Dependency license/audit review, SBOM and release reproducibility | Planned with T-19 |
 
 Days 1–3: T-01/02/03; Days 4–6: T-04/05 and gesture-only T-07 + thin T-09, then 48 hours of deliberate dogfooding; Days 7–10: T-06/08/09/10; Days 11–14: T-11/12, privacy review, evidence and launch readiness. No deadline is promised. T-01 establishes Gate 1 and starts Gate 2; later commands belong to their tickets.
 

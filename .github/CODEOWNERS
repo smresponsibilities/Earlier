@@ -1,0 +1,4 @@
+/.github/CODEOWNERS @smresponsibilities
+/.github/workflows/ @smresponsibilities
+/signatures/ @smresponsibilities
+/CLA.md @smresponsibilities

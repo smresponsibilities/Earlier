@@ -91,18 +91,33 @@ try {
   await overview.getByText('No saved moments yet.').waitFor();
   await overview.evaluate(async () => {
     const db = await new Promise((ok, fail) => {
-      const request = indexedDB.open('earlier-onboarding', 1);
+      const request = indexedDB.open('earlier-vault-v1', 1);
       request.onsuccess = () => ok(request.result);
       request.onerror = () => fail(request.error);
     });
     try {
-      const ts = +new Date(2026, 11, 18, 12, 30);
-      const tx = db.transaction('settings', 'readwrite');
+      const now = new Date();
+      now.setHours(12,30,0,0);
+      const day = [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-');
+      const ts = +now;
+      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('earlier-vault-v1', {create:true});
+      const handle = await dir.getFileHandle('fixture.webp', {create:true});
+      const canvas = new OffscreenCanvas(32, 32);
+      const canvasCtx = canvas.getContext('2d');
+      canvasCtx.fillStyle = '#2e9c60'; canvasCtx.fillRect(0,0,32,32);
+      const image = await canvas.convertToBlob({type:'image/webp'});
+      const out = await handle.createWritable();
+      await out.write(image);
+      await out.close();
+      const tx = db.transaction('frames', 'readwrite');
       await new Promise((ok, fail) => {
         tx.oncomplete = ok;
         tx.onabort = () => fail(tx.error);
-        tx.objectStore('settings').put({onboardingCompleted:true, captureEnabled:false, retentionDays:30, excludedDomains:[],
-          history:[{origin:'https://fixture.test',ts},{origin:'https://fixture.test',ts:ts+1000},{origin:'https://denied.test/personal',ts}]}, 'earlier-privacy-v1');
+        const store = tx.objectStore('frames');
+        const common = {day, segment:'test', domain:'fixture.test', url:'https://fixture.test', file:'fixture.webp', bytes:image.size};
+        store.put({...common,id:'a',ts});
+        store.put({...common,id:'b',ts:ts+1000});
+        store.put({...common,id:'c',ts,url:'https://denied.test/personal'});
       });
     } finally { db.close(); }
   });

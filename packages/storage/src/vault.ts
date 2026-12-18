@@ -56,3 +56,23 @@ export async function readFrame(db: IDBDatabase, dir: FileSystemDirectoryHandle,
   }
   return undefined;
 }
+
+/** Match civil-day keys written in any timezone, even if the user has since traveled. */
+export function recentDayKeys(after: number, before: number): string[] {
+  const dayMs = 86_400_000;
+  const start = Math.floor(after / dayMs);
+  const end = Math.floor(before / dayMs);
+  if (!Number.isFinite(new Date(after).getTime()) || !Number.isFinite(new Date(before).getTime()) ||
+      after > before || before - after > 900_000) throw new Error('Invalid recent forget window');
+  const keys: string[] = [];
+  // A civil date for any time zone can differ from its UTC date by at most one day.
+  // The caller still uses the bounds on ts inside every queried day.
+  for (let d = start - 1; d <= end + 1; d++) {
+    const date = new Date(d * dayMs);
+    if (Number.isFinite(date.getTime())) {
+      const key = date.toISOString().slice(0, 10);
+      if (/^\d{4}-\d\d-\d\d$/.test(key)) keys.push(key);
+    }
+  }
+  return keys;
+}

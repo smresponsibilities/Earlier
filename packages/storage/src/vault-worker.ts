@@ -1,6 +1,6 @@
-import { commit, DIRECTORY, openVault, readRequest } from './vault.ts';
+import { commit, DIRECTORY, openVault, readRequest, recentDayKeys } from './vault.ts';
 import { currentCompactionFiles, invalidateCompactions, reconcileCompactionFiles, unlinkCompactionFiles } from './compaction-vault.ts';
-import { compactBefore, loadMonth, saveBase, SEARCH_STORES } from './search-storage.ts';
+import { compactBefore, loadMonth, prepareDeltaCompactions, saveBase, SEARCH_STORES } from './search-storage.ts';
 import type { Change } from './search-storage.ts';
 import { RETENTION_BYTE_TARGET, RETENTION_INTERVAL_MS, selectRetentionBatch } from './maintenance.ts';
 import type { Draft, Frame, Segment } from './vault.ts';
@@ -60,7 +60,20 @@ async function purge(db: IDBDatabase, dir: FileSystemDirectoryHandle, frames: Fr
   await commit(db, [...STORE, ...SEARCH_STORES, 'settings'], tx => {
     invalidateCompactions(tx,affected);
     if (segment !== undefined) tx.objectStore('segments').delete(segment);
-    for (const frame of frames) tx.objectStore('frames').delete(frame.id);
+    const frameStore = tx.objectStore('frames');
+    const segmentStore = tx.objectStore('segments');
+    for (const frame of frames) frameStore.delete(frame.id);
+    if (segment === undefined) for (const id of affected) {
+      // The count runs after deletion, in the same transaction as pin-state readback.
+      const count = frameStore.index('by_segment').count(id);
+      count.onsuccess = () => {
+        if (count.result) return;
+        const parent = segmentStore.get(id);
+        parent.onsuccess = () => {
+          if (parent.result?.pinned === false && parent.result.status === 'ready') segmentStore.delete(id);
+        };
+      };
+    }
     for (const [month, index] of months) saveBase(tx, month, index);
   });
   for (const frame of frames) await remove(dir, frame.file).catch(() => {});
@@ -115,12 +128,19 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
   const derived=await currentCompactionFiles(db, protectedSegments);
   const selectedDurability = previous.length || derived.length ? 'strict' : durability;
   const put = async () => {
+    // A guarded capture prepares a read-only plan. Apply it only in the same
+    // transaction as the authorized screenshot, with no extra await after authorization.
+    const prepared = authorize ? await prepareDeltaCompactions(db, changes) : [];
     if (!authorize) await compactBefore(db, changes);
     const rows: Frame[] = [];
     try {
       for (const {frame,buffer} of drafts) rows.push(await writeFrame(dir, frame, buffer));
       if (authorize && !await authorize()) throw new Error('Capture authorization invalidated');
-      await commit(db, freshSegment ? ['frames','search_deltas','settings','segments'] : ['frames','search_deltas','settings'], tx => {
+      const stores = ['frames', 'search_deltas', 'settings'];
+      if (freshSegment) stores.push('segments');
+      if (prepared.length) stores.push('search_shards');
+      await commit(db, stores, tx => {
+        for (const [month, before] of prepared) saveBase(tx, month, before);
         if (freshSegment) tx.objectStore('segments').add({...freshSegment,pinKey:0});
         invalidateCompactions(tx,protectedSegments);
         for (const row of rows) tx.objectStore('frames').put(row);
@@ -164,7 +184,7 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
     case 'forgetRecent': {
       if (!Number.isFinite(input.after) || !Number.isFinite(input.before) || input.after > input.before) throw new Error('Invalid forget range');
       if (input.before - input.after > 900_000) throw new Error('Invalid forget window');
-      const days = [...new Set([new Date(input.after).toISOString().slice(0,10), new Date(input.before).toISOString().slice(0,10)])];
+      const days = recentDayKeys(input.after, input.before);
       const index=db.transaction('frames').objectStore('frames').index('by_day_ts');
       const matches = await Promise.all(days.map(day=>readRequest<Frame[]>(index.getAll(IDBKeyRange.bound([day,input.after],[day,input.before])))));
       return purge(db, dir, matches.flat());

@@ -162,6 +162,46 @@ try {
     if ((await searchMonth(db,'2026-12','batchedfixture')).length !== 1) throw new Error('Forget left ghost hits');
     await client.request({kind:'delete',segment:'batch'});
     if ((await searchMonth(db,'2026-12','batchedfixture')).length) throw new Error('Delete left ghost hits');
+
+    const month = '2027-01', day = month + '-02';
+    for (let i = 0; i <= 50; i++) {
+      const id = 'guarded-' + i;
+      const draft = {id, segment:id, day, ts:Date.parse(day+'T06:00:00Z') + i,
+        title:'guardedboundfixture', domain:'example.org', url:'https://example.org/'};
+      if (i === 50) {
+        const readCount = store => new Promise((resolve,reject) => {
+          const request=db.transaction(store).objectStore(store).count(store==='search_shards'?month:undefined);
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        const originalFrames = (await framesOnDay(db,day)).length;
+        const beforeDeltas = await readCount('search_deltas');
+        const denied = await client.guardedPut(draft, new ArrayBuffer(32), async () => false).then(() => '', error => error.message);
+        if (denied !== 'Capture authorization invalidated' || (await framesOnDay(db,day)).length !== originalFrames ||
+            (await readCount('search_shards')) !== 0 || (await readCount('search_deltas')) !== beforeDeltas ||
+            (await client.request({kind:'repair'})).pruned) throw new Error('Denied capture altered durable state or left staged data');
+      }
+      await client.guardedPut(draft, new ArrayBuffer(32), async () => true);
+    }
+    const { readRequest } = await import('/index.ts');
+    const readStore = (store, key) => readRequest(db.transaction(store).objectStore(store).get(key));
+    const deltaCount = await readRequest(db.transaction('search_deltas').objectStore('search_deltas').index('by_month').count(month));
+    if (deltaCount !== 1 || (await readStore('search_shards',month))?.frames.length !== 50 ||
+        (await framesOnDay(db,day)).length !== 51) throw new Error('Guarded saves did not compact once at the monthly bound');
+    const dstDay = '2027-01-03', now = Date.parse(dstDay+'T00:05:00+05:30');
+    await client.request({kind:'segment',segment:{id:'tz-ready',day:dstDay,start:now,status:'ready',pinned:false}});
+    await client.request({kind:'segment',segment:{id:'tz-pinned',day:dstDay,start:now,status:'ready',pinned:true}});
+    await client.request({kind:'segment',segment:{id:'tz-busy',day:dstDay,start:now,status:'writing',pinned:false}});
+    await client.request({kind:'segment',segment:{id:'tz-shared',day:dstDay,start:now,status:'ready',pinned:false}});
+    const fixtureFrames = [['remove','tz-ready',now],['unpin-keep','tz-pinned',now],['busy-keep','tz-busy',now],
+      ['shared-remove','tz-shared',now],['shared-outside','tz-shared',now-900_001]]
+      .map(([id,segment,ts])=>({frame:{id,segment,ts,day:dstDay,domain:'example.org',url:'https://example.org/'},buffer:new ArrayBuffer(32)}));
+    await client.request({kind:'putBatch',frames:fixtureFrames});
+    if (await client.request({kind:'forgetRecent',after:now-900_000,before:now}) !== 4 ||
+        (await framesOnDay(db,dstDay)).map(frame=>frame.id).join(',') !== 'shared-outside' ||
+        (await readStore('segments','tz-ready')) ||
+        !(await readStore('segments','tz-pinned')) || !(await readStore('segments','tz-busy')) ||
+        !(await readStore('segments','tz-shared'))) throw new Error('Wrong timestamp range or segment preservation after Forget Recent');
     db.close(); client.close();
   });
   assert.equal(result.samples.length, 200);

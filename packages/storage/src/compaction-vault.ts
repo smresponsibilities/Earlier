@@ -119,7 +119,9 @@ export async function unlinkCompactionFiles(vault:FileSystemDirectoryHandle,file
   if(!files.length)return;
   let dir:FileSystemDirectoryHandle;
   try{dir=await vault.getDirectoryHandle('compactions');}catch{return;}
-  for(const file of files)if(UUID.test(file))await dir.removeEntry(file).catch(()=>{});
+  for(const file of files)if(UUID.test(file)){
+    try { await dir.removeEntry(file); } catch { /* Unreferenced media can be reconciled later. */ }
+  }
 }
 export async function reconcileCompactionFiles(db:IDBDatabase,vault:FileSystemDirectoryHandle):Promise<number> {
   let dir:FileSystemDirectoryHandle;

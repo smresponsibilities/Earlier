@@ -89,7 +89,7 @@ try {
   overview.on('request', req => { if (/^https?:/.test(req.url())) overviewNetwork.push(req.url()); });
   await overview.goto(extension + '/rewind.html');
   await overview.getByText('No saved moments yet.').waitFor();
-  await overview.evaluate(async () => {
+  const expectedDates = await overview.evaluate(async () => {
     const db = await new Promise((ok, fail) => {
       const request = indexedDB.open('earlier-vault-v1', 1);
       request.onsuccess = () => ok(request.result);
@@ -109,6 +109,10 @@ try {
       const out = await handle.createWritable();
       await out.write(image);
       await out.close();
+      const older = new Date(now);
+      older.setDate(older.getDate()-1);
+      const olderDay = older.toISOString().slice(0,10);
+      const olderLocalDay = [older.getFullYear(),String(older.getMonth()+1).padStart(2,'0'),String(older.getDate()).padStart(2,'0')].join('-');
       const tx = db.transaction(['frames','segments'], 'readwrite');
       await new Promise((ok, fail) => {
         tx.oncomplete = ok;
@@ -119,17 +123,16 @@ try {
         store.put({...common,id:'a',ts});
         store.put({...common,id:'b',ts:ts+1000});
         store.put({...common,id:'c',ts,url:'https://denied.test/personal'});
-        const older = new Date(now);
-        older.setDate(older.getDate()-1);
-        const olderDay = older.toISOString().slice(0,10);
         store.put({...common,day:olderDay,id:'yesterday',ts:+older,url:'https://older.test'});
       });
+      return [day, olderLocalDay];
     } finally { db.close(); }
   });
   await overview.reload();
   await overview.locator('.card').filter({hasText:'fixture.test'}).waitFor();
   assert.equal(await overview.locator('.card').filter({hasText:'older.test'}).count(), 0);
-  const dayPicker = overview.getByLabel('Day', {exact:true});
+  const dayPicker = overview.getByRole('combobox', {name:'Day',exact:true});
+  assert.deepEqual(await dayPicker.locator('option').evaluateAll(options => options.map(option => option.value)), expectedDates);
   await dayPicker.selectOption({index:1});
   await overview.locator('.card').filter({hasText:'older.test'}).waitFor();
   assert.equal(await overview.locator('.card').filter({hasText:'fixture.test'}).count(), 0);
@@ -189,7 +192,7 @@ try {
   await overview.locator('.card').first().getByText('1 moment').waitFor();
   assert.deepEqual(overviewNetwork, []);
   assert.deepEqual(overviewErrors, []);
-  console.log('Chromium packaged overview: local filtering, keyboard scrub, labels and pins persisted; no observed outbound requests.');
+  console.log('Chromium packaged overview: exact day options, day switching, BM25 prefix, keyboard scrub, playback, persistent labels, pins, split/merge and exact screenshot delete; no observed outbound requests.');
 } finally {
   await context?.close();
   await rm(profile,{force:true,recursive:true});
@@ -248,7 +251,7 @@ try {
     } finally { db.close(); }
   });
   await page.reload();
-  await page.getByRole('button',{name:/history-fixture\.test/}).waitFor();
+  await page.locator('.card').filter({hasText:'history-fixture.test'}).waitFor();
   await page.evaluate(() => chrome.history.deleteAll());
   await page.getByText('No saved moments yet.').waitFor();
   await page.reload();

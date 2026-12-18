@@ -208,7 +208,7 @@
   {:else if days.length === 0}<p>No saved moments yet.</p><a href="./welcome.html">Open setup</a>
   {:else}
     <div class="toolbar">
-      <label>Day <select value={day} onchange={e => selectDay(e.currentTarget.value)}>{#each days as date}<option value={date}>{date}</option>{/each}</select></label>
+      <label>Day <select aria-label="Day" value={day} onchange={e => selectDay(e.currentTarget.value)}>{#each days as date}<option value={date}>{date}</option>{/each}</select></label>
       <button aria-pressed={!organized} onclick={() => {organized = false;}}>Timeline</button>
       <button aria-pressed={organized} onclick={() => {organized = true;}}>Organized</button>
       <label>Filter by site or label <input type="search" bind:value={query} oninput={() => {count = 24;}}></label>

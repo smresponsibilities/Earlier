@@ -50,6 +50,21 @@ try {
   await search.fill('recipe');
   assert.equal(await page.getByRole('button',{name:'Code review',exact:true}).count(),0);
   await search.clear();
+  await page.getByRole('button',{name:'Route planning, frame 3',exact:true}).hover();
+  await page.getByRole('heading',{name:'Route planning',exact:true}).waitFor();
+  await page.getByText('Frame 3 of 3',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Code review, frame 1',exact:true}).focus();
+  await page.keyboard.press('Enter');
+  await page.getByText('Frame 1 of 3',{exact:true}).waitFor();
+  const mobile = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  await mobile.route('**/*',route=>new URL(route.request().url()).origin===url ? route.continue() : route.abort());
+  try{
+    const phone = await mobile.newPage();
+    await phone.goto(url);
+    await phone.getByRole('button',{name:'Layout study, frame 2',exact:true}).tap();
+    await phone.getByText('Frame 2 of 3',{exact:true}).waitFor();
+    assert.equal(await phone.evaluate(()=>document.documentElement.scrollWidth===innerWidth),true);
+  } finally { await mobile.close(); }
   for (const [i,[name,slug]] of scenes.entries()){
     await page.getByRole('button',{name,exact:true}).click();
     await page.getByRole('heading',{name,exact:true}).waitFor();
@@ -65,7 +80,7 @@ try {
   await context.close();
   const input = await video.path();
   const output = join(out,'earlier-demo-15s.mp4');
-  execFileSync('ffmpeg',['-y','-i',input,'-t','15','-an','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart',output],{stdio:'pipe'});
+  execFileSync('ffmpeg',['-y','-i',input,'-vf','fps=30,tpad=stop_mode=clone:stop_duration=4','-t','15','-an','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart',output],{stdio:'pipe'});
   const media=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-show_format','-of','json',output],{encoding:'utf8'}));
   assert.equal(media.streams.length,1);
   assert.equal(media.streams[0].codec_type,'video');

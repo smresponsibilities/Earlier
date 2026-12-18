@@ -1,4 +1,5 @@
 import { readdir, readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 const require = createRequire(new URL('../../apps/extension/package.json', import.meta.url));
 const ts = require('typescript');
@@ -35,7 +36,7 @@ async function scan(dir) {
     if (entry.isDirectory()) await scan(url);
     else if (entry.name.endsWith('.ts') || entry.name.endsWith('.svelte')) {
       const text = await readFile(url,'utf8');
-      const name = decodeURIComponent(url.pathname.split('/apps/extension/')[1]);
+      const name = fileURLToPath(url);
       if (entry.name.endsWith('.svelte')) {
         const ast = parse(text,{modern:true});
         inspectMarkup(ast.fragment,name);
@@ -46,5 +47,6 @@ async function scan(dir) {
   }
 }
 for (const subdir of ['entrypoints','media']) await scan(new URL('../../apps/extension/'+subdir+'/',import.meta.url));
+await scan(new URL('../../packages/ui/src/',import.meta.url));
 if (fails.length) throw new Error(fails.join('\n'));
-console.log('No direct markup sinks in extension entrypoints or media.');
+console.log('No direct markup sinks in extension entrypoints, media, and shared UI.');

@@ -39,6 +39,21 @@ jobs:
             --notice apps/extension/public/third-party/mediabunny-MPL-2.0.txt \
             > tests/artifacts/launch/amo-source-receipt.json
           cp apps/extension/.output/*.zip tests/artifacts/launch/
+      - name: Build the submitted Firefox source archive from scratch
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_root="$(mktemp -d)"
+          unzip -q apps/extension/.output/*-sources.zip -d "$source_root"
+          (cd "$source_root" && pnpm install --frozen-lockfile && pnpm build:firefox)
+          diff -rq apps/extension/.output/firefox-mv3 "$source_root/apps/extension/.output/firefox-mv3"
+          printf 'Extracted source ZIP builds an identical Firefox extension.\n' > tests/artifacts/launch/amo-extracted-build.txt
+      - name: Install video encoder and inspector
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version
+          ffprobe -version
       - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2
       - run: node .test-tools/node_modules/playwright/cli.js install --with-deps chromium
       - name: Render five screenshots and one silent demo
@@ -48,7 +63,7 @@ jobs:
         run: pnpm sbom --lockfile-only --prod --sbom-format cyclonedx --sbom-spec-version 1.6 --out tests/artifacts/launch/earlier.cdx.json
       - name: Hash evidence files
         shell: bash
-        run: ( cd tests/artifacts/launch && sha256sum * > SHA256SUMS )
+        run: ( cd tests/artifacts/launch && rm -f SHA256SUMS && find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0r sha256sum -- > SHA256SUMS && sha256sum --check SHA256SUMS )
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: earlier-launch-evidence

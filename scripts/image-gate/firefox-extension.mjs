@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const { firefox } = await import(new URL('../../.test-tools/node_modules/playwright/index.mjs', import.meta.url).href);
 
 const path=fileURLToPath(new URL('../../apps/extension/.output/firefox-mv3/',import.meta.url));
-const addonId='daystrip-dev@shivammahajan.com';
+const addonId='earlier@shivammahajan.com';
 const uuid='ef020455-4501-47d0-97e5-ba6189d6f498';
 const profile=await mkdtemp(join(tmpdir(),'earlier-t05-firefox-'));
 await writeFile(join(profile,'user.js'),'user_pref("extensions.webextensions.uuids", '+JSON.stringify(JSON.stringify({[addonId]:uuid}))+');\n');

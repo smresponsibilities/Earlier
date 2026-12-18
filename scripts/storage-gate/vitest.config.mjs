@@ -3,6 +3,8 @@ import { defineConfig } from 'vitest/config';
 import { playwright } from '@vitest/browser-playwright';
 
 export default defineConfig({
+  // Standalone storage CI intentionally has no generated WXT project.
+  esbuild: { tsconfigRaw: { compilerOptions: { target: 'ES2022' } } },
   resolve: { alias: { '@earlier/core': fileURLToPath(new URL('../../packages/core/src/policy.ts', import.meta.url)) } },
   // The test-only packages live under scripts/storage-gate, not the app root.
   test: {

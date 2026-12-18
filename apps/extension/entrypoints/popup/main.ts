@@ -22,7 +22,7 @@ const action = (label: string, fn: () => Promise<void>) => {
   button.textContent = label;
   controls.push(button);
   button.addEventListener('click', event => {
-    if (!event.isTrusted || controls.some(control => control.disabled && control === button)) return;
+    if (!event.isTrusted || button.disabled) return;
     for (const control of controls) control.disabled = true;
     void fn().then(refresh).catch(() => { state.textContent = 'Could not update local capture settings.'; }).finally(() => {
       for (const control of controls) control.disabled = false;

@@ -37,6 +37,18 @@ try {
   await background.evaluate(() => chrome.offscreen.closeDocument());
   const received=await page.evaluate(() => chrome.runtime.sendMessage(window.__imageFixture));
   assert.equal(received?.duplicate,true,JSON.stringify(received));
+  const save=page.getByRole('button',{name:'Save current tab'});
+  const consent=page.getByRole('checkbox',{name:'Allow one screenshot of this tab'});
+  assert(await save.isDisabled());
+  await consent.check();
+  await save.dispatchEvent('click');
+  assert.equal(await page.getByRole('status').allTextContents().then(values => values.includes('Screenshot saved in this browser.')),false);
+  // A trusted click in an extension-document tab does not authorize capturing that tab.
+  await save.click();
+  await page.getByText('Screenshot was not saved. Reopen on a permitted tab and try again.').waitFor({state:'visible'});
+  assert(await save.isDisabled());
+  assert.equal(await page.evaluate(async () => (await indexedDB.databases()).some(db=>db.name==='earlier-vault-v1')),false);
+  console.log('Chromium packaged popup refused synthetic and extension-page capture; no durable vault opened.');
   console.log('Chromium packaged extension emitted metadata only and restored dedup after offscreen replacement.');
 } finally {
   await context?.close();

@@ -1,17 +1,17 @@
+// Gate 4 runs this dependency-free seam in native Node before workspace install.
+import { parseCaptureUrl } from '../../../packages/core/src/policy.ts';
+import { isExactRecord } from './sender.ts';
 const MAX_RECORDS = 64;
 const SESSION_KEY = 'earlier-image-cache-v1';
 export interface NavigationIdentity { tabId: number; openerTabId: number | null; navigationId: string; url: string }
 export function isNavigationIdentity(value: unknown): value is NavigationIdentity {
-  if (typeof value !== 'object' || !value) return false;
+  if (!isExactRecord(value, ['tabId', 'openerTabId', 'navigationId', 'url'])) return false;
   const v = value as Record<string, unknown>;
   if (typeof v.tabId !== 'number' || !Number.isSafeInteger(v.tabId) || v.tabId < 0 ||
       (v.openerTabId !== null && (typeof v.openerTabId !== 'number' || !Number.isSafeInteger(v.openerTabId) || v.openerTabId < 0)) ||
       typeof v.navigationId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.navigationId) ||
       typeof v.url !== 'string' || v.url.length > 8192) return false;
-  try {
-    const url = new URL(v.url);
-    return !url.username && !url.password && (url.protocol === 'http:' || url.protocol === 'https:');
-  } catch { return false; }
+  return parseCaptureUrl(v.url) !== null;
 }
 interface SessionStorage {
   get(keys: string): Promise<Record<string, unknown>>;
@@ -19,7 +19,9 @@ interface SessionStorage {
 }
 
 export async function sessionImageKey(nav: NavigationIdentity): Promise<string> {
-  const identity = JSON.stringify([nav.tabId, nav.openerTabId, nav.navigationId, new URL(nav.url).href]);
+  const url = parseCaptureUrl(nav.url);
+  if (!isNavigationIdentity(nav) || !url) throw new Error('Invalid navigation identity');
+  const identity = JSON.stringify([nav.tabId, nav.openerTabId, nav.navigationId, url.href]);
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
 }

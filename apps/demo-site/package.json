@@ -8,7 +8,7 @@
   },
   "dependencies": {
     "@earlier/ui": "workspace:*",
-    "svelte": "5.55.1"
+    "svelte": "5.55.7"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "6.2.4",

@@ -24,7 +24,7 @@ function parse(query: string): { terms: string[]; filters: Filters } {
     (_full: string, _space: string, key: string, quoted?: string, bare?: string) => {
       const value = (quoted ?? bare ?? '').toLowerCase();
       switch (key.toLowerCase()) {
-        case 'domain': filters.domain = value.replace(/^www\./, ''); break;
+        case 'domain': filters.domain = value.replace(/^www\./, '').replace(/\.$/, ''); break;
         case 'after': if (DATE.test(value)) filters.after = value; break;
         case 'before': if (DATE.test(value)) filters.before = value; break;
         case 'pinned': if (value === 'true' || value === 'false') filters.pinned = value === 'true'; break;
@@ -45,7 +45,7 @@ function matches(frame: SearchFrame, filters: Filters): boolean {
 function snippet(frame: SearchFrame, terms: readonly string[]): string {
   for (const raw of [frame.visibleText, ...(frame.headings ?? []), frame.title]) {
     if (!raw) continue;
-    const normalized = raw.replace(/\s+/g, ' ').trim();
+    const normalized = raw.normalize('NFKC').replace(/\s+/g, ' ').trim();
     const lower = normalized.toLowerCase();
     const indexes = terms.map(term => lower.indexOf(term)).filter(index => index >= 0);
     if (!indexes.length) continue;

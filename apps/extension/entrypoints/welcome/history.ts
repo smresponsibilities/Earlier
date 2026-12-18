@@ -1,4 +1,4 @@
-import { PolicyEngine } from '@earlier/core';
+import { PolicyEngine, parseCaptureUrl } from '@earlier/core';
 
 export const historyLimit = 2000;
 export const dayMs = 86_400_000;
@@ -20,8 +20,8 @@ export function prepareHistory(rows: readonly HistoryRow[], now: number, blocked
       idleState: 'active', now,
     });
     if (!decision) continue;
-    const url = new URL(row.url);
-    if (url.search || url.hash) continue;
+    const url = parseCaptureUrl(row.url);
+    if (!url || url.search || url.hash) continue;
     if (seen.has(url.href)) continue;
     seen.add(url.href);
     output.push({ origin: url.origin, ts: row.lastVisitTime });

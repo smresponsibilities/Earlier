@@ -116,3 +116,12 @@ test('seeded variants cannot bypass blocked paths or spoof subdomain rules', () 
     assert.equal(policy.shouldCapture({...valid,url:`https://${prefix}.restricted.example.safe.example/path`}),true);
   }
 });
+
+test('accepts exact localhost and IPv6 exclusions but not ports or wildcards on literals', () => {
+  const p = new PolicyEngine({block:['localhost', '[0:0:0:0:0:0:0:1]']});
+  for (const url of ['http://localhost:5173/docs', 'http://[::1]:5173/docs'])
+    assert.equal(p.shouldCapture({...valid,url}),false,url);
+  assert.equal(p.shouldCapture({...valid,url:'https://localhost.example.org/docs'}),true);
+  for (const rule of ['*.localhost','*.[::1]','localhost:5173','[::1]:5173'])
+    assert.throws(() => new PolicyEngine({block:[rule]}),/Invalid hostname/);
+});

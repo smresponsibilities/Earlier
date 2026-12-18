@@ -1,4 +1,6 @@
 import { DIRECTORY, openVault, readFrame, readRequest, commit, type Frame } from '../../../../packages/storage/src/vault';
+import { browser } from 'wxt/browser';
+import { dayMs } from '../welcome/history';
 import { loadOnboarding } from '../welcome/state';
 import { dayKey, safeOrigin, type Moment } from './model';
 export type Edit = { title?: string; pinned?: boolean };
@@ -15,10 +17,12 @@ export async function load() {
       if (origin && Number.isFinite(f.ts)) moments.push({ id: 'frame:' + f.id, ts: f.ts, origin, frame: f.id });
     }
     const seen = new Set(moments.map(m => m.origin + ':' + m.ts));
-    for (const v of saved?.history ?? []) {
+    const allowed = await browser.permissions.contains({permissions: ['history']});
+    const earliest = Date.now() - (saved?.retentionDays ?? 14) * dayMs;
+    for (const v of allowed ? saved?.history ?? [] : []) {
       const origin = safeOrigin(v.origin);
       const key = origin + ':' + v.ts;
-      if (!origin || !Number.isFinite(v.ts) || seen.has(key)) continue;
+      if (!origin || !Number.isFinite(v.ts) || v.ts < earliest || v.ts > Date.now() || seen.has(key)) continue;
       seen.add(key);
       moments.push({id: 'visit:' + key, ts: v.ts, origin});
     }

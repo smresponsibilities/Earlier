@@ -1,12 +1,14 @@
 import { defineBackground } from 'wxt/utils/define-background';
 import { browser } from 'wxt/browser';
+import { registerOnboarding } from './welcome/install';
 import { singleFlightOffscreen } from '../media/chromium-offscreen';
 import { projectImageMetadata, validImageRequest } from '../media/protocol';
 import { isNavigationIdentity, readImageSession } from '../media/session';
 import { ImageWorkerUnavailable, runImage } from '../media/worker-client';
 
 export default defineBackground(() => {
-  // Only package pages may invoke a synthetic check. No passive browser listeners.
+  registerOnboarding();
+  // Only package pages may invoke a synthetic check. No passive capture listeners.
   const chromeApi = (globalThis as unknown as { chrome?: { offscreen?: Parameters<typeof singleFlightOffscreen>[1]; runtime: Parameters<typeof singleFlightOffscreen>[0] } }).chrome;
   const ensureDocument = !import.meta.env.FIREFOX && chromeApi?.offscreen ?
     singleFlightOffscreen(chromeApi.runtime, chromeApi.offscreen) : undefined;

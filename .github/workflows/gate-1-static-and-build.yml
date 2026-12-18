@@ -1,0 +1,46 @@
+name: Gate 1 Static and Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate-1-static-and-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check:all
+      - name: Record target manifests
+        shell: bash
+        run: |
+          for browser in chrome edge firefox; do
+            printf '### %s manifest\n\n' "$browser" >> "$GITHUB_STEP_SUMMARY"
+            printf '\x60\x60\x60json\n' >> "$GITHUB_STEP_SUMMARY"
+            cat "apps/extension/.output/$browser-mv3/manifest.json" >> "$GITHUB_STEP_SUMMARY"
+            printf '\n\x60\x60\x60\n\n' >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Stage Firefox ZIPs
+        shell: bash
+        run: |
+          mkdir -p ci-artifacts/firefox
+          cp apps/extension/.output/*.zip ci-artifacts/firefox/
+      - uses: actions/upload-artifact@v6
+        with:
+          name: firefox-packages-${{ runner.os }}
+          path: ci-artifacts/firefox/*.zip
+          if-no-files-found: error

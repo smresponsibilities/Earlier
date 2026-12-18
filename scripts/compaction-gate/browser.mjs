@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { stripTypeScriptTypes } from 'node:module';
+import { chromium } from 'playwright';
+const repo=new URL('../../',import.meta.url);
+const routes = new Map([
+ ['/compaction.ts','packages/media/src/compaction.ts'],
+ ['/core/src/dhash.ts','packages/core/src/dhash.ts'],
+ ...['index','vault','vault-worker','search-storage','maintenance','compaction-vault','compaction-vault-worker'].map(name=>['/storage/'+name+'.ts','packages/storage/src/'+name+'.ts']),
+ ...['search','chaptering'].map(name=>['/core/src/'+name+'.ts','packages/core/src/'+name+'.ts']),
+ ['/mediabunny.mjs','node_modules/mediabunny/dist/bundles/mediabunny.mjs'],
+]);
+const server=createServer(async(req,res)=>{
+ const path=new URL(req.url,'http://localhost').pathname;
+ try {
+  if(path==='/') {res.setHeader('Content-Type','text/html');return res.end('<script type="importmap">{"imports":{"mediabunny":"/mediabunny.mjs"}}</script>');}
+  const name=routes.get(path);
+  if(!name){res.writeHead(404);return res.end();}
+  let source=await readFile(new URL(name,repo),'utf8');
+  if(path.endsWith('.ts'))source=stripTypeScriptTypes(source.replaceAll('../../core/src/','/core/src/'),{mode:'transform'});
+  res.setHeader('Content-Type','text/javascript');res.end(source);
+ }catch(error){res.writeHead(500);res.end(String(error));}
+});
+await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
+let browser;
+try {
+ browser=await chromium.launch({args:['--disable-gpu'],...(process.env.T06_CHROMIUM?{executablePath:process.env.T06_CHROMIUM}: {})});
+ const page=await browser.newPage();
+ await page.goto('http://127.0.0.1:'+server.address().port);
+ const pass=await page.evaluate(async()=>{
+  const {compactMoments}=await import('/compaction.ts');
+  const {ALL_FORMATS,BlobSource,Input,VideoSampleSink}=await import('/mediabunny.mjs');
+  const source=new OffscreenCanvas(320,600);
+  const ctx=source.getContext('2d');
+  const background=ctx.createLinearGradient(0,0,320,0);
+  background.addColorStop(0,'#f0e8d8');background.addColorStop(.68,'#baad90');background.addColorStop(1,'#f3ece0');
+  ctx.fillStyle=background;ctx.fillRect(0,0,320,600);
+  let seed=753;
+  for(let i=0;i<8000;i++){
+   seed=(1664525*seed+1013904223)>>>0;
+   ctx.fillStyle=['#d3c6ab','#eae6cf','#c8bea8'][seed%3];
+   ctx.fillRect(seed%320,(seed>>>12)%600,2,2);
+  }
+  for(let i=0;i<30;i++){
+   ctx.fillStyle=i%2?'#234640':'#624932';
+   ctx.fillRect(14+(i%4)*7,i*21,220-(i%8)*17,8);
+  }
+  const frame=new OffscreenCanvas(320,192), fc=frame.getContext('2d');
+  const items=[];
+  for(let i=0;i<60;i++){
+   fc.drawImage(source,0,i*5,320,192,0,0,320,192);
+   items.push({id:String(i),webp:await frame.convertToBlob({type:'image/webp',quality:.9})});
+  }
+  const abort=new AbortController();
+  const permit={signal:abort.signal,stillIdle:()=>true};
+  let denied=false;
+  try { await compactMoments(items,{...permit,stillIdle:()=>false}); } catch(e){denied=e.name==='AbortError';}
+  if(!denied)throw new Error('Idle gate did not abort');
+  const attempts=[];
+  const result=await compactMoments(items,permit,false,value=>attempts.push(value));
+  const NativeEncoder=globalThis.VideoEncoder;
+  let forced=0;
+  globalThis.VideoEncoder=class extends NativeEncoder {
+    configure(config) {
+      if(config.hardwareAcceleration!=='prefer-software'){forced++;throw new Error('synthetic encoder configure failure');}
+      return super.configure(config);
+    }
+  };
+  let retry;
+  try { retry=await compactMoments(items.slice(0,16),permit); }
+  finally { globalThis.VideoEncoder=NativeEncoder; }
+  if(!forced || (retry.kind==='verified'&&!retry.softwareRetry)) throw new Error('Software retry not exercised');
+  if(result.codec==='vp9' && retry.kind!=='verified') throw new Error('Software VP9 retry failed on supported runner');
+  globalThis.VideoEncoder=undefined;
+  try {
+    const native=await compactMoments(items,permit);
+    if(native.kind!=='native'||native.reason!=='webcodecs-unavailable'||items.length!==60)throw new Error('Unsupported codec did not keep native frames');
+  } finally { globalThis.VideoEncoder=NativeEncoder; }
+  if(result.kind!=='verified') throw new Error('No verified browser compaction: '+result.reason+' '+JSON.stringify(attempts));
+  const { VaultClient, openVault, DIRECTORY, readFrame }=await import('/storage/index.ts');
+  const vault=new VaultClient();
+  const id='synthetic-reel';
+  await vault.request({kind:'segment',segment:{id,day:'2026-12-18',start:0,status:'ready',pinned:true}});
+  const draft=(moment,i,buffer)=>({frame:{id:moment.id,segment:id,day:'2026-12-18',ts:i,domain:'example.org',url:'https://example.org/'},buffer});
+  for(let start=0;start<items.length;start+=20){
+    const batch=await Promise.all(items.slice(start,start+20).map(async (moment,index)=>draft(moment,start+index,await moment.webp.arrayBuffer())));
+    await vault.request({kind:'putBatch',frames:batch});
+  }
+  const make=()=>new Worker('/storage/compaction-vault-worker.ts',{type:'module'});
+  const ask=(worker,request,transfer=[])=>new Promise((resolve,reject)=>{
+    worker.onmessage=({data})=>data.error?reject(new Error(data.error)):resolve(data.result);
+    worker.onerror=()=>reject(new Error('Compaction vault worker failed'));
+    worker.postMessage({id:1,request},transfer);
+  });
+  let worker=make();
+  try {
+    const snapshot=await ask(worker,{kind:'snapshot',segmentId:id});
+    const request=async (expected=snapshot)=>{
+      const [reel,strip]=await Promise.all([result.media.arrayBuffer(),result.sprite.arrayBuffer()]);
+      const parcel={snapshot:expected,codec:result.codec,reel,strip,deltas:result.deltas,offsets:result.offsets,spriteFrames:result.spriteFrames};
+      const published=await ask(worker,{kind:'publish',candidate:parcel},[reel,strip]);
+      if(reel.byteLength||strip.byteLength)throw new Error('Compaction bytes were not transferred');
+      return published;
+    };
+    const committed=await request();
+    worker.terminate(); worker=make();
+    const restored=await ask(worker,{kind:'inspect',segmentId:id});
+    if(restored?.video.sha256!==committed.video.sha256)throw new Error('Compaction pointer did not survive worker restart');
+    const raw=await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY);
+    const db=await openVault();
+    try {
+      for(const moment of items)if(!(await readFrame(db,raw,moment.id)))throw new Error('Compaction lost a raw frame');
+      const media=await raw.getDirectoryHandle('compactions');
+      await media.removeEntry(committed.video.id);
+      if(await ask(worker,{kind:'inspect',segmentId:id}))throw new Error('Recovery exposed a missing reel');
+      const fresh=await request();
+      await vault.request({kind:'put',...draft(items[0],0,await items[0].webp.arrayBuffer())});
+      const orphan=await media.getFileHandle(fresh.sprite.id).then(()=>true,()=>false);
+      if(orphan||await ask(worker,{kind:'inspect',segmentId:id}))throw new Error('Replacement retained old derived files');
+      const beforeRepair=await vault.request({kind:'repair'});
+      if(beforeRepair.reelsPruned<1)throw new Error('Restart cleanup did not reclaim an old derived generation');
+      let stale=false;
+      try{await request();}catch(error){stale=String(error).includes('generation mapping changed');}
+      if(!stale || !(await readFrame(db,raw,items[0].id)))throw new Error('Stale same-logical-ID source not rejected');
+      const next=await ask(worker,{kind:'snapshot',segmentId:id});
+      const forForget=await request(next);
+      await vault.request({kind:'forget',day:'2026-12-18',after:0,before:0});
+      if(await readFrame(db,raw,items[0].id)||!(await readFrame(db,raw,items[1].id))||
+        await ask(worker,{kind:'inspect',segmentId:id})||
+        await media.getFileHandle(forForget.video.id).then(()=>true,()=>false))throw new Error('Forget retained derived pixels or removed neighbor raw frame');
+      await vault.request({kind:'put',...draft(items[0],0,await items[0].webp.arrayBuffer())});
+      const forDelete=await request(await ask(worker,{kind:'snapshot',segmentId:id}));
+      await vault.request({kind:'delete',segment:id});
+      if(await readFrame(db,raw,items[1].id)||await ask(worker,{kind:'inspect',segmentId:id})||
+        await media.getFileHandle(forDelete.sprite.id).then(()=>true,()=>false))throw new Error('Delete retained raw or derived files');
+    }finally{db.close();}
+  }finally{worker.terminate();vault.close();}
+  const input=new Input({source:new BlobSource(result.media),formats:ALL_FORMATS});
+  let seekP95;
+  let diff;
+  try {
+   const track=await input.getPrimaryVideoTrack();
+   const sink=new VideoSampleSink(track);
+   const ms=[];
+   for(const idx of [59,0,27,2,50,9,30,8,38,11]){
+    const start=performance.now();const sample=await sink.getSample(idx/4);
+    if(!sample||Math.abs(sample.timestamp-idx/4)>.001)throw new Error('Seek failed');
+    ms.push(performance.now()-start);sample.close();
+   }
+   seekP95=ms.sort((a,b)=>a-b).at(-1);
+   const sample=await sink.getSample(7.5), original=await createImageBitmap(items[30].webp);
+   const canvas=new OffscreenCanvas(960,192), proof=canvas.getContext('2d',{willReadFrequently:true});
+   try{
+    proof.drawImage(original,0,0,320,192);sample.draw(proof,320,0,320,192);
+    const a=proof.getImageData(0,0,320,192),b=proof.getImageData(320,0,320,192);
+    for(let i=0;i<a.data.length;i+=4)for(let channel=0;channel<3;channel++)a.data[i+channel]=Math.min(255,Math.abs(a.data[i+channel]-b.data[i+channel])*5);
+    proof.putImageData(a,640,0);
+   } finally {original.close();sample?.close();}
+   diff=Array.from(new Uint8Array(await (await canvas.convertToBlob({type:'image/png'})).arrayBuffer()));
+  }finally{input.dispose();}
+  const sprite=await createImageBitmap(result.sprite);
+  const dimensions=[sprite.width,sprite.height];sprite.close();
+  const sourceBytes=items.reduce((n,x)=>n+x.webp.size,0);
+  return {forcedSoftwareFailures:forced,retryKind:retry.kind,codec:result.codec,softwareRetry:result.softwareRetry,deltas:result.deltas,dimensions,
+    reduction:1-(result.media.size+result.sprite.size)/sourceBytes,seekP95,sourceBytes,reelBytes:result.media.size,
+    spriteBytes:result.sprite.size, sprite:Array.from(new Uint8Array(await result.sprite.arrayBuffer())),diff};
+ });
+ const {sprite,diff,...summary}=pass;
+ console.log(JSON.stringify({...summary,reductionTargetMet:pass.reduction>=.60,seekTargetMet:pass.seekP95<50}));
+ assert.deepEqual(pass.dimensions,[5120,200]);
+ assert.equal(pass.deltas.length,3);
+ assert.ok(pass.deltas.every(x=>x<=6));
+ assert.ok(pass.reduction>=.60,'reduction '+pass.reduction+' below .60');
+ assert.ok(pass.seekP95<50,'seek p95 '+pass.seekP95+' ms');
+ await mkdir('tests/artifacts/compaction',{recursive:true});
+ await writeFile('tests/artifacts/compaction/metrics.json',JSON.stringify(summary,null,2));
+ await writeFile('tests/artifacts/compaction/sprite.webp',Uint8Array.from(sprite));
+ await writeFile('tests/artifacts/compaction/compaction-diff.png',Uint8Array.from(diff));
+}finally{await browser?.close();server.close();}

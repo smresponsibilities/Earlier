@@ -1,0 +1,9 @@
+node_modules/
+.wxt/
+.output/
+dist/
+coverage/
+test-results/
+playwright-report/
+
+tests/artifacts/

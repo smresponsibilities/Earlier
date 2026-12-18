@@ -142,18 +142,29 @@ try {
       if (!(await framesOnDay(db, '2026-12-18')).some(row => row.id === 'f0')) throw new Error('Repair silently discarded metadata');
     }
     const getReport = () => readRequest(db.transaction('settings').objectStore('settings').get('vault-maintenance-v1'));
+    const secondBroken = (await framesOnDay(db,'2026-12-18')).find(row=>row.id==='f1');
+    await dir.removeEntry(secondBroken.file);
+    await client.request({kind:'repair'});
     const reported = await getReport();
-    if (reported?.missingCount !== 1 || reported.stale) throw new Error('Direct repair did not publish the new count');
+    if (reported?.missingCount !== 2 || reported.stale) throw new Error('Direct repair did not publish the new count');
     await client.request({kind:'deleteFrames',ids:['f0']});
     const invalidated = await getReport();
     if (!invalidated?.stale || invalidated.completedAt !== reported.completedAt) throw new Error('Deletion did not stale the missing diagnosis atomically');
+    const reopened = new VaultClient();
+    const actual = await reopened.request({kind:'maintenance'});
+    if (actual.skipped || actual.missingCount !== 1 || (await getReport()).stale)
+      throw new Error('Reopening hid a second still-missing payload');
+    const cached = await reopened.request({kind:'maintenance'});
+    if (!cached.skipped || cached.missingCount !== 1) throw new Error('A fresh diagnostic bypassed the cooldown');
+    await reopened.request({kind:'deleteFrames',ids:['f1']});
+    const cleared = await reopened.request({kind:'maintenance'});
+    if (cleared.skipped || cleared.missingCount || (await getReport()).stale)
+      throw new Error('Reconciliation did not clear the last missing payload');
+    reopened.close();
     await dir.getFileHandle('frame-090', {create:true});
-    const throttled = await client.request({kind:'maintenance'});
-    if (!throttled.skipped || throttled.missingCount || !(await dir.getFileHandle('frame-090')))
-      throw new Error('A stale cached count reappeared or triggered a full scan');
     const direct = await client.request({kind:'repair'});
     if (direct.pruned !== 1 || direct.missing.length || (await getReport()).stale)
-      throw new Error('Explicit repair did not replace the stale cache');
+      throw new Error('Explicit repair did not replace the cached report');
     const pinnedRow = (await framesOnDay(db,'2026-12-18')).find(row => row.id === 'pin');
     await commit(db,['frames'],tx=>tx.objectStore('frames').put({...pinnedRow,bytes:NaN}));
     const blocked = await client.request({kind:'maintenance',retentionDays:7});

@@ -7,4 +7,4 @@ Run: `pnpm check:all`. For packaged Chromium smoke from the repo root, run `npm 
 
 Remaining T-11: chunked/benchmarkable reconciliation, portable metadata backup and explicit timelapse export, extension-attributable zero-network fixture with a negative control, crash/compaction matrix, 500-frame heap slope, and cross-browser acceptance of this UI.
 
-Direct repair refreshes the cached diagnostic. Deleting or replacing frames marks a previous warning stale without causing another whole-vault scan, and the next confirmed repair recalculates it. The age and size pass fails closed on malformed frame bytes or integer overflow, including pinned data.
+Direct repair refreshes the cached diagnostic. Deleting or replacing frames marks a previous warning stale. One follow-up repair recalculates it before the next startup may reuse the result, so an unrelated edit does not suppress a warning or trigger repeated scans. The age and size pass fails closed on malformed frame bytes or integer overflow, including pinned data.

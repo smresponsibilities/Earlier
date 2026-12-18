@@ -4,7 +4,7 @@
   import { classify } from '../../../../packages/core/src/chaptering';
   import { browser } from 'wxt/browser';
   import { cluster, dayKey, safeOrigin, type Moment, type Block } from './model';
-  import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, pruneLocalCaptures, configuredRetention, type Edit } from './data';
+  import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, pruneLocalCaptures, configuredRetention, checkVaultMaintenance, type Edit } from './data';
 
   const { startupMaintenance }: { startupMaintenance: Promise<{missingCount:number;skipped:boolean} | undefined> } = $props();
   let startupState = $state<'pending'|'completed'|'throttled'|'unavailable'>('pending');
@@ -112,12 +112,20 @@
     stopPlayback();
     try {
       await deleteFrames([frameId]);
-      diagnosisEpoch += 1;
-      missingFiles = false;
+      const token = ++diagnosisEpoch;
+      const checkWarning = missingFiles || startupState === 'pending';
       moments = moments.filter(m => m.frame !== frameId);
       step = Math.max(0, step - 1);
       requestDay(day);
       status = 'Saved screenshot deleted.';
+      if (checkWarning) {
+        try {
+          const report = await checkVaultMaintenance();
+          if (token === diagnosisEpoch) missingFiles = report.missingCount > 0;
+        } catch {
+          if (token === diagnosisEpoch) status = 'Saved screenshot deleted. Could not refresh the storage warning.';
+        }
+      }
     } catch { status = 'Could not delete the saved screenshot.'; }
   }
   async function restoreSites(block: Block) {

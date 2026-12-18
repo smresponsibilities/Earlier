@@ -1,6 +1,6 @@
 import { mount } from 'svelte';
 import Overview from './Overview.svelte';
-import { makeVaultClient } from '../../media/vault-client';
+import { checkVaultMaintenance } from './data';
 import { loadOnboarding } from '../welcome/state';
 const target = document.getElementById('app');
 if (!target) throw new Error('Missing overview mount');
@@ -8,11 +8,7 @@ if (!target) throw new Error('Missing overview mount');
 async function start() {
   try {
     const settings = await loadOnboarding();
-    if (settings?.onboardingCompleted) {
-      const vault = makeVaultClient();
-      try { return (await vault.request({kind:'maintenance'})) as {missingCount:number;skipped:boolean}; }
-      finally { vault.close(); }
-    }
+    if (settings?.onboardingCompleted) return await checkVaultMaintenance();
   } catch { /* Best effort: a storage refusal must not prevent opening the overview. */ }
   return undefined;
 }

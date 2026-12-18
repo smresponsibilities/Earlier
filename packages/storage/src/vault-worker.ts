@@ -161,7 +161,7 @@ function staleMaintenanceReport(tx: IDBTransaction) {
   stored.onsuccess = () => {
     const report = stored.result as Report | undefined;
     // A mutation could have resolved a missing payload. Mark the old count
-    // stale atomically without restarting the whole-vault scan on every edit.
+    // stale atomically. Only an edit following a known warning bypasses the ordinary scan cooldown.
     if (report?.missingCount && !report.stale) store.put({...report,stale:true});
   };
 }
@@ -225,8 +225,8 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
       const now = Date.now();
       const previous = await readRequest<Report | undefined>(
         db.transaction('settings').objectStore('settings').get(reportId));
-      if (retentionDays === undefined && previous && typeof previous.missingCount === 'number' && previous.completedAt <= now && now - previous.completedAt < RETENTION_INTERVAL_MS)
-        return { skipped: true, missingCount: previous.stale ? 0 : previous.missingCount };
+      if (retentionDays === undefined && previous && !previous.stale && typeof previous.missingCount === 'number' && previous.completedAt <= now && now - previous.completedAt < RETENTION_INTERVAL_MS)
+        return { skipped: true, missingCount: previous.missingCount };
       const repair = await handle(db, dir, {kind:'repair'}, false) as {pruned:number;missing:string[];reelsPruned:number;invalidByteAccounting:boolean};
       const result = {skipped:false, segmentsPruned:0, missingCount:repair.missing.length,
         generationsPruned:repair.pruned, reelsPruned:repair.reelsPruned, invalidByteAccounting:repair.invalidByteAccounting};

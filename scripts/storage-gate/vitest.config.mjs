@@ -1,7 +1,9 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { playwright } from '@vitest/browser-playwright';
 
 export default defineConfig({
+  resolve: { alias: { '@earlier/core': fileURLToPath(new URL('../../packages/core/src/policy.ts', import.meta.url)) } },
   // The test-only packages live under scripts/storage-gate, not the app root.
   test: {
     testTimeout: 20_000,

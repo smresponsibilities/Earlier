@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { reels } from './scenes';
   let reel = $state(0);
   let frame = $state(0);
@@ -7,11 +8,16 @@
   const shown = $derived(reels[reel] ?? reels[0]);
   const visible = $derived(reels.filter(r => [r.name,...r.notes].some(s => s.toLowerCase().includes(query.trim().toLowerCase()))));
   const sample = $derived(shown.frames[frame] ?? shown.frames[0]);
-  let scrubRequest = 0;
+  let scrubRequest: number | undefined;
+  function cancelScrub() {
+    if (scrubRequest !== undefined) cancelAnimationFrame(scrubRequest);
+    scrubRequest = undefined;
+  }
+  onDestroy(cancelScrub);
   const palette = ['#7dd0b1', '#dfaa6e', '#e8c451', '#93b5f4'];
   const accent = $derived(palette[reel] ?? palette[0]);
   function setMoment(nextReel: number, nextFrame: number) {
-    cancelAnimationFrame(scrubRequest);
+    cancelScrub();
     reel = nextReel;
     frame = nextFrame;
   }
@@ -20,10 +26,12 @@
   function scrubbing(event: PointerEvent) {
     if (event.pointerType !== 'mouse' || event.buttons) return;
     const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    cancelScrub();
+    if (!Number.isFinite(bounds.width) || bounds.width <= 0 || !Number.isFinite(event.clientX - bounds.left)) return;
     const count = reels.length * 3;
     const pos = Math.min(count-1, Math.max(0, Math.floor((event.clientX-bounds.left)*count/bounds.width)));
-    cancelAnimationFrame(scrubRequest);
     scrubRequest = requestAnimationFrame(() => {
+      scrubRequest = undefined;
       reel = Math.floor(pos/3);
       frame = pos%3;
     });
@@ -102,7 +110,7 @@
       <div class="controls">
         <button onclick={() => move(-1)} disabled={frame === 0}>Previous</button>
         <label>Frame {frame+1} of {shown.frames.length}
-          <input type="range" min="0" max={shown.frames.length-1} step="1" bind:value={frame} />
+          <input type="range" min="0" max={shown.frames.length-1} step="1" value={frame} oninput={(event) => setMoment(reel, event.currentTarget.valueAsNumber)} />
         </label>
         <button onclick={() => move(1)} disabled={frame === shown.frames.length-1}>Next</button>
       </div>
@@ -115,7 +123,7 @@
   :global(body){margin:0;background:#f5f1e8;color:#192621;font:16px/1.5 system-ui,sans-serif}
   main{max-width:64rem;margin:auto;padding:clamp(1rem,4vw,4rem)}
   header{max-width:42rem;margin-bottom:2rem}
-  .eyebrow,small{letter-spacing:.1em;text-transform:uppercase;font-size:.8rem}
+  .eyebrow{letter-spacing:.1em;text-transform:uppercase;font-size:.8rem}
   h1{font:700 clamp(2.5rem,7vw,5rem)/.95 Georgia,serif;margin:.25em 0}
   .layout{display:grid;grid-template-columns:15rem 1fr;gap:1rem}
   aside,section{background:#fffdf8;border:1px solid #b7c1ac;border-radius:1rem;padding:1rem}

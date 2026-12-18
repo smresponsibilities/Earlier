@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { verifyFirefoxReel } from './firefox-reel.mjs';
 import { fileURLToPath } from 'node:url';
 const { firefox } = await import(new URL('../../.test-tools/node_modules/playwright/index.mjs', import.meta.url).href);
 
@@ -11,7 +12,17 @@ const path=fileURLToPath(new URL('../../apps/extension/.output/firefox-mv3/',imp
 const addonId='earlier@shivammahajan.com';
 const uuid='ef020455-4501-47d0-97e5-ba6189d6f498';
 const profile=await mkdtemp(join(tmpdir(),'earlier-t05-firefox-'));
-await writeFile(join(profile,'user.js'),'user_pref("extensions.webextensions.uuids", '+JSON.stringify(JSON.stringify({[addonId]:uuid}))+');\n');
+const downloads=join(profile,'fixture-downloads');
+await mkdir(downloads);
+const prefs={
+  'extensions.webextensions.uuids':JSON.stringify({[addonId]:uuid}),
+  'browser.download.folderList':2,
+  'browser.download.dir':downloads,
+  'browser.download.useDownloadDir':true,
+  'browser.helperApps.neverAsk.saveToDisk':'video/webm,application/octet-stream',
+};
+await writeFile(join(profile,'user.js'),Object.entries(prefs).map(([key,value])=>
+  'user_pref('+JSON.stringify(key)+', '+JSON.stringify(value)+');').join('\n')+'\n');
 const exec=process.env.EARLIER_FIREFOX_EXECUTABLE || firefox.executablePath();
 const child=spawn(exec,['--headless','--no-remote','--profile',profile,'--remote-debugging-port','0','about:blank'],{stdio:['ignore','pipe','pipe']});
 let ws,timer;
@@ -67,6 +78,7 @@ try {
   assert.equal(first.mime,'image/webp');
   assert.deepEqual(Object.keys(first).sort(),['bytes','duplicate','hash','height','mime','width']);
   assert.equal(second?.duplicate,true,JSON.stringify(second));
+  await verifyFirefoxReel({command,context,rewind:'moz-extension://'+uuid+'/rewind.html',downloads});
   await command('webExtension.uninstall',{extension:addonId});
   console.log('Packaged Firefox MV3 event page returned WebP metadata, then a session duplicate.');
 } finally {

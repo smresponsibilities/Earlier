@@ -3,19 +3,44 @@ import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {setTimeout as delay} from 'node:timers/promises';
+import {launchOfficialEdge} from '../smoke/official-edge.mjs';
 const {chromium} = await import(new URL('../../.test-tools/node_modules/playwright/index.mjs',import.meta.url).href);
-const dist = fileURLToPath(new URL('../../apps/extension/.output/chrome-mv3/',import.meta.url));
+const mode=process.argv[2]??'chromium';
+assert(['chromium','official-edge'].includes(mode),'Expected chromium or official-edge');
+const build=mode==='official-edge'?'edge-mv3':'chrome-mv3';
+const dist=fileURLToPath(new URL('../../apps/extension/.output/'+build+'/',import.meta.url));
 const profile = await mkdtemp(join(tmpdir(),'earlier-backup-smoke-'));
-let c;
+let context;
 try {
-  c = await chromium.launchPersistentContext(profile,{channel:'chromium',acceptDownloads:true,args:['--disable-extensions-except='+dist,'--load-extension='+dist]});
-  const sw = c.serviceWorkers()[0] ?? await c.waitForEvent('serviceworker',{timeout:15000});
-  const p = await c.newPage();
-  await p.goto('chrome-extension://'+new URL(sw.url()).host+'/rewind.html');
+  let origin, version;
+  if(mode==='official-edge'){
+    const result=await launchOfficialEdge(chromium,profile,dist);
+    if(result.blocked){
+      console.log(result.blocked+(result.version?' ('+result.version+')':''));
+      process.exitCode=2;
+    }else{
+      ({context,origin,version}=result);
+    }
+  }else{
+    const executablePath=process.env.EARLIER_CHROMIUM_EXECUTABLE;
+    context=await chromium.launchPersistentContext(profile,{...(executablePath?{executablePath}:{channel:'chromium'}),
+      acceptDownloads:true,args:['--disable-extensions-except='+dist,'--load-extension='+dist]});
+    const sw=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker',{timeout:15000});
+    origin='chrome-extension://'+new URL(sw.url()).host;
+    version=context.browser()?.version();
+  }
+  if(context)await checkBackup(context,origin,version);
+}finally{await context?.close();await rm(profile,{recursive:true,force:true});}
+
+async function checkBackup(context,origin,version){
+  const p=await context.newPage();
+  await p.goto(origin+'/rewind.html');
   const input = p.getByLabel('Import metadata backup');
   await p.getByText('No saved moments yet.').waitFor();
   await input.waitFor();
-  p.on('dialog',d=>d.accept());
+  let accept=true;
+  p.on('dialog',d=>accept?d.accept():d.dismiss());
   const id='12345678-1234-4123-a123-123456789abc';
   const missing='12345678-1234-4123-a123-123456789abd';
   const fixture={version:1,exclusions:['https://example.com'],labels:[{frameId:id,title:'Restored label'},{frameId:missing,title:'Absent label'}],pins:[id,missing]};
@@ -34,17 +59,108 @@ try {
       };
     });
   },id);
-  await input.setInputFiles({name:'invalid.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({...fixture,history:[]}))});
+  const storageState=()=>p.evaluate(async id=>{
+    const options=(await chrome.storage.local.get('earlier-privacy-v1'))['earlier-privacy-v1'];
+    const db=await new Promise((resolve,reject)=>{
+      const r=indexedDB.open('earlier-vault-v1');
+      r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+    });
+    const read=request=>new Promise((resolve,reject)=>{
+      request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+    });
+    try{
+      const tx=db.transaction(['frames','segments','settings']);
+      const [frameCount,segment,record]=await Promise.all([
+        read(tx.objectStore('frames').count()),read(tx.objectStore('segments').get(id)),
+        read(tx.objectStore('settings').get('overview-edits-v1')),
+      ]);
+      return {options,frameCount,pinned:segment.pinned,labels:Object.keys(record?.edits??{}).length};
+    }finally{db.close();}
+  },id);
+  const baseline=await storageState();
+  const upload=(name,inputValue)=>input.setInputFiles({name,mimeType:'application/json',buffer:Buffer.from(JSON.stringify(inputValue))});
+  await upload('invalid.json',{...fixture,history:[{url:'https://private-fixture.test/'}]});
   await p.getByText('Could not import metadata.',{exact:false}).waitFor();
-  await input.setInputFiles({name:'valid.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fixture))});
+  assert.deepEqual(await storageState(),baseline,'Rejected history-bearing backup modified local state');
+  await upload('invalid-policy.json',{...fixture,exclusions:['file:///synthetic']});
+  // Waiting for the input to re-enable observes completion, not stale status text.
+  await p.waitForFunction(()=>!document.querySelector('input[type=file]').disabled);
+  await p.getByText('Could not import metadata.',{exact:false}).waitFor();
+  assert.deepEqual(await storageState(),baseline,'Invalid scheme changed settings or vault');
+  accept=false;
+  const canceled=p.waitForEvent('dialog');
+  await upload('cancel.json',fixture);
+  await canceled;
+  assert.deepEqual(await storageState(),baseline,'Cancel changed settings or vault');
+  accept=true;
+  await upload('valid.json',fixture);
   await p.getByText('Imported metadata: 1 exclusions added, 1 labels and 1 pins matched, 2 unmatched.',{exact:true}).waitFor();
   await p.getByRole('button',{name:/Restored label.*Pinned/}).waitFor();
-  const dl = p.waitForEvent('download'); await p.getByRole('button',{name:'Export metadata backup'}).click();
-  const payload=await readFile(await (await dl).path(),'utf8');
+
+  // Observe the real blob without changing its URL, download or revoke behavior.
+  await p.evaluate(()=>{
+    const create=URL.createObjectURL.bind(URL);
+    URL.createObjectURL=blob=>{
+      const url=create(blob);
+      if(blob.type==='application/json')globalThis.backupBlobFixture=url;
+      return url;
+    };
+  });
+  const download=p.waitForEvent('download');
+  const exportButton=p.getByRole('button',{name:'Export metadata backup'});
+  await exportButton.focus();
+  await exportButton.press('Enter');
+  const first=await download;
+  assert.equal(first.suggestedFilename(),'earlier-metadata-v1.json');
+  assert.equal(await first.failure(),null);
+  const payload=await readFile(await first.path(),'utf8');
   assert.deepEqual(JSON.parse(payload),{version:1,exclusions:['https://example.com','https://existing.test'],labels:[{frameId:id,title:'Restored label'}],pins:[id]});
   assert.ok(!payload.includes('captured.test')&&!payload.includes('fixture.webp'));
-  assert.equal((await p.evaluate(()=>chrome.storage.local.get('earlier-privacy-v1')))['earlier-privacy-v1'].pauseUntil,1234);
-  await input.setInputFiles({name:'valid.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fixture))});
-  await p.getByText('Imported metadata: 0 exclusions added, 1 labels and 1 pins matched, 2 unmatched.',{exact:true}).waitFor();
-  console.log('PASS packaged rewind.html: rejection, matching, unmatched, additive exclusions, no capture metadata leak, downloaded schema, repeat import');
-} finally {await c?.close();await rm(profile,{recursive:true,force:true});}
+  assert.equal((await storageState()).options.pauseUntil,1234);
+
+  // A trusted keyboard activation requests the same blob after a real delay.
+  // This is browser download evidence, not a native Save As dialog test.
+  const before=performance.now();
+  await delay(2500);
+  await p.evaluate(()=>{
+    const url=globalThis.backupBlobFixture;
+    if(typeof url!=='string'||!url.startsWith('blob:chrome-extension://'))throw new Error('Backup did not create an extension-origin blob');
+    const link=document.createElement('a');
+    link.href=url;link.download='earlier-delayed-fixture.json';link.textContent='Download earlier fixture again';
+    document.body.append(link);
+  });
+  const secondEvent=p.waitForEvent('download');
+  await p.getByRole('link',{name:'Download earlier fixture again'}).press('Enter');
+  const second=await secondEvent;
+  assert.equal(second.suggestedFilename(),'earlier-delayed-fixture.json');
+  assert.equal(await second.failure(),null);
+  assert.equal(await readFile(await second.path(),'utf8'),payload);
+  const delayedMs=Math.floor(performance.now()-before);
+  assert(delayedMs>=2400,'Delayed fixture download did not occur after the expected delay');
+
+  // Clear only synthetic edits, not screenshots, then round-trip the actual file.
+  await p.evaluate(async id=>{
+    await chrome.storage.local.set({'earlier-privacy-v1':{pauseUntil:1234,excludedDomains:['existing.test']}});
+    const db=await new Promise((resolve,reject)=>{
+      const r=indexedDB.open('earlier-vault-v1');
+      r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+    });
+    try {
+      await new Promise((resolve,reject)=>{
+        const tx=db.transaction(['segments','settings'],'readwrite');
+        tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+        tx.objectStore('settings').delete('overview-edits-v1');
+        const segments=tx.objectStore('segments');
+        const existing=segments.get(id);
+        existing.onsuccess=()=>segments.put({...existing.result,pinned:false,pinKey:0});
+      });
+    }finally{db.close();}
+  },id);
+  await p.reload();
+  await input.setInputFiles({name:'downloaded.json',mimeType:'application/json',buffer:Buffer.from(payload)});
+  await p.getByText('Imported metadata: 1 exclusions added, 1 labels and 1 pins matched, 0 unmatched.',{exact:true}).waitFor();
+  await p.getByRole('button',{name:/Restored label.*Pinned/}).waitFor();
+  assert.equal((await storageState()).frameCount,1);
+  console.log(JSON.stringify({status:'PASS',mode,version,build,negativePolicy:true,cancelUnchanged:true,
+    keyboardExport:true,backupRoundtrip:true,delayedMs,nativeSaveAs:false}));
+}

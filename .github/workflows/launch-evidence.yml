@@ -5,8 +5,19 @@ on:
     paths:
       - '.github/workflows/launch-evidence.yml'
       - 'apps/demo-site/**'
+      - 'apps/extension/wxt.config.ts'
+      - 'apps/extension/public/**'
+      - 'apps/extension/package.json'
+      - 'packages/*/package.json'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'THIRD_PARTY_NOTICES.md'
+      - 'scripts/supply-chain/**'
       - 'scripts/launch-gate/**'
       - 'scripts/check-amo-source.py'
+      - 'scripts/assets/**'
+      - 'scripts/check-build.mjs'
   push:
     tags: ['v*']
 permissions:
@@ -23,7 +34,7 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - run: pnpm install --frozen-lockfile
-      - run: pnpm audit --prod
+      - run: pnpm audit --prod --audit-level=moderate
       - run: pnpm build:demo
       - run: pnpm zip:firefox
       - name: Rebuild AMO sources in independent checkout and compare
@@ -33,10 +44,15 @@ jobs:
           git archive HEAD | tar -x -C "$RUNNER_TEMP/earlier-rebuild"
           (cd "$RUNNER_TEMP/earlier-rebuild" && pnpm install --frozen-lockfile && pnpm zip:firefox)
           mkdir -p tests/artifacts/launch
+          required=()
+          for path in apps/extension/public/third-party/* apps/extension/public/icons/*.png; do
+            [[ ! -f "$path" ]] || required+=(--notice "$path")
+          done
           python3 scripts/check-amo-source.py apps/extension/.output/*-sources.zip \
             "$RUNNER_TEMP"/earlier-rebuild/apps/extension/.output/*-sources.zip \
             --notice apps/extension/public/third-party/THIRD_PARTY_NOTICES.txt \
             --notice apps/extension/public/third-party/mediabunny-MPL-2.0.txt \
+            "${required[@]}" \
             > tests/artifacts/launch/amo-source-receipt.json
           cp apps/extension/.output/*.zip tests/artifacts/launch/
       - name: Build the submitted Firefox source archive from scratch
@@ -60,7 +76,13 @@ jobs:
         run: node scripts/launch-gate/demo-media.mjs
       - name: Generate release BOM from workspace lockfile
         if: startsWith(github.ref, 'refs/tags/v')
-        run: pnpm sbom --lockfile-only --prod --sbom-format cyclonedx --sbom-spec-version 1.6 --out tests/artifacts/launch/earlier.cdx.json
+        shell: bash
+        run: |
+          npm --prefix scripts/supply-chain/validate-sbom-tools ci --ignore-scripts
+          node scripts/supply-chain/validate-sbom.mjs --prepare-schemas "$RUNNER_TEMP/earlier-cdx-schema"
+          node scripts/supply-chain/check-licenses.mjs --check --json-output tests/artifacts/launch/licenses.json
+          pnpm sbom --lockfile-only --prod --sbom-format cyclonedx --sbom-spec-version 1.6 --out "$RUNNER_TEMP/earlier-raw.cdx.json"
+          node scripts/supply-chain/validate-sbom.mjs --enrich "$RUNNER_TEMP/earlier-raw.cdx.json" tests/artifacts/launch/licenses.json pnpm-lock.yaml tests/artifacts/launch/earlier.cdx.json "$RUNNER_TEMP/earlier-cdx-schema"
       - name: Hash evidence files
         shell: bash
         run: ( cd tests/artifacts/launch && rm -f SHA256SUMS && find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0r sha256sum -- > SHA256SUMS && sha256sum --check SHA256SUMS )

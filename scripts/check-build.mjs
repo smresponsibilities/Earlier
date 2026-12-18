@@ -16,6 +16,18 @@ for (const browser of ['chrome', 'edge', 'firefox']) {
   assert.equal(manifest.version, '0.1.0');
   assert.equal(locale.extName.message, 'Earlier');
   assert.equal(manifest.default_locale, 'en');
+  const icons = Object.fromEntries([16, 32, 48, 128].map(size => [size, 'icons/icon-' + size + '.png']));
+  assert.deepEqual(manifest.icons, icons, browser + ': wrong or missing manifest icons');
+  assert.deepEqual(manifest.action.default_icon, icons, browser + ': wrong or missing default toolbar icons');
+  for (const [size, path] of Object.entries(icons)) {
+    const png = await readFile(new URL(path, folder));
+    assert(png.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])));
+    assert.equal(png.toString('ascii', 12, 16), 'IHDR');
+    assert.equal(png.readUInt32BE(16), Number(size));
+    assert.equal(png.readUInt32BE(20), Number(size));
+    assert(png.equals(await readFile(new URL('../apps/extension/public/' + path, import.meta.url))));
+  }
+
   assert.equal(manifest.name, '__MSG_extName__');
   assert.equal(manifest.description, '__MSG_extDesc__');
   assert.equal(manifest.incognito, 'not_allowed');

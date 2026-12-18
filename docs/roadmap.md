@@ -112,6 +112,8 @@ Working codename: `daystrip-dev`. This is a local-first browser extension for re
 - Gates 2/4: missing/downloadable/error summarizer fallbacks, mixed synthetic contract fixtures and unchanged zero-network behavior with optional features off.
 - [Chrome on-device AI](https://developer.chrome.com/docs/ai/built-in) · [Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging).
 
+**Firefox store identity:** `earlier@shivammahajan.com` is the release manifest ID. A developer build with a different ID has separate local storage; do not expect an automatic migration. The ID configuration is not AMO signing, approval, or publication.
+
 ### T-19 · Dependency governance and reproducible store artifacts
 - Generate third-party notices from shipped dependencies. Parse SPDX expressions and require review for unknown terms, exceptions, bundled copyleft and MPL secondary-license restrictions; a license label alone is not an approval. Check the exact Mediabunny package before adoption and preserve its upstream notices.
 - Run production dependency audit and review high/critical findings. Pin Actions and use least-privilege jobs. On release tags generate CycloneDX SBOM and SHA-256 ZIP checksums, and rebuild Firefox from the source archive with only the declared install phase using network.

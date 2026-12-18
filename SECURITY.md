@@ -10,4 +10,8 @@ Include the commit or build, browser version and OS, the affected feature, expec
 
 ## Verify local handling
 
-The current scaffold does not capture pages, import history, or integrate with an external service. For a local check, build the exact revision, load it in a clean browser profile, open DevTools for the extension page and its background worker, and inspect the Network panels while using the documented UI. Browser and page traffic are not extension traffic. Future capture-related releases will need automated outbound-request checks across extension contexts; this document does not claim that evidence exists today.
+Earlier saves a screenshot only after an explicit **Save** from the toolbar popup, using `activeTab`. Passive capture is not enabled. Browser History is optional: consent is separate from capture, the user chooses whether to import, and imported history records are reduced to origins and timestamps. No history permission is needed to save screenshots.
+
+Data stays in extension storage on the device. Explicit metadata JSON exports contain exact-site exclusions and labels/pins, not screenshots or history; they may still contain private labels or site names. Explicit WebM exports create separate local files and leave the saved screenshots intact. These files are outside the extension’s origin and retention controls after download; treat them as private and delete or share them separately.
+
+The [packaged Chromium network fixture](docs/t11-network-evidence.md) observed zero extension-attributable external HTTP(S) requests in the exercised flows. Its page and worker canaries demonstrate that both attribution lanes detect deliberate fixture traffic. This is not a blanket guarantee about all browsers, protocols, actions or future versions. To repeat the scoped check, use a disposable profile and a synthetic fixture, not a profile containing real history.

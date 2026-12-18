@@ -27,11 +27,23 @@ jobs:
         run: node .test-tools/node_modules/playwright/cli.js install chromium
       - id: package
         run: npm exec -y pnpm@11.25.0 -- build
-      - run: node --test scripts/compaction-gate/crash-fixture.test.mjs scripts/compaction-gate/soak.test.mjs
+      - run: node --test scripts/compaction-gate/crash-fixture.test.mjs scripts/compaction-gate/soak.test.mjs scripts/smoke/official-edge.test.mjs
       - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: node scripts/network-gate/packaged.mjs
       - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: node scripts/backup-gate/packaged.mjs
+      - name: Attempt signed Microsoft Edge packaged backup smoke
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.package.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          node scripts/backup-gate/packaged.mjs official-edge
+          if ($LASTEXITCODE -eq 2) {
+            Write-Warning 'Official Microsoft Edge packaged smoke NOT RUN; no Chromium substitution.'
+            'Official Microsoft Edge packaged smoke NOT RUN: the signed browser or its documented unpacked installation capability was unavailable. See step log.' >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'Official signed Microsoft Edge packaged backup smoke passed (hosted Windows; not physical Save As acceptance).' >> $env:GITHUB_STEP_SUMMARY
       - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: node scripts/reel-gate/packaged.mjs
       - name: Exercise crash boundaries and 500-frame vault

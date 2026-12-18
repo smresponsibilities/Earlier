@@ -123,6 +123,7 @@ try {
   });
   await overview.reload();
   await overview.getByRole('button', {name:/fixture\.test/}).click();
+  await overview.waitForFunction(() => document.querySelector('canvas').getContext('2d').getImageData(480,270,1,1).data[3] === 255);
   const timelineSlider = overview.getByRole('slider', {name:'Moment'});
   await timelineSlider.focus();
   await timelineSlider.press('End');

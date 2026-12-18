@@ -1,0 +1,209 @@
+import { commit, DIRECTORY, openVault, readRequest } from './vault.ts';
+import { currentCompactionFiles, invalidateCompactions, reconcileCompactionFiles, unlinkCompactionFiles } from './compaction-vault.ts';
+import { compactBefore, loadMonth, saveBase, SEARCH_STORES } from './search-storage.ts';
+import type { Change } from './search-storage.ts';
+import type { Draft, Frame, Segment } from './vault.ts';
+
+type Input =
+  | { kind: 'put'; frame: Draft; buffer: ArrayBuffer }
+  | { kind: 'guardedPut'; frame: Draft; buffer: ArrayBuffer; authorization: MessagePort }
+  | { kind: 'putBatch'; frames: { frame: Draft; buffer: ArrayBuffer }[]; durability?: 'strict' | 'relaxed' }
+  | { kind: 'forget'; day: string; after: number; before: number }
+  | { kind: 'segment'; segment: Segment }
+  | { kind: 'delete'; segment: string }
+  | { kind: 'repair' }
+  | { kind: 'estimate' }
+  | { kind: 'persist' };
+const scope = self as unknown as DedicatedWorkerGlobalScope;
+const STORE = ['frames', 'segments'];
+const generation = /^frame-[0-9a-f-]+$/;
+let queue: Promise<unknown> = Promise.resolve();
+const remove = async (dir: FileSystemDirectoryHandle, file: string) => {
+  if (!generation.test(file)) throw new Error('Unknown vault filename');
+  try { await dir.removeEntry(file); }
+  catch (error) { if (!(error instanceof DOMException && error.name === 'NotFoundError')) throw error; }
+};
+async function writeFrame(dir: FileSystemDirectoryHandle, frame: Draft, bytes: ArrayBuffer): Promise<Frame> {
+  const file = 'frame-' + crypto.randomUUID();
+  try {
+    const handle = await dir.getFileHandle(file, { create: true });
+    const sync = await handle.createSyncAccessHandle();
+    try {
+      if (sync.write(bytes, { at: 0 }) !== bytes.byteLength) throw new Error('Short generation write');
+      sync.flush();
+    } finally { sync.close(); }
+    if ((await handle.getFile()).size !== bytes.byteLength) throw new Error('Generation size mismatch');
+    return { id:frame.id, ts:frame.ts, day:frame.day, segment:frame.segment, domain:frame.domain, url:frame.url,
+      file, bytes:bytes.byteLength, reelOffsetMs:frame.reelOffsetMs ?? null, stripIndex:frame.stripIndex ?? null,
+      dpr:frame.dpr ?? 1, zoomFactor:frame.zoomFactor ?? 1, source:frame.source ?? 'browser' };
+  } catch (error) {
+    await remove(dir, file).catch(() => {});
+    throw error;
+  }
+}
+async function purge(db: IDBDatabase, dir: FileSystemDirectoryHandle, frames: Frame[], segment?: string) {
+  const months = new Map<string, Awaited<ReturnType<typeof loadMonth>>>();
+  for (const frame of frames) {
+    const month = frame.day.slice(0,7);
+    const loaded = months.get(month) ?? await loadMonth(db, month);
+    loaded.index.remove(frame.id);
+    months.set(month, loaded);
+  }
+  const affected = new Set(frames.map(frame=>frame.segment));
+  if(segment!==undefined)affected.add(segment);
+  const derived=await currentCompactionFiles(db, affected);
+  await commit(db, [...STORE, ...SEARCH_STORES, 'settings'], tx => {
+    invalidateCompactions(tx,affected);
+    if (segment !== undefined) tx.objectStore('segments').delete(segment);
+    for (const frame of frames) tx.objectStore('frames').delete(frame.id);
+    for (const [month, index] of months) saveBase(tx, month, index);
+  });
+  for (const frame of frames) await remove(dir, frame.file).catch(() => {});
+  await unlinkCompactionFiles(dir,derived);
+  return frames.length;
+}
+function forSegment(db: IDBDatabase, id: string): Promise<Frame[]> {
+  return readRequest(db.transaction('frames').objectStore('frames').index('by_segment').getAll(id));
+}
+const isQuota = (e: unknown) => e instanceof DOMException && e.name === 'QuotaExceededError';
+const safeText = (value: unknown, max: number) => typeof value === 'string' ? value.slice(0, max) : '';
+const positive = (n: number | undefined) => typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 1;
+const offset = (n: number | null | undefined) => typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
+const DAY = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
+async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: {frame:Draft;buffer:ArrayBuffer}[], durability: 'strict' | 'relaxed', authorize?: () => Promise<boolean>) {
+  if (!Array.isArray(items) || !items.length || items.length > 25 ||
+      new Set(items.map(item => item.frame.id)).size !== items.length) throw new Error('Expected 1–25 distinct frames');
+  const changes: Change[] = [];
+  const previous: Frame[] = [];
+  const protectedSegments = new Set<string>();
+  const drafts: {frame:Draft;buffer:ArrayBuffer}[] = [];
+  let freshSegment: Segment | undefined;
+  for (const {frame:f, buffer} of items) {
+    if (!f.id || !f.segment || !Number.isFinite(f.ts) || !(buffer instanceof ArrayBuffer) || !buffer.byteLength ||
+        buffer.byteLength > 16 * 1024 * 1024 || !DAY.test(f.day) || [f.id,f.segment,f.domain,f.url].some(v => typeof v !== 'string')) throw new Error('Invalid frame');
+    let parent = await readRequest(db.transaction('segments').objectStore('segments').get(f.segment)) as Segment | undefined;
+    if (!parent && authorize && f.id === f.segment) {
+      freshSegment = {id:f.segment,day:f.day,start:f.ts,status:'ready',pinned:false};
+      parent = freshSegment;
+    }
+    if (!parent) throw new Error('Unknown segment');
+    protectedSegments.add(f.segment);
+    const before = await readRequest(db.transaction('frames').objectStore('frames').get(f.id)) as Frame | undefined;
+    if (authorize && before) throw new Error('Guarded capture must use a fresh frame ID');
+    const monthKey = f.day.slice(0, 7);
+    if (before) {
+      previous.push(before);
+      protectedSegments.add(before.segment);
+      if (before.day.slice(0, 7) !== monthKey) changes.push({version:1,monthKey:before.day.slice(0,7),op:'delete',frameId:f.id});
+    }
+    const draft: Draft = {
+      id:f.id,ts:f.ts,day:f.day,segment:f.segment,domain:safeText(f.domain, 255),url:safeText(f.url, 4096),
+      dpr:positive(f.dpr),zoomFactor:positive(f.zoomFactor),reelOffsetMs:offset(f.reelOffsetMs),stripIndex:offset(f.stripIndex),
+      source:f.source === 'desktop' ? 'desktop' : 'browser',
+    };
+    changes.push({version:1,monthKey,op:'upsert',payload:{id:draft.id,day:draft.day,url:draft.url,title:safeText(f.title, 512),
+      headings:Array.isArray(f.headings) ? f.headings.slice(0, 24).map(v => safeText(v, 256)) : undefined,
+      visibleText:safeText(f.visibleText, 1200),bucket:safeText(f.bucket, 80),pinned:parent.pinned}});
+    drafts.push({frame:draft,buffer});
+  }
+  // Replacements use strict durability before unlinking old generations.
+  const derived=await currentCompactionFiles(db, protectedSegments);
+  const selectedDurability = previous.length || derived.length ? 'strict' : durability;
+  const put = async () => {
+    if (!authorize) await compactBefore(db, changes);
+    const rows: Frame[] = [];
+    try {
+      for (const {frame,buffer} of drafts) rows.push(await writeFrame(dir, frame, buffer));
+      if (authorize && !await authorize()) throw new Error('Capture authorization invalidated');
+      await commit(db, freshSegment ? ['frames','search_deltas','settings','segments'] : ['frames','search_deltas','settings'], tx => {
+        if (freshSegment) tx.objectStore('segments').add({...freshSegment,pinKey:0});
+        invalidateCompactions(tx,protectedSegments);
+        for (const row of rows) tx.objectStore('frames').put(row);
+        for (const change of changes) tx.objectStore('search_deltas').add(change);
+      }, selectedDurability);
+    } catch (error) {
+      for (const row of rows) await remove(dir, row.file).catch(() => {});
+      throw error;
+    }
+    for (const row of previous) await remove(dir, row.file).catch(() => {});
+    await unlinkCompactionFiles(dir,derived);
+    return rows;
+  };
+  try { return await put(); } catch (error) {
+    if (authorize || !isQuota(error)) throw error;
+    const segments: Segment[] = await readRequest(db.transaction('segments').objectStore('segments').index('by_pinned').getAll(0));
+    const choices = segments.filter(s => !s.pinned && !protectedSegments.has(s.id)).sort((a,b) => a.start - b.start || (a.id < b.id ? -1 : 1));
+    for (const choice of choices) {
+      const rows = await forSegment(db, choice.id);
+      if (!rows.length) continue;
+      await purge(db, dir, rows, choice.id);
+      try { return await put(); }
+      catch (retry) {
+        if (isQuota(retry)) throw new Error('Storage full after retry; pinned segments were preserved');
+        throw retry;
+      }
+    }
+    throw new Error('Storage full; pinned segments were preserved');
+  }
+}
+async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: Input): Promise<unknown> {
+  switch (input.kind) {
+    case 'estimate': return navigator.storage.estimate?.() ?? {};
+    case 'persist': return await navigator.storage.persist?.() ?? false;
+    case 'segment': {
+      const s = input.segment;
+      if (!s.id || !Number.isFinite(s.start) || !/^\d{4}-\d{2}-\d{2}$/.test(s.day) || typeof s.pinned !== 'boolean') throw new Error('Invalid segment');
+      return commit(db, ['segments'], tx => tx.objectStore('segments').put({id:s.id, day:s.day, start:s.start, status:String(s.status), pinned:s.pinned, pinKey:Number(s.pinned), reelPath:safeText(s.reelPath,512)||null, reelCodec:safeText(s.reelCodec,80)||null, stripPath:safeText(s.stripPath,512)||null, aiSummary:safeText(s.aiSummary,2000)||null}));
+    }
+    case 'delete': return purge(db, dir, await forSegment(db, input.segment), input.segment);
+    case 'forget': {
+      if (!DAY.test(input.day) || !Number.isFinite(input.after) || !Number.isFinite(input.before) || input.after > input.before) throw new Error('Invalid forget range');
+      const range = IDBKeyRange.bound([input.day,input.after], [input.day,input.before]);
+      const rows: Frame[] = await readRequest(db.transaction('frames').objectStore('frames').index('by_day_ts').getAll(range));
+      return purge(db, dir, rows);
+    }
+    case 'guardedPut': {
+      const port = input.authorization;
+      try {
+        return (await putBatch(db, dir, [input], 'strict', () => new Promise<boolean>(resolve => {
+          const timer = setTimeout(() => resolve(false), 3000);
+          port.onmessage = ({ data }) => { clearTimeout(timer); resolve(data === true); };
+          port.onmessageerror = () => { clearTimeout(timer); resolve(false); };
+          port.postMessage('authorize');
+        })))[0];
+      } finally { port.close(); }
+    }
+    case 'put': return (await putBatch(db, dir, [input], 'strict'))[0];
+    case 'putBatch': return putBatch(db, dir, input.frames, input.durability === 'relaxed' ? 'relaxed' : 'strict');
+    case 'repair': {
+      const rows: Frame[] = await readRequest(db.transaction('frames').objectStore('frames').getAll());
+      const files = new Set(rows.map(r => r.file));
+      const missing: string[] = [];
+      for (const row of rows) {
+        try { const file = await (await dir.getFileHandle(row.file)).getFile(); if (file.size !== row.bytes) missing.push(row.id); }
+        catch (error) { if (error instanceof DOMException && error.name === 'NotFoundError') missing.push(row.id); else throw error; }
+      }
+      let pruned = 0;
+      const enumerable = dir as FileSystemDirectoryHandle & { keys(): AsyncIterable<string> };
+      for await (const file of enumerable.keys()) if (generation.test(file) && !files.has(file)) { await remove(dir, file); pruned++; }
+      return { pruned, missing, reelsPruned:await reconcileCompactionFiles(db,dir) };
+    }
+    default: throw new Error('Unknown storage operation');
+  }
+}
+let dbPromise: Promise<IDBDatabase> | undefined;
+scope.onmessage = ({ data }: MessageEvent<{ id: number; input: Input }>) => {
+  queue = queue.then(async () => {
+    const { id, input } = data;
+    try {
+      if (!navigator.locks) throw new Error('Exclusive storage writer lock unavailable');
+      const value = await navigator.locks.request(DIRECTORY, async () => {
+        dbPromise ??= openVault().catch(error => { dbPromise = undefined; throw error; });
+        const db = await dbPromise;
+        const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY, { create: true });
+        return handle(db, dir, input);
+      });
+      scope.postMessage({ id, value });
+    } catch (error) { scope.postMessage({ id, error: error instanceof Error ? error.message : String(error) }); }
+  }).catch(() => {});
+};

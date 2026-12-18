@@ -1,0 +1,8 @@
+{
+  "name": "@earlier/ui",
+  "private": true,
+  "type": "module",
+  "exports": "./src/Foundation.svelte",
+  "dependencies": { "@earlier/core": "workspace:*" },
+  "peerDependencies": { "svelte": "^5.0.0" }
+}

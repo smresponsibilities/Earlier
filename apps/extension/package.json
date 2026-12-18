@@ -1,0 +1,28 @@
+{
+  "name": "@earlier/extension",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "wxt prepare && svelte-check --tsconfig ./tsconfig.json",
+    "build:chrome": "wxt build -b chrome --mv3",
+    "build:edge": "wxt build -b edge --mv3",
+    "build:firefox": "wxt build -b firefox --mv3",
+    "zip:firefox": "wxt zip -b firefox --mv3",
+    "test:unit": "wxt prepare && vitest run"
+  },
+  "dependencies": {
+    "@earlier/core": "workspace:*",
+    "@earlier/ui": "workspace:*",
+    "svelte": "5.55.1"
+  },
+  "devDependencies": {
+    "svelte-check": "4.4.5",
+    "typescript": "5.9.3",
+    "vitest": "4.1.0",
+    "wxt": "0.21.5",
+    "@types/node": "24.10.9",
+    "vite": "7.3.1",
+    "@sveltejs/vite-plugin-svelte": "6.2.4"
+  }
+}

@@ -36,7 +36,15 @@
       if (!alive) return;
       moments = result.moments; days = result.days; edits = result.edits; day = days[0] ?? ''; ready = true;
     }).catch(() => { if (alive) { status = 'Could not open local storage.'; ready = true; } });
-    return () => { alive = false; cancelAnimationFrame(raf); };
+    const clearImports = () => {
+      moments = moments.filter(m => m.frame);
+      days = [...new Set(moments.map(m => dayKey(m.ts)))].sort().reverse();
+      if (!days.includes(day)) selectDay(days[0] ?? '');
+    };
+    const revoked = (p: {permissions?: string[]}) => { if (p.permissions?.includes('history')) clearImports(); };
+    browser.permissions.onRemoved.addListener(revoked);
+    return () => { alive = false; cancelAnimationFrame(raf); browser.permissions.onRemoved.removeListener(revoked); };
+
   });
   $effect(() => {
     const node = canvas;

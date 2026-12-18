@@ -32,15 +32,20 @@ export function saveBase(tx: IDBTransaction, month: string, monthData: Awaited<R
 export async function searchMonth(db: IDBDatabase, month: string, query: string): Promise<SearchHit[]> {
   return (await loadMonth(db, month)).index.search(query, { month });
 }
-export async function compactBefore(db: IDBDatabase, changes: readonly Change[]): Promise<void> {
+export async function prepareDeltaCompactions(db: IDBDatabase, changes: readonly Change[]) {
+  const prepared: [string, Awaited<ReturnType<typeof loadMonth>>][] = [];
   const pending = new Map<string, number>();
   for (const change of changes) pending.set(change.monthKey, (pending.get(change.monthKey) ?? 0) + 1);
   for (const [month, incoming] of pending) {
     const count = await readRequest(db.transaction('search_deltas').objectStore('search_deltas').index('by_month').count(month));
     if (incoming > MAX_DELTAS) throw new Error('Batch exceeds monthly delta bound');
-    if (count + incoming > MAX_DELTAS) {
-      const before = await loadMonth(db, month);
-      await commit(db, SEARCH_STORES, tx => saveBase(tx, month, before));
-    }
+    if (count + incoming > MAX_DELTAS) prepared.push([month, await loadMonth(db, month)]);
   }
+  return prepared;
+}
+export async function compactBefore(db: IDBDatabase, changes: readonly Change[]): Promise<void> {
+  const prepared = await prepareDeltaCompactions(db, changes);
+  if (prepared.length) await commit(db, SEARCH_STORES, tx => {
+    for (const [month, before] of prepared) saveBase(tx, month, before);
+  });
 }

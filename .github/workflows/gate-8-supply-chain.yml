@@ -1,0 +1,70 @@
+name: Gate 8 Supply Chain
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  supply-chain:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - run: pnpm install --frozen-lockfile
+      - run: npm --prefix scripts/supply-chain/validate-sbom-tools ci --ignore-scripts
+      - name: Run supply-chain and local fixture regressions
+        shell: bash
+        run: |
+          export EARLIER_CYCLONEDX_SCHEMA_DIR="$RUNNER_TEMP/earlier-cdx-schema"
+          node scripts/supply-chain/validate-sbom.mjs --prepare-schemas "$EARLIER_CYCLONEDX_SCHEMA_DIR"
+          node --test scripts/supply-chain/check-licenses.test.mjs scripts/supply-chain/validate-sbom.test.mjs scripts/smoke/fixture-server.test.mjs
+      - run: node scripts/assets/generate-icons.mjs --check
+      - name: Parse the Windows smoke launcher without opening browsers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path (Get-Location) 'scripts/smoke/run-windows-smoke.ps1'), [ref]$tokens, [ref]$errors
+          ) | Out-Null
+          if ($errors.Count) { throw ($errors | Out-String) }
+      - name: Verify installed licenses and audit production dependencies
+        shell: bash
+        run: |
+          mkdir -p tests/artifacts/supply-chain
+          node scripts/supply-chain/check-licenses.mjs --check --json-output tests/artifacts/supply-chain/licenses.json
+          pnpm audit --prod --audit-level=moderate --json > tests/artifacts/supply-chain/audit.json
+      - name: Verify dependencies rendered into the four distributable builds
+        shell: bash
+        run: |
+          d=tests/artifacts/supply-chain
+          export EARLIER_MODULE_REPORT="$(node -p "require('node:path').resolve('tests/artifacts/supply-chain/rendered.jsonl')")"
+          pnpm build
+          node scripts/supply-chain/check-rendered.mjs "$EARLIER_MODULE_REPORT" "$d/licenses.json"
+      - name: Generate and validate the CycloneDX 1.6 BOM
+        shell: bash
+        run: |
+          d=tests/artifacts/supply-chain
+          pnpm sbom --lockfile-only --prod --sbom-format cyclonedx --sbom-spec-version 1.6 --out "$RUNNER_TEMP/earlier-raw.cdx.json"
+          node scripts/supply-chain/validate-sbom.mjs --enrich "$RUNNER_TEMP/earlier-raw.cdx.json" "$d/licenses.json" pnpm-lock.yaml "$d/earlier.cdx.json" "$RUNNER_TEMP/earlier-cdx-schema"
+          node scripts/supply-chain/validate-sbom.mjs "$d/earlier.cdx.json" "$RUNNER_TEMP/earlier-cdx-schema"
+          cat THIRD_PARTY_NOTICES.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: gate-8-supply-chain-${{ runner.os }}
+          path: tests/artifacts/supply-chain/
+          if-no-files-found: error

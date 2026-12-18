@@ -1,7 +1,8 @@
+import { renderedPackages } from '../../scripts/supply-chain/rendered-packages';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig } from 'vite';
 
-export default defineConfig({ base: './', plugins: [svelte({
+export default defineConfig({ base: './', plugins: [renderedPackages('demo'), svelte({
     compilerOptions: {
       // Ignore the checkout location so an extracted Firefox source ZIP builds identically.
       cssHash: ({ filename, name, css, hash }) => {

@@ -1,0 +1,4 @@
+# Gate 8 and the release archive compare these committed bytes.
+pnpm-lock.yaml text eol=lf
+THIRD_PARTY_NOTICES.md text eol=lf
+apps/extension/public/third-party/*.txt text eol=lf

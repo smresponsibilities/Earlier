@@ -1,5 +1,6 @@
 import { fixture } from './webp-fixture.mjs';
 import { expect, test } from 'vitest';
+import { settleVaultOpen, vaultConnectionCache } from '../../packages/storage/src/vault.ts';
 import { DIRECTORY, openVault, readFrame, readRequest, searchMonth, VaultClient } from '../../packages/storage/src/index.ts';
 
 test('real Chromium worker transfers, writes and indexes a WebP', async () => {
@@ -148,4 +149,60 @@ test('recent forget crosses UTC midnight and wipe removes only an exact hostname
     for (const row of rows) await client.request({kind:'delete',segment:row.id});
     db.close();client.close();
   }
+});
+
+test('a rejected blocked IDB upgrade aborts after the last blocker closes', async () => {
+  const name = 'upgrade-blocked-' + crypto.randomUUID();
+  // A raw unmanaged tab deliberately does not close in response to versionchange.
+  const initial = indexedDB.open(name, 1);
+  initial.onupgradeneeded = () => {
+    initial.result.createObjectStore('fixture').put({ pinned:true, bytes:7 }, 'frame');
+  };
+  const blocker = await readRequest(initial);
+  try {
+    const req = indexedDB.open(name, 2);
+    const terminal = new Promise<string>(resolve => {
+      req.addEventListener('error', () => resolve(req.error?.name ?? 'error'));
+      req.addEventListener('success', () => { req.result.close(); resolve('unexpected success'); });
+    });
+    let migrated = false;
+    await expect(settleVaultOpen(req, open => {
+      migrated = true;
+      open.result.createObjectStore('never-commit');
+    })).rejects.toThrow('Storage upgrade blocked by another tab');
+    expect(await readRequest(blocker.transaction('fixture').objectStore('fixture').get('frame'))).toEqual({ pinned:true, bytes:7 });
+    blocker.close();
+    expect(await terminal).toBe('AbortError');
+    expect(migrated).toBe(false);
+    const survivor = await readRequest(indexedDB.open(name));
+    try {
+      expect(survivor.version).toBe(1);
+      expect(Array.from(survivor.objectStoreNames)).toEqual(['fixture']);
+      expect(await readRequest(survivor.transaction('fixture').objectStore('fixture').get('frame'))).toEqual({ pinned:true, bytes:7 });
+    } finally { survivor.close(); }
+  } finally { blocker.close(); await readRequest(indexedDB.deleteDatabase(name)); }
+});
+
+test('versionchange invalidates a cached vault connection and the next request reopens', async () => {
+  const name = 'vault-cache-' + crypto.randomUUID();
+  let attempts = 0;
+  const fromCache = vaultConnectionCache(async () => {
+    attempts++;
+    if (attempts === 1) throw new Error('synthetic open failure');
+    return openVault(name);
+  });
+  await expect(fromCache()).rejects.toThrow('synthetic open failure');
+  const opening = fromCache();
+  expect(fromCache()).toBe(opening);
+  const stale = await opening;
+  let fresh: IDBDatabase | undefined;
+  try {
+    await readRequest(indexedDB.deleteDatabase(name));
+    expect(() => stale.transaction('meta')).toThrow();
+    fresh = await fromCache();
+    expect(fresh).not.toBe(stale);
+    expect(attempts).toBe(3);
+    expect(await readRequest(fresh.transaction('meta').objectStore('meta').get('schemaVersion')))
+      .toEqual({ id:'schemaVersion', schemaVersion:1 });
+  } finally { fresh?.close(); stale.close(); await readRequest(indexedDB.deleteDatabase(name)); }
 });

@@ -19,7 +19,7 @@ export async function launchOfficialEdge(chromium, profile, dist) {
     } catch(error){if(error.code!=='ENOENT')throw error;}
   }
   if(!executablePath)return {blocked:'NOT RUN: Microsoft Edge binary was not found in the hosted Program Files roots'};
-  const identity=JSON.parse(execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',[
+  const identity=JSON.parse(execFileSync('pwsh.exe',['-NoProfile','-NonInteractive','-Command',[
     '$ErrorActionPreference = "Stop"',
     '$item = Get-Item -LiteralPath $env:EARLIER_EDGE_BINARY',
     '$sig = Get-AuthenticodeSignature -LiteralPath $item.FullName',

@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{40}$')][string]$ExpectedSha)
+param(
+  [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{40}$')][string]$ExpectedSha,
+  [switch]$PrepareOnly
+)
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this on the physical Windows test machine.' }
 function Check-Native([string]$Step) { if ($LASTEXITCODE -ne 0) { throw "$Step failed ($LASTEXITCODE)." } }
@@ -78,6 +81,10 @@ try {
   $fixture = "http://127.0.0.1:$port/"
   $health = Invoke-RestMethod -Uri ($fixture + 'api/health') -TimeoutSec 5
   if (-not $health.ok -or $health.fixture -ne 'earlier-windows') { throw 'Local fixture health check failed.' }
+  if ($PrepareOnly) {
+    Write-Host 'Windows exact-SHA build and loopback fixture healthy. Browser launches disabled.'
+    return
+  }
   foreach ($record in $records) {
     if (-not $record.Binary) { continue }
     $answer = Read-Host "Open disposable $($record.Name) profile? Type OPEN"
@@ -102,7 +109,7 @@ try {
   if ($records.Count) {
     [void](New-Item -ItemType Directory -Path $receiptDirectory -Force)
     $lines = @('# Earlier Windows physical smoke - DRAFT', '', "- Candidate SHA: $head", "- Node: $nodeVersion",
-      "- OS: $([Environment]::OSVersion.VersionString)", "- Draft timestamp: $([DateTimeOffset]::Now.ToString('o'))",
+      "- OS: $([Environment]::OSVersion.VersionString)", "- PrepareOnly: $([bool]$PrepareOnly)", "- Draft timestamp: $([DateTimeOffset]::Now.ToString('o'))",
       '- Browser launch is not a physical acceptance pass. Complete the checklist and attach verified observations.',
       '- Build tree hash: SHA-256 of newline-terminated, ordinal-sorted relative path + SHA-256 lines.', '',
       '| Browser | Installed version | Build tree SHA-256 | Manifest SHA-256 | Status |','|---|---|---|---|---|')

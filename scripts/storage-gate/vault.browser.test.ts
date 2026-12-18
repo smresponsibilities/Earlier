@@ -1,6 +1,6 @@
 import { fixture } from './webp-fixture.mjs';
 import { expect, test } from 'vitest';
-import { DIRECTORY, openVault, readFrame, searchMonth, VaultClient } from '../../packages/storage/src/index.ts';
+import { DIRECTORY, openVault, readFrame, readRequest, searchMonth, VaultClient } from '../../packages/storage/src/index.ts';
 
 test('real Chromium worker transfers, writes and indexes a WebP', async () => {
   const client = new VaultClient();
@@ -56,7 +56,6 @@ test.each([false, true])('synthetic JPEG to durable browser vault, invalidate du
     incognito:false, idleState:'active', focused:true, now:100,
   });
   try {
-    await client.request({kind:'segment', segment:{id,day,start:100,status:'ready',pinned:true}});
     const coordinator = new CaptureCoordinator({
       now: () => 100,
       snapshot: async () => state(),
@@ -78,6 +77,7 @@ test.each([false, true])('synthetic JPEG to durable browser vault, invalidate du
             const staged = [...await filenames()].filter(file => !baseline.has(file));
             expect(staged).toHaveLength(1);
             expect(await readFrame(db,dir,id)).toBeUndefined();
+            expect(await readRequest(db.transaction('segments').objectStore('segments').get(id))).toBeUndefined();
             if (invalidate) generation++;
             return authorize();
           });
@@ -92,10 +92,13 @@ test.each([false, true])('synthetic JPEG to durable browser vault, invalidate du
     expect(await coordinator.capture()).toBe(invalidate ? 'invalidated' : 'stored');
     expect(jpeg.every(byte => byte === 0)).toBe(true);
     const stored = await readFrame(db,dir,id);
+    const segment = await readRequest(db.transaction('segments').objectStore('segments').get(id));
     if (invalidate) {
       expect(stored).toBeUndefined();
+      expect(segment).toBeUndefined();
       expect(await filenames()).toEqual(baseline);
     } else {
+      expect(segment).toMatchObject({id,pinned:false});
       expect(stored?.size).toBeGreaterThan(0);
       const bitmap = await createImageBitmap(stored!);
       try { expect([bitmap.width,bitmap.height]).toEqual([32,32]); }

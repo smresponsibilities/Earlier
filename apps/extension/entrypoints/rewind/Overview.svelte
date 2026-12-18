@@ -53,7 +53,17 @@
         }
       });
       status = 'WebM handed to the browser to save.';
-    } catch { status = signal.aborted ? 'Export canceled.' : 'Could not export this segment as verified WebM. Saved screenshots were not changed.'; }
+    } catch (error) {
+      if (!signal.aborted) {
+        const safe = new Set(['Selection changed','Unsupported reel selection','Reel input exceeds bounds',
+          'A saved image is not a WebP','WebM encoding unavailable','Could not encode and verify a VP9 WebM in this browser',
+          'Saved screenshots changed during export','Codec unsupported','No video track','Missing decoded frame','Decoded frame timestamp mismatch']);
+        const detail = error instanceof Error && safe.has(error.message) ? error.message
+          : error instanceof DOMException && error.name === 'NotFoundError' ? 'Missing saved payload' : 'Reel export failed';
+        console.warn('[earlier-webm] '+detail);
+      }
+      status = signal.aborted ? 'Export canceled.' : 'Could not export this segment as verified WebM. Saved screenshots were not changed.';
+    }
     finally { packing = false; reelAbort = undefined; }
   }
   let backingUp = $state(false);

@@ -83,16 +83,6 @@ async function waitForWorker(context) {
     context.waitForEvent('serviceworker', { predicate: worker => Boolean(component(worker.url())), timeout: 20_000 });
 }
 
-async function waitUntil(fn, message) {
-  const deadline = performance.now() + 15_000;
-  do {
-    const result = await fn();
-    if (result) return result;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  } while (performance.now() < deadline);
-  throw new Error(message);
-}
-
 async function runSyntheticImage(popup) {
   const result = await popup.evaluate(async () => {
     const canvas = document.createElement('canvas');
@@ -109,7 +99,7 @@ async function runSyntheticImage(popup) {
     'Packaged MV3/offscreen image route did not respond');
 }
 
-async function exercisePackage(context, id, worker, observations) {
+async function exercisePackage(context, id, observations) {
   const base = 'chrome-extension://' + id;
   const neutral = await context.newPage();
   await neutral.goto(origin() + '/fixture/neutral');
@@ -145,25 +135,7 @@ async function exercisePackage(context, id, worker, observations) {
   await overview.close();
   await setup.close();
 
-  // Playwright can reuse the Worker handle across execution contexts. The
-  // reload receipt must observe actual Chromium targets, not JS object identity.
-  const probe = await context.newPage();
-  await probe.goto('about:blank');
-  const cdp = await context.newCDPSession(probe);
-  const workerIds = async () => (await cdp.send('Target.getTargets')).targetInfos
-    .filter(target => target.type === 'service_worker' && component(target.url) === id)
-    .map(target => target.targetId);
-  try {
-    const original = await waitUntil(async () => (await workerIds())[0], 'Original MV3 worker target absent');
-    await worker.evaluate(() => { setTimeout(() => chrome.runtime.reload(), 30); });
-    await waitUntil(async () => !(await workerIds()).includes(original), 'MV3 worker target did not stop after reload');
-    const after = await context.newPage();
-    await after.goto(base + '/popup.html');
-    await after.getByText('Ready for manual saves').waitFor();
-    await runSyntheticImage(after);
-    await waitUntil(async () => (await workerIds()).find(target => target !== original), 'Reloaded MV3 worker target absent');
-    await after.close();
-  } finally { await cdp.detach(); await probe.close(); }
+
 }
 
 async function negativeControls() {
@@ -204,14 +176,30 @@ try {
     const observations = observe(context);
     const worker = await waitForWorker(context);
     const id = component(worker.url());
-    await exercisePackage(context, id, worker, observations);
+    await exercisePackage(context, id, observations);
     assertQuiet(id, observations, 'extension-page');
     assertQuiet(id, observations, 'mv3-worker');
     assert.equal(fixtureHits['extension-page'] + fixtureHits['mv3-worker'], 0);
   } finally { await context.close(); }
+  // A closed browser context has no surviving MV3 execution context. Use the
+  // same disposable profile in a fresh Chromium launch and check persistence
+  // and the real image message again. Do not infer idle suspension from this.
+  const reopened = await launch(packagePath, 'production-profile');
+  try {
+    const observations = observe(reopened);
+    const worker = await waitForWorker(reopened);
+    const id = component(worker.url());
+    const popup = await reopened.newPage();
+    await popup.goto('chrome-extension://' + id + '/popup.html');
+    await popup.getByText('Ready for manual saves').waitFor();
+    assert.equal(await popup.evaluate(() => chrome.permissions.contains({ permissions: ['history'] })), false);
+    await runSyntheticImage(popup);
+    assertQuiet(id, observations, 'extension-page');
+    assertQuiet(id, observations, 'mv3-worker');
+  } finally { await reopened.close(); }
   await negativeControls();
   console.log(JSON.stringify({ fixture: 'packaged Chromium HTTP(S)', extensionPageRequests: 0, mv3WorkerRequests: 0,
-    restartExercised: true, independentFailingControls: ['extension-page','mv3-worker'], benignLoopbackControl: true }));
+    freshBrowserSameDisposableProfile: true, independentFailingControls: ['extension-page','mv3-worker'], benignLoopbackControl: true }));
 } finally {
   http.closeAllConnections();
   await new Promise(resolve => http.close(resolve));

@@ -11,7 +11,7 @@ test('interruptions wrap real worker source at the two distinct publication poin
   for (const point of ['before-commit','after-commit']) {
     const wired=stripTypeScriptTypes(instrumentCrashFixture('/storage/compaction-vault-worker.ts',point,worker),{mode:'transform'});
     assert.equal(wired.split('compaction-vault.ts?crash='+point).length,2);
-    const injected=stripTypeScriptTypes(instrumentCrashFixture('/storage/compaction-vault.ts',point,publisher.replaceAll('\n','\r\n')),{mode:'transform'});
+    const injected=stripTypeScriptTypes(instrumentCrashFixture('/storage/compaction-vault.ts',point,publisher.replace(/\r?\n/g,'\r\n')),{mode:'transform'});
     const pause=injected.indexOf('crashPoint: "'+point+'"');
     const firstWrite=injected.indexOf("await write('strip', strip)");
     const transaction=injected.indexOf('const committed = await');

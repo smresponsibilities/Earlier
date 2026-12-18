@@ -19,6 +19,8 @@ try {
   const page = await context.newPage();
   await page.goto('chrome-extension://' + new URL(worker.url()).host + '/rewind.html');
   await page.getByText('No saved moments yet.').waitFor();
+  const diagnostics = [];
+  page.on('console', m => { if (m.type() === 'warning' && m.text().startsWith('[earlier-webm]')) diagnostics.push(m.text()); });
   const state = action => page.evaluate(async action => {
     const db = await new Promise((ok, fail) => {
       const r = indexedDB.open('earlier-vault-v1');
@@ -41,14 +43,17 @@ try {
       const localNoon = new Date(); localNoon.setHours(12, 0, 0, 0);
       const ts = localNoon.getTime() - 86_400_000;
       const day = new Date(ts).toISOString().slice(0, 10);
-      const canvas = new OffscreenCanvas(64, 64);
+      const canvas = new OffscreenCanvas(320, 192);
       const paint = canvas.getContext('2d');
       const frames = [];
       for (let i = 0; i < 3; i++) {
-        paint.fillStyle = '#0066aa';
-        paint.fillRect(0, 0, 64, 64);
-        paint.fillStyle = '#eecc44';
-        paint.fillRect(16, 16, 32, 32);
+        const gradient = paint.createLinearGradient(0, 0, 318, 190);
+        gradient.addColorStop(0, '#f0e8d8');
+        gradient.addColorStop(1, '#655340');
+        paint.fillStyle = gradient;
+        paint.fillRect(0, 0, 320, 192);
+        paint.fillStyle = '#263a21';
+        for (let j = 0; j < 11; j++) paint.fillRect(12 + j * 12, 24 + i * 12, 6, 82 - j);
         const image = await canvas.convertToBlob({ type: 'image/webp', quality: 0.9 });
         const file = 'reel-frame-' + i + '.webp';
         const writable = await (await dir.getFileHandle(file, { create: true })).createWritable();
@@ -72,7 +77,14 @@ try {
   await page.reload();
   await page.locator('button.card').first().click();
   const button = page.getByRole('button', { name: 'Export segment reel (.webm)' });
-  const [delivery] = await Promise.all([page.waitForEvent('download'), button.click()]);
+  const received = Promise.race([
+    page.waitForEvent('download', {timeout:15_000}),
+    page.getByRole('status').filter({hasText:'Could not export this segment'}).waitFor({timeout:15_000})
+      .then(() => { throw new Error('Packaged export rejected fixture: ' + diagnostics.join('; ')); }),
+  ]);
+  void received.catch(() => {});
+  await button.click();
+  const delivery = await received;
   assert.equal(delivery.suggestedFilename(), 'earlier-segment.webm');
   assert.equal(await delivery.failure(), null);
   const bytes = await readFile(await delivery.path());

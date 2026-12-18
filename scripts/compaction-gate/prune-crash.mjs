@@ -11,7 +11,12 @@ export async function runPruneCrash(browser,url) {
       const folder=await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY,{create:true});
       const day='2001-02-03';
       const when=Date.parse(day);
-      const marker=await new OffscreenCanvas(16,16).convertToBlob({type:'image/webp'});
+      const canvas=new OffscreenCanvas(16,16);
+      const painter=canvas.getContext('2d');
+      if (!painter) throw new Error('No 2D canvas context for prune fixture');
+      painter.fillStyle='#45714b';
+      painter.fillRect(0,0,16,16);
+      const marker=await canvas.convertToBlob({type:'image/webp'});
       const expected=new Uint8Array(await marker.arrayBuffer()).toString();
       const put=async(id,pinned,order=0)=>{
         await vault.request({kind:'segment',segment:{id,day,start:when+order,status:'ready',pinned}});

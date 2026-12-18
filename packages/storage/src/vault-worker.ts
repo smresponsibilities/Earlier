@@ -77,10 +77,15 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
   const previous: Frame[] = [];
   const protectedSegments = new Set<string>();
   const drafts: {frame:Draft;buffer:ArrayBuffer}[] = [];
+  let freshSegment: Segment | undefined;
   for (const {frame:f, buffer} of items) {
     if (!f.id || !f.segment || !Number.isFinite(f.ts) || !(buffer instanceof ArrayBuffer) || !buffer.byteLength ||
         buffer.byteLength > 16 * 1024 * 1024 || !DAY.test(f.day) || [f.id,f.segment,f.domain,f.url].some(v => typeof v !== 'string')) throw new Error('Invalid frame');
-    const parent = await readRequest(db.transaction('segments').objectStore('segments').get(f.segment)) as Segment | undefined;
+    let parent = await readRequest(db.transaction('segments').objectStore('segments').get(f.segment)) as Segment | undefined;
+    if (!parent && authorize && f.id === f.segment) {
+      freshSegment = {id:f.segment,day:f.day,start:f.ts,status:'ready',pinned:false};
+      parent = freshSegment;
+    }
     if (!parent) throw new Error('Unknown segment');
     protectedSegments.add(f.segment);
     const before = await readRequest(db.transaction('frames').objectStore('frames').get(f.id)) as Frame | undefined;
@@ -110,7 +115,8 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
     try {
       for (const {frame,buffer} of drafts) rows.push(await writeFrame(dir, frame, buffer));
       if (authorize && !await authorize()) throw new Error('Capture authorization invalidated');
-      await commit(db, ['frames','search_deltas','settings'], tx => {
+      await commit(db, freshSegment ? ['frames','search_deltas','settings','segments'] : ['frames','search_deltas','settings'], tx => {
+        if (freshSegment) tx.objectStore('segments').add({...freshSegment,pinKey:0});
         invalidateCompactions(tx,protectedSegments);
         for (const row of rows) tx.objectStore('frames').put(row);
         for (const change of changes) tx.objectStore('search_deltas').add(change);

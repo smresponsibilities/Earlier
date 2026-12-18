@@ -1,0 +1,32 @@
+name: Gate 2 Pure Core
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  gate-2-unit-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@v4
+      - run: pnpm test:core
+      - run: node scripts/inspect-dhash.mjs
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dhash-fixture-sheet
+          path: tests/artifacts/dhash-sheet.png
+          if-no-files-found: error
+      - run: node scripts/inspect-segments.mjs
+      - uses: actions/upload-artifact@v6
+        with:
+          name: segment-fixture-report
+          path: tests/artifacts/segment-report.html
+          if-no-files-found: error

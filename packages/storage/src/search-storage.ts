@@ -1,0 +1,51 @@
+import { SearchIndex } from '../../core/src/search.ts';
+import type { SearchFrame, SearchHit } from '../../core/src/search.ts';
+import { commit, readRequest } from './vault.ts';
+export interface Base { id: string; version: 1; frames: SearchFrame[] }
+export type Change = { version: 1; monthKey: string } & (
+  { op: 'upsert'; payload: SearchFrame } | { op: 'delete'; frameId: string }
+);
+type Delta = Change & { id: number };
+export const SEARCH_STORES = ['search_shards', 'search_deltas'];
+export const MAX_DELTAS = 50;
+export async function loadMonth(db: IDBDatabase, month: string) {
+  if (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(month)) throw new Error('Invalid search month');
+  const tx = db.transaction(SEARCH_STORES);
+  const [base, deltas] = await Promise.all([
+    readRequest(tx.objectStore('search_shards').get(month)) as Promise<Base | undefined>,
+    readRequest(tx.objectStore('search_deltas').index('by_month').getAll(month)) as Promise<Delta[]>
+  ]);
+  if ((base && base.version !== 1) || deltas.some(d => d.version !== 1)) throw new Error('Unknown search storage version');
+  const index = new SearchIndex();
+  if (base) index.importMonth(month, base.frames);
+  for (const delta of deltas.sort((a, b) => a.id - b.id)) {
+    if (delta.op === 'upsert') index.upsert(delta.payload); else index.remove(delta.frameId);
+  }
+  return { index, ids: deltas.map(d => d.id) };
+}
+export function saveBase(tx: IDBTransaction, month: string, monthData: Awaited<ReturnType<typeof loadMonth>>): void {
+  const base: Base = { id: month, version: 1, frames: monthData.index.exportMonth(month) };
+  if (base.frames.length) tx.objectStore('search_shards').put(base);
+  else tx.objectStore('search_shards').delete(month);
+  for (const id of monthData.ids) tx.objectStore('search_deltas').delete(id);
+}
+export async function searchMonth(db: IDBDatabase, month: string, query: string): Promise<SearchHit[]> {
+  return (await loadMonth(db, month)).index.search(query, { month });
+}
+export async function prepareDeltaCompactions(db: IDBDatabase, changes: readonly Change[]) {
+  const prepared: [string, Awaited<ReturnType<typeof loadMonth>>][] = [];
+  const pending = new Map<string, number>();
+  for (const change of changes) pending.set(change.monthKey, (pending.get(change.monthKey) ?? 0) + 1);
+  for (const [month, incoming] of pending) {
+    const count = await readRequest(db.transaction('search_deltas').objectStore('search_deltas').index('by_month').count(month));
+    if (incoming > MAX_DELTAS) throw new Error('Batch exceeds monthly delta bound');
+    if (count + incoming > MAX_DELTAS) prepared.push([month, await loadMonth(db, month)]);
+  }
+  return prepared;
+}
+export async function compactBefore(db: IDBDatabase, changes: readonly Change[]): Promise<void> {
+  const prepared = await prepareDeltaCompactions(db, changes);
+  if (prepared.length) await commit(db, SEARCH_STORES, tx => {
+    for (const [month, before] of prepared) saveBase(tx, month, before);
+  });
+}

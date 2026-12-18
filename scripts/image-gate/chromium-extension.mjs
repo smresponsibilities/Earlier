@@ -50,6 +50,16 @@ try {
   console.log('Chromium welcome opened on install; synthetic scrub, no-import setup and durable local preferences passed.');
   const page=await context.newPage();
   await page.goto(extension+'/popup.html');
+  await page.getByRole('button',{name:'Pause 15 min',exact:true}).click();
+  await page.getByText('Screenshot saving paused until', {exact:false}).waitFor({state:'visible'});
+  await page.reload();
+  await page.getByText('Screenshot saving paused until', {exact:false}).waitFor({state:'visible'});
+  await page.getByRole('button',{name:'Resume manual saving',exact:true}).click();
+  await page.getByText('Ready for manual saves',{exact:true}).waitFor({state:'visible'});
+  const quickSettings = await page.evaluate(async () => (await chrome.storage.local.get('earlier-privacy-v1'))['earlier-privacy-v1']);
+  assert.equal(quickSettings.pauseUntil,0);
+  assert.deepEqual(quickSettings.excludedDomains,['private.example']);
+  assert.equal(quickSettings.captureEnabled,false);
   const replies=await page.evaluate(async () => {
     const canvas=document.createElement('canvas');
     canvas.width=320; canvas.height=160;

@@ -11,6 +11,7 @@ type Input =
   | { kind: 'forget'; day: string; after: number; before: number }
   | { kind: 'segment'; segment: Segment }
   | { kind: 'delete'; segment: string }
+  | { kind: 'deleteFrames'; ids: string[] }
   | { kind: 'repair' }
   | { kind: 'estimate' }
   | { kind: 'persist' };
@@ -156,6 +157,15 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
       return commit(db, ['segments'], tx => tx.objectStore('segments').put({id:s.id, day:s.day, start:s.start, status:String(s.status), pinned:s.pinned, pinKey:Number(s.pinned), reelPath:safeText(s.reelPath,512)||null, reelCodec:safeText(s.reelCodec,80)||null, stripPath:safeText(s.stripPath,512)||null, aiSummary:safeText(s.aiSummary,2000)||null}));
     }
     case 'delete': return purge(db, dir, await forSegment(db, input.segment), input.segment);
+    case 'deleteFrames': {
+      if (!Array.isArray(input.ids) || !input.ids.length || input.ids.length > 1000 ||
+          input.ids.some(id => typeof id !== 'string' || !id || id.length > 256)) throw new Error('Invalid frame deletion');
+      const ids = [...new Set(input.ids)];
+      const store = db.transaction('frames').objectStore('frames');
+      const rows = await Promise.all(ids.map(id => readRequest<Frame | undefined>(store.get(id))));
+      const frames = rows.filter((row): row is Frame => row !== undefined);
+      return purge(db, dir, frames);
+    }
     case 'forget': {
       if (!DAY.test(input.day) || !Number.isFinite(input.after) || !Number.isFinite(input.before) || input.after > input.before) throw new Error('Invalid forget range');
       const range = IDBKeyRange.bound([input.day,input.after], [input.day,input.before]);

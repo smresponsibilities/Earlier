@@ -8,6 +8,7 @@ type Request =
   | { kind: 'forget'; day: string; after: number; before: number }
   | { kind: 'segment'; segment: Segment }
   | { kind: 'delete'; segment: string }
+  | { kind: 'deleteFrames'; ids: string[] }
   | { kind: 'repair' | 'estimate' | 'persist' };
 export class VaultClient {
   private worker = new Worker(new URL('./vault-worker.ts', import.meta.url), { type: 'module' });

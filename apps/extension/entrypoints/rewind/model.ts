@@ -1,4 +1,4 @@
-export interface Moment { id: string; ts: number; origin: string; frame?: string; segment?: string }
+export interface Moment { id: string; ts: number; origin: string; frame?: string; segment?: string; group?: string }
 export interface Block { id: string; moments: Moment[]; origin: string; start: number; end: number; segment?: string }
 export function safeOrigin(raw: string): string | undefined {
   try {
@@ -17,9 +17,9 @@ export function cluster(moments: readonly Moment[]): Block[] {
   const indexed = new Map<string, Block>();
   for (const m of [...moments].sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id))) {
     if (!Number.isFinite(m.ts) || !safeOrigin(m.origin)) continue;
-    const key = m.segment ? 'segment:' + m.segment + ':' + dayKey(m.ts) + ':' + m.origin : undefined;
+    const key = m.group ? 'group:' + m.group + ':' + dayKey(m.ts) + ':' + m.origin : m.segment ? 'segment:' + m.segment + ':' + dayKey(m.ts) + ':' + m.origin : undefined;
     const last = key ? indexed.get(key) : blocks.at(-1);
-    if (last && m.origin === last.origin && m.segment === last.segment && (m.segment || (m.ts - last.end <= 480000 &&
+    if (last && m.origin === last.origin && (m.group || m.segment === last.segment) && (m.group || m.segment || (m.ts - last.end <= 480000 &&
         m.ts - last.start <= 2700000)) && dayKey(m.ts) === dayKey(last.start)) {
       last.moments.push(m); last.end = m.ts;
     } else {

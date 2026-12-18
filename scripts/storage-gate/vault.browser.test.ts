@@ -20,8 +20,14 @@ test('real Chromium worker transfers, writes and indexes a WebP', async () => {
     const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY);
     expect((await readFrame(db,dir,id))?.size).toBe(webp.size);
     expect((await searchMonth(db,'2026-12','vitestchromiumfixture')).map(result=>result.id)).toContain(id);
-    await client.request({kind:'delete',segment:id});
+    const siblingId = crypto.randomUUID();
+    await client.request({kind:'put',frame:{id:siblingId,day,ts:2,segment:id,domain:'example.org',url:'https://example.org/',title:'siblingfixture'},buffer:await webp.arrayBuffer()});
+    const original = await readRequest<{file:string}>(db.transaction('frames').objectStore('frames').get(id));
+    await client.request({kind:'deleteFrames',ids:[id]});
     expect(await readFrame(db,dir,id)).toBeUndefined();
+    await expect(dir.getFileHandle(original.file)).rejects.toHaveProperty('name','NotFoundError');
+    expect((await readFrame(db,dir,siblingId))?.size).toBe(webp.size);
+    await client.request({kind:'delete',segment:id});
     expect(await searchMonth(db,'2026-12','vitestchromiumfixture')).toEqual([]);
   } finally { db.close(); client.close(); }
 });

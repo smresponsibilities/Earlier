@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { SearchIndex } from '../../../../packages/core/src/search';
+  import { classify } from '../../../../packages/core/src/chaptering';
   import { browser } from 'wxt/browser';
   import { cluster, dayKey, safeOrigin, type Moment, type Block } from './model';
-  import { load, localFrame, saveEdit, setSegmentPin, type Edit } from './data';
+  import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, type Edit } from './data';
 
   let moments = $state<Moment[]>([]);
   let days = $state<string[]>([]);
@@ -22,14 +24,82 @@
   let detail: HTMLElement | undefined = $state();
   const blocks = $derived(cluster(moments.filter(m => dayKey(m.ts) === day)));
   const title = (b: Block) => edits[b.id]?.title || new URL(b.origin).hostname;
-  const matches = $derived(blocks.filter(b => (!pinnedOnly || isPinned(b)) &&
-    (title(b) + ' ' + b.origin).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
+  const bucket = (b: Block) => classify({id: b.id, at: b.start, day, dwellMs:b.end-b.start, tabId:0, url:b.origin, title:title(b)});
+  const matchingBlocks = $derived(blocks.filter(b => !pinnedOnly || isPinned(b)));
+  const search = $derived.by(() => {
+    const index = new SearchIndex();
+    for (const b of matchingBlocks) index.upsert({id:b.id, day, title:title(b), url:b.origin, pinned:isPinned(b), bucket:bucket(b)});
+    return index;
+  });
+  const matches = $derived.by(() => {
+    if (!query.trim()) return matchingBlocks;
+    const byId = new Map(matchingBlocks.map(b => [b.id,b]));
+    return search.search(query.trim(), {limit: matchingBlocks.length}).flatMap(h => {
+      const block = byId.get(h.id);
+      return block ? [block] : [];
+    });
+  });
   const shown = $derived(matches.slice(0, count));
-  const lanes = $derived(organized ? [...new Set(shown.map(b => b.origin))] : ['Timeline']);
+  const lanes = $derived(organized ? [...new Set(shown.map(bucket))] : ['Timeline']);
   const active = $derived(blocks.find(b => b.id === selected));
   const frame = $derived(active?.moments[step]?.frame);
   let imageState = $state('');
   let raf = 0;
+  let playback = $state<number | undefined>();
+  let speed = $state(4);
+  function stopPlayback() {
+    if (playback !== undefined) window.clearInterval(playback);
+    playback = undefined;
+  }
+  function play(block: Block) {
+    if (playback !== undefined) { stopPlayback(); return; }
+    if (step >= block.moments.length - 1) step = 0;
+    playback = window.setInterval(() => {
+      if (selected !== block.id || step >= block.moments.length - 1) { stopPlayback(); return; }
+      step += 1;
+      if (step === block.moments.length - 1) stopPlayback();
+    }, 1000 / speed);
+  }
+  function canEditGroups(b: Block) { return b.moments.every(m => m.frame && m.segment === b.segment); }
+  function mergeNeighbor(b: Block) {
+    const next = blocks[blocks.findIndex(x => x.id === b.id) + 1];
+    return next && canEditGroups(next) && next.segment === b.segment && next.origin === b.origin ? next : undefined;
+  }
+  async function regroup(b: Block, split: boolean) {
+    if (!canEditGroups(b)) return;
+    const next = split ? undefined : mergeNeighbor(b);
+    if (split && (step <= 0 || step >= b.moments.length) || !split && !next) return;
+    const selectedMoments = split ? b.moments.slice(step) : [...b.moments,...(next?.moments ?? [])];
+    const ids = selectedMoments.flatMap(m => m.frame ? [m.frame] : []);
+    const set = new Set(ids);
+    const group = crypto.randomUUID();
+    try {
+      await groupFrames(ids, group);
+      moments = moments.map(m => m.frame && set.has(m.frame) ? {...m, group} : m);
+      const target = blocks.find(x => x.moments[0]?.frame === ids[0]);
+      if (target) select(target, false);
+      status = split ? 'Split the overview segment.' : 'Merged the overview segments.';
+    } catch { status = 'Could not update the overview segments.'; }
+  }
+  async function deleteMoment(block: Block) {
+    const frameId = block.moments[step]?.frame;
+    if (!frameId || !window.confirm('Permanently delete this saved screenshot? This does not change your browser history.')) return;
+    stopPlayback();
+    try {
+      await deleteFrames([frameId]);
+      moments = moments.filter(m => m.frame !== frameId);
+      days = [...new Set(moments.map(m => dayKey(m.ts)))].sort().reverse();
+      if (!days.includes(day)) selectDay(days[0] ?? '');
+      else step = Math.max(0, step - 1);
+      status = 'Saved screenshot deleted.';
+    } catch { status = 'Could not delete the saved screenshot.'; }
+  }
+  async function restoreSites(block: Block) {
+    const urls = [...new Set(block.moments.map(m => safeOrigin(m.origin)).filter((url): url is string => Boolean(url)))];
+    if (!urls.length || (urls.length > 12 && !window.confirm('Open ' + urls.length + ' saved site origins in a new window?'))) return;
+    try { await browser.windows.create({url: urls}); status = 'Opened saved sites in a new window.'; }
+    catch { status = 'Could not restore the saved sites.'; }
+  }
   const time = (ts: number) => new Date(ts).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
   onMount(() => {
@@ -56,6 +126,7 @@
     browser.runtime.onMessage.addListener(cleared);
     return () => {
       alive = false;
+      stopPlayback();
       cancelAnimationFrame(raf);
       browser.permissions.onRemoved.removeListener(revoked);
       browser.runtime.onMessage.removeListener(cleared);
@@ -86,13 +157,14 @@
   });
 
   function select(b: Block, focus: boolean) {
+    stopPlayback();
     cancelAnimationFrame(raf);
     selected = b.id; step = 0;
     if (focus) void tick().then(() => detail?.focus());
   }
-  function selectDay(value: string) { cancelAnimationFrame(raf); day = value; count = 24; selected = ''; step = 0; }
+  function selectDay(value: string) { stopPlayback(); cancelAnimationFrame(raf); day = value; count = 24; selected = ''; step = 0; }
   function scrub(event: PointerEvent, block: Block) {
-    if (event.pointerType !== 'mouse' || !block.moments.some(m => m.frame)) return;
+    if (playback !== undefined || event.pointerType !== 'mouse' || !block.moments.some(m => m.frame)) return;
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
     if (!box.width) return;
     const index = Math.max(0, Math.min(block.moments.length - 1, Math.floor((event.clientX - box.left) / box.width * block.moments.length)));
@@ -135,16 +207,16 @@
       <label>Filter by site or label <input type="search" bind:value={query} oninput={() => {count = 24;}}></label>
       <label><input type="checkbox" bind:checked={pinnedOnly}> Pinned</label>
     </div>
-    <div class="ribbon" aria-hidden="true">
-      {#each blocks as b (b.id)}<span style:left={Math.min(position(b.start), 99.6) + '%'} style:width={Math.min(width(b), 100-position(b.start)) + '%'}></span>{/each}
+    <div class="ribbon" role="group" aria-label="Day ribbon">
+      {#each blocks as b (b.id)}<button aria-label={time(b.start) + ' · ' + title(b)} style:left={Math.min(position(b.start), 99.6) + '%'} style:width={Math.min(width(b), 100-position(b.start)) + '%'} onclick={() => select(b, true)}></button>{/each}
     </div>
     <p class="clock"><span>00:00</span><span>12:00</span><span>24:00</span></p>
     <div class="grid">
       <div>
         {#if !shown.length}<p>No matching segments.</p>{/if}
         {#each lanes as lane (lane)}
-          <section><h2>{organized ? new URL(lane).hostname : lane}</h2>
-            {#each shown.filter(b => !organized || b.origin === lane) as b (b.id)}
+          <section><h2>{lane}</h2>
+            {#each shown.filter(b => !organized || bucket(b) === lane) as b (b.id)}
               <button class="card" aria-pressed={selected === b.id} onclick={() => select(b, true)} onpointermove={e => scrub(e, b)}>
                 <strong>{title(b)}{isPinned(b) ? ' · Pinned' : ''}</strong>
                 <span>{time(b.start)} · {b.moments.length} {b.moments.length === 1 ? 'moment' : 'moments'}</span>
@@ -161,12 +233,19 @@
           <canvas bind:this={canvas} width="960" height="540" aria-label="Local screenshot"></canvas>
           {#if imageState}<p>{imageState}</p>{/if}
           <p>{time(block.moments[step]?.ts ?? block.start)}</p>
-          {#if block.moments.length > 1}<label>Moment <input aria-valuetext={time(block.moments[step]?.ts ?? block.start)} type="range" min="0" max={block.moments.length - 1} bind:value={step}></label>{/if}
+          {#if block.moments.length > 1}<label>Moment <input aria-valuetext={time(block.moments[step]?.ts ?? block.start)} type="range" min="0" max={block.moments.length - 1} bind:value={step} oninput={stopPlayback}></label>
+            <button onclick={() => play(block)}>{playback === undefined ? 'Play saved moments' : 'Pause playback'}</button>
+            <label>Moments per second <select bind:value={speed} onchange={stopPlayback}>{#each [2, 4, 8, 16] as rate}<option value={rate}>{rate}</option>{/each}</select></label>
+          {/if}
           <form onsubmit={e => {e.preventDefault(); const value = new FormData(e.currentTarget).get('title'); if (typeof value === 'string') void edit(block, {title: value.trim().slice(0, 100)});}}>
             <label>Label <input name="title" maxlength="100" value={title(block)}></label><button type="submit">Rename</button>
           </form>
           <button onclick={() => void togglePin(block)}>{isPinned(block) ? 'Unpin segment' : 'Pin segment'}</button>
+          {#if canEditGroups(block) && step > 0}<button onclick={() => void regroup(block, true)}>Split at selected moment</button>{/if}
+          {#if canEditGroups(block) && mergeNeighbor(block)}<button onclick={() => void regroup(block, false)}>Merge with next</button>{/if}
+          {#if block.moments[step]?.frame}<button onclick={() => void deleteMoment(block)}>Delete selected screenshot</button>{/if}
           <button onclick={() => void openSite(block.origin)}>Open saved site</button>
+          <button onclick={() => void restoreSites(block)}>Restore saved sites in a new window</button>
         {:else}<p>Select a segment to inspect its saved moments.</p>{/if}
       </section>
     </div>
@@ -180,7 +259,7 @@
   .toolbar,form{display:flex;align-items:center;flex-wrap:wrap;gap:.7rem;margin:1rem 0}
   input,button,select{font:inherit} button,select,input:not([type=checkbox]):not([type=range]){padding:.5rem;border:1px solid #655d4d;border-radius:.4rem;background:#fffdf8;color:inherit}
   button{cursor:pointer} button[aria-pressed=true]{background:#294e43;color:white} .ribbon{position:relative;height:1rem;background:#dbd1bd;border-radius:6px;overflow:hidden}
-  .ribbon span{position:absolute;height:100%;background:#48695b}.clock{display:flex;justify-content:space-between;font-size:.75rem}
+  .ribbon button{position:absolute;height:100%;background:#48695b;border:0;padding:0;border-radius:2px}.ribbon button:focus-visible{outline:2px solid #ffedb1;outline-offset:-2px;z-index:1}.clock{display:flex;justify-content:space-between;font-size:.75rem}
   .grid{display:grid;grid-template-columns:minmax(12rem,1fr) minmax(0,2fr);gap:1rem;align-items:start}
   .detail{position:sticky;top:1rem;border:1px solid #b6ab98;border-radius:.75rem;padding:1rem;background:#fffdf8}
   .card{display:flex;justify-content:space-between;gap:.8rem;text-align:start;width:100%;margin:.4rem 0}

@@ -28,13 +28,21 @@ test('real Chromium worker transfers, writes and indexes a WebP', async () => {
 
 import { CaptureCoordinator, type CaptureSnapshot } from '../../apps/extension/media/capture-coordinator.ts';
 import { PolicyEngine } from '../../packages/core/src/policy.ts';
-import { commit, type Frame } from '../../packages/storage/src/vault.ts';
+
 
 test.each([false, true])('synthetic JPEG to durable browser vault, invalidate during staging: %s', async (invalidate) => {
   const id = crypto.randomUUID();
   const root = await navigator.storage.getDirectory();
-  const dir = await root.getDirectoryHandle('capture-test-' + id, {create: true});
-  const db = await openVault('capture-test-' + id);
+  const dir = await root.getDirectoryHandle(DIRECTORY, {create:true});
+  const db = await openVault();
+  const client = new VaultClient();
+  const filenames = async () => {
+    const out = new Set<string>();
+    const entries = dir as FileSystemDirectoryHandle & { keys(): AsyncIterable<string> };
+    for await (const file of entries.keys()) out.add(file);
+    return out;
+  };
+  const baseline = await filenames();
   const day = '2026-12-18';
   let generation = 0;
   const raw = new OffscreenCanvas(32, 32);
@@ -48,6 +56,7 @@ test.each([false, true])('synthetic JPEG to durable browser vault, invalidate du
     incognito:false, idleState:'active', focused:true, now:100,
   });
   try {
+    await client.request({kind:'segment', segment:{id,day,start:100,status:'ready',pinned:true}});
     const coordinator = new CaptureCoordinator({
       now: () => 100,
       snapshot: async () => state(),
@@ -63,23 +72,20 @@ test.each([false, true])('synthetic JPEG to durable browser vault, invalidate du
         } finally { bitmap.close(); }
       },
       commit: async (webp, authorize) => {
-        const file = id + '.webp';
-        const handle = await dir.getFileHandle(file, {create:true});
-        const staging = await handle.createWritable();
-        try { await staging.write(webp); await staging.close(); }
-        catch (error) { await staging.abort().catch(() => undefined); throw error; }
-        let visible = false;
+        const buffer = await webp.arrayBuffer();
         try {
-          if (invalidate) generation++;
-          if (!await authorize()) return false;
-          const row: Frame = {id,day,ts:100,segment:id,domain:'fixture.example',
-            url:state().url,file,bytes:webp.size,reelOffsetMs:null,stripIndex:null,
-            dpr:1,zoomFactor:1,source:'browser'};
-          await commit(db,['frames'], tx => { tx.objectStore('frames').add(row); });
-          visible = true;
+          await client.guardedPut({id,day,ts:100,segment:id,domain:'fixture.example',url:state().url},buffer,async () => {
+            const staged = [...await filenames()].filter(file => !baseline.has(file));
+            expect(staged).toHaveLength(1);
+            expect(await readFrame(db,dir,id)).toBeUndefined();
+            if (invalidate) generation++;
+            return authorize();
+          });
+          expect(buffer.byteLength).toBe(0);
           return true;
-        } finally {
-          if (!visible) await dir.removeEntry(file);
+        } catch (error) {
+          if (invalidate && error instanceof Error && error.message === 'Capture authorization invalidated') return false;
+          throw error;
         }
       },
     });
@@ -88,7 +94,7 @@ test.each([false, true])('synthetic JPEG to durable browser vault, invalidate du
     const stored = await readFrame(db,dir,id);
     if (invalidate) {
       expect(stored).toBeUndefined();
-      await expect(dir.getFileHandle(id + '.webp')).rejects.toMatchObject({name:'NotFoundError'});
+      expect(await filenames()).toEqual(baseline);
     } else {
       expect(stored?.size).toBeGreaterThan(0);
       const bitmap = await createImageBitmap(stored!);
@@ -96,13 +102,7 @@ test.each([false, true])('synthetic JPEG to durable browser vault, invalidate du
       finally { bitmap.close(); }
     }
   } finally {
-    db.close();
-    await root.removeEntry('capture-test-' + id,{recursive:true});
-    await new Promise<void>((resolve, reject) => {
-      const deletion = indexedDB.deleteDatabase('capture-test-' + id);
-      deletion.onsuccess = () => resolve();
-      deletion.onerror = () => reject(deletion.error);
-      deletion.onblocked = () => reject(new Error('Fixture database still open'));
-    });
+    try { await client.request({kind:'delete',segment:id}); }
+    finally { db.close(); client.close(); }
   }
 });

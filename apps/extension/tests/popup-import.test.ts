@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { IMPORT_LIMIT, parseImport } from '../entrypoints/popup/import';
+import { IMPORT_LIMIT, parseImport, siteMonogram } from '../entrypoints/popup/import';
 
 describe('T‑10 local site recovery imports', () => {
   it('imports only origins, rejects credentials/unsafe URLs, counts duplicates', () => {
@@ -19,5 +19,24 @@ describe('T‑10 local site recovery imports', () => {
     expect(()=>parseImport('é'.repeat(IMPORT_LIMIT),'onetab')).toThrow('256 KiB');
     expect(()=>parseImport('['.repeat(15)+'{}'+']'.repeat(15),'toby')).toThrow('structure budget');
     expect(parseImport(Array.from({length:102},(_,i)=>'https://host'+i+'.test').join('\n'),'onetab')).toMatchObject({ignored:2});
+  });
+});
+
+describe('T-14 offline recovery-site monograms', () => {
+  it('uses the visible hostname only and remains deterministic across URL variants', () => {
+    expect(siteMonogram('https://WWW.Example.test./path?secret#private')).toBe('EX');
+    expect(siteMonogram('http://example.test:8000/')).toBe('EX');
+    expect(siteMonogram('http://localhost:3000')).toBe('LO');
+    expect(siteMonogram('http://127.0.0.1:3000')).toBe('IP');
+    expect(siteMonogram('http://[::1]')).toBe('IP');
+    expect(siteMonogram('https://例え.test/')).toBe('ID');
+  });
+  it('does not admit userinfo, markup, arbitrary objects or non-web URLs as icons', () => {
+    for (const input of ['file:///private', 'data:image/svg+xml,<svg/>', 'https://private@example.test', '<img>', {favicon:'https://example.test/icon.png'}]) {
+      expect(siteMonogram(input)).toBe('–');
+    }
+    const result = parseImport(JSON.stringify({tabs:[{url:'https://example.test/path',favIconUrl:'https://unrelated.test/pixel'}]}), 'session-json');
+    expect(result.sites.map(siteMonogram)).toEqual(['EX']);
+    expect(JSON.stringify(result)).not.toContain('unrelated.test');
   });
 });

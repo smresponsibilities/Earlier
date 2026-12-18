@@ -1,3 +1,4 @@
+import './site-monogram.css';
 import { browser } from 'wxt/browser';
 import { exclusionHost } from './exclusion';
 import { mountManualCapture } from './manual-capture';

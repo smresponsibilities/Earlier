@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isHistoryCleared, isPackageSender } from '../../media/sender';
   import { onMount, tick } from 'svelte';
   import { browser } from 'wxt/browser';
   import { dayMs, groupDays, historyLimit, prepareHistory, validExclusion } from './history';
@@ -51,8 +52,7 @@
       if (permissions.permissions?.includes('history')) invalidate();
     };
     const removed = (message: unknown, sender: {id?: string}) => {
-      if (sender.id === browser.runtime.id && message && typeof message === 'object' &&
-          'route' in message && message.route === 'history-import-cleared') invalidate();
+      if (isPackageSender(sender, browser.runtime.id, browser.runtime.getURL(''), 'package') && isHistoryCleared(message)) invalidate();
     };
     browser.permissions.onRemoved.addListener(revoked);
     browser.runtime.onMessage.addListener(removed);

@@ -33,9 +33,9 @@ const SECRET_PATH = /(?:^|[\/._-])(?:login|signin|sign-in|oauth2?|sso|2fa|mfa|ch
 const CHROME_LEGACY_STORE = /^\/webstore(?:\/|$)/i;
 type Rules = { exact: Set<string>; suffix: Set<string> };
 
-function parseUrl(raw: string): URL | null {
+export function parseCaptureUrl(raw: unknown): URL | null {
   // Reject parser repair of spaces/backslashes and malformed or noncanonical authorities.
-  if (typeof raw !== 'string' || !/^https?:\/\/[^/]/i.test(raw) ||
+  if (typeof raw !== 'string' || raw.length > 8192 || !/^https?:\/\/[^/]/i.test(raw) ||
       /[\u0000-\u0020\u007f\\]/.test(raw)) return null;
   try {
     const url = new URL(raw);
@@ -65,12 +65,14 @@ function compileRules(values: readonly string[]): Rules {
     const rule = raw.trim();
     const wildcard = rule.startsWith('*.');
     const input = wildcard ? rule.slice(2) : rule;
-    const u = parseUrl('https://' + input);
-    if (!u || /[\/@?#*:%]/.test(input) || !hostOf(u).includes('.') ||
-        !hostOf(u).split('.').every(label => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label))) {
-      throw new TypeError('Invalid hostname rule');
-    }
-    (wildcard ? suffix : exact).add(hostOf(u));
+    const u = parseCaptureUrl('https://' + input);
+    const host = u ? hostOf(u) : '';
+    const local = !wildcard && /^localhost\.?$/i.test(input) && host === 'localhost';
+    const ipv6 = !wildcard && /^\[[0-9a-f:.]+\]$/i.test(input) && host.startsWith('[');
+    const dns = !/[\/@?#*:%]/.test(input) && host.includes('.') &&
+      host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
+    if (!u || !(local || ipv6 || dns)) throw new TypeError('Invalid hostname rule');
+    (wildcard ? suffix : exact).add(host);
   }
   return { exact, suffix };
 }
@@ -112,7 +114,7 @@ export class PolicyEngine {
         !validId(ctx.tabId) || !validId(ctx.windowId) || !validId(ctx.navigationGeneration) ||
         !validId(ctx.consentGeneration) || !Number.isFinite(ctx.now) || ctx.now < 0) return 'context';
     if (ctx.now < this.pauseUntil) return 'paused';
-    const u = parseUrl(ctx.url);
+    const u = parseCaptureUrl(ctx.url);
     if (!u) return 'unsafe-url';
     const host = hostOf(u);
     const path = decodedPath(u.pathname);
@@ -141,7 +143,7 @@ export class PolicyEngine {
 }
 
 export function verifyPostCaptureUrl(initialUrl: string, finalTabUrl: string): boolean {
-  const before = parseUrl(initialUrl);
-  const after = parseUrl(finalTabUrl);
+  const before = parseCaptureUrl(initialUrl);
+  const after = parseCaptureUrl(finalTabUrl);
   return before !== null && after !== null && before.href === after.href;
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isHistoryCleared, isPackageSender } from '../../media/sender';
   import { onMount, onDestroy, tick } from 'svelte';
   import { exportMetadata, importMetadata } from './backup';
   import { SearchIndex } from '../../../../packages/core/src/search';
@@ -237,8 +238,7 @@
     };
     const revoked = (p: {permissions?: string[]}) => { if (p.permissions?.includes('history')) clearImports(); };
     const cleared = (message: unknown, sender: {id?: string}) => {
-      if (sender.id === browser.runtime.id && message && typeof message === 'object' &&
-          'route' in message && message.route === 'history-import-cleared') clearImports();
+      if (isPackageSender(sender, browser.runtime.id, browser.runtime.getURL(''), 'package') && isHistoryCleared(message)) clearImports();
     };
     browser.permissions.onRemoved.addListener(revoked);
     browser.runtime.onMessage.addListener(cleared);

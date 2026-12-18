@@ -1,6 +1,6 @@
 # Earlier extension workspace
 
-Earlier is a local-first visual timeline for screenshots you explicitly save. In an eligible tab, open the toolbar popup and select Save. Review captures in Overview, where you can search, edit, pin, or delete them. Optional browser history import requires a separate permission grant; browsing history entries are not screenshots. Passive capture, cloud sync, and background deletion of raw screenshots after video compaction are not enabled. This is a development build, not a published store release.
+Earlier is a local-first visual timeline for screenshots you explicitly save. In an eligible tab, open the toolbar popup and select Save. Review captures in Overview, where you can search, edit, pin, or delete them. A local metadata backup restores exact-site exclusions plus labels and pins for matching captures; it does not include screenshots or history. An explicit WebM download creates a separate file on disk and does not delete saved screenshots. Optional browser history import requires a separate permission grant; browsing history entries are not screenshots. Passive capture, cloud sync, and background deletion of raw screenshots after video compaction are not enabled. This is a development build, not a published store release.
 
 See [the ticket roadmap](docs/roadmap.md).
 
@@ -17,7 +17,7 @@ This runs lint, type checks, unit tests, Chrome/Edge/Firefox MV3 and demo builds
 
 To load the build manually, use the matching browser: the Chrome/Edge extensions page's Load unpacked action, or Firefox `about:debugging` → This Firefox → Load Temporary Add-on. Complete onboarding to configure screenshot retention and choose whether to grant history access. Hosted checks exercise builds and browser fixtures; physical toolbar and native history permission acceptance are separate.
 
-The temporary UI name/description live in `packages/core/src/brand.ts`; the manifest equivalents live in `apps/extension/public/_locales/en/messages.json`. The unit test keeps them in sync. The Firefox extension ID is intentionally stable across name changes.
+The temporary UI name/description live in `packages/core/src/brand.ts`; the manifest equivalents live in `apps/extension/public/_locales/en/messages.json`. The unit test keeps them in sync. The Firefox extension ID is still a development ID. Choose and record the permanent AMO ID before the first store upload.
 
 ## Offline capture policy primitives (T‑02)
 

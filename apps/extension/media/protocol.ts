@@ -1,15 +1,27 @@
+import { isExactRecord } from './sender';
+import { isNavigationIdentity, type NavigationIdentity } from './session';
 export interface ImageRequest {
   route: 'offscreen-image' | 'synthetic-image';
   jpeg: string;
   previousHash?: string;
 }
 export type ImageMetadata = { hash: string; duplicate: true } | { hash: string; duplicate: false; width: number; height: number; bytes: number; mime: string };
+function validJpeg(value: unknown): value is string {
+  const prefix = 'data:image/jpeg;base64,';
+  return typeof value === 'string' && value.length > prefix.length &&
+    value.length <= 16 * 1024 * 1024 + 32 && value.startsWith(prefix);
+}
+
 export function validImageRequest(value: unknown): value is ImageRequest {
-  if (!value || typeof value !== 'object') return false;
-  const v = value as Record<string, unknown>;
-  return (v.route === 'offscreen-image' || v.route === 'synthetic-image') &&
-    typeof v.jpeg === 'string' && v.jpeg.length <= 16 * 1024 * 1024 + 32 &&
-    (v.previousHash === undefined || (typeof v.previousHash === 'string' && /^[0-9a-f]{16}$/.test(v.previousHash)));
+  return isExactRecord(value, ['route', 'jpeg'], ['previousHash']) &&
+    (value.route === 'offscreen-image' || value.route === 'synthetic-image') &&
+    validJpeg(value.jpeg) && (value.previousHash === undefined ||
+      (typeof value.previousHash === 'string' && /^[0-9a-f]{16}$/.test(value.previousHash)));
+}
+
+export function validSyntheticRequest(value: unknown): value is {route: 'synthetic-image'; jpeg: string; navigation: NavigationIdentity} {
+  return isExactRecord(value, ['route', 'jpeg', 'navigation']) &&
+    value.route === 'synthetic-image' && validJpeg(value.jpeg) && isNavigationIdentity(value.navigation);
 }
 
 export function projectImageMetadata(value: unknown): ImageMetadata {

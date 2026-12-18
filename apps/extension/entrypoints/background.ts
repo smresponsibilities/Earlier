@@ -2,8 +2,9 @@ import { defineBackground } from 'wxt/utils/define-background';
 import { browser } from 'wxt/browser';
 import { registerOnboarding } from './welcome/install';
 import { singleFlightOffscreen } from '../media/chromium-offscreen';
-import { projectImageMetadata, validImageRequest } from '../media/protocol';
-import { isNavigationIdentity, readImageSession } from '../media/session';
+import { projectImageMetadata, validSyntheticRequest } from '../media/protocol';
+import { readImageSession } from '../media/session';
+import { isPackageSender } from '../media/sender';
 import { ImageWorkerUnavailable, runImage } from '../media/worker-client';
 
 export default defineBackground(() => {
@@ -14,10 +15,8 @@ export default defineBackground(() => {
     singleFlightOffscreen(chromeApi.runtime, chromeApi.offscreen) : undefined;
   let working = false;
   browser.runtime.onMessage.addListener((message, sender, respond) => {
-    if (sender.id !== browser.runtime.id || !sender.url ||
-        !sender.url.startsWith(browser.runtime.getURL('')) ||
-        !validImageRequest(message) || message.route !== 'synthetic-image' ||
-        !('navigation' in message) || !isNavigationIdentity(message.navigation)) return;
+    if (!isPackageSender(sender, browser.runtime.id, browser.runtime.getURL(''), 'page') ||
+        !validSyntheticRequest(message)) return;
     if (working) { respond({ error: 'Image bridge busy' }); return; }
     const navigation = message.navigation;
     working = true;

@@ -111,3 +111,12 @@ test('ranked prefix search meets 60 ms budget on a 10,000-frame synthetic benchm
   assert.ok(elapsed < 60, 'search took ' + elapsed + ' ms');
   context.diagnostic('Cold prefix search over 10,000 frames: ' + elapsed.toFixed(2) + ' ms');
 });
+
+test('matches NFKC text in the visible snippet as well as the index', () => {
+  const idx = new SearchIndex();
+  idx.upsert({id:'nfkc', day:'2026-12-18', url:'https://example.org', title:'Fallback title',
+    visibleText:'Useful search context: Ｆｕｌｌｗｉｄｔｈ text and a ﬂag.'});
+  const [result] = idx.search('fullwidth flag domain:www.example.org.');
+  assert.equal(result?.id,'nfkc');
+  assert.match(result?.snippet ?? '',/Fullwidth text and a flag/);
+});

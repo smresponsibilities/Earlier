@@ -36,7 +36,7 @@ try {
   await welcome.getByRole('button',{name:'Skip import'}).click();
   await welcome.getByLabel('Exclude a site').fill('private.example');
   await welcome.getByRole('button',{name:'Add',exact:true}).click();
-  await welcome.getByLabel('Imported history retention').selectOption('30');
+  await welcome.getByLabel('Retention for imported visits and screenshot pruning').selectOption('30');
   await welcome.getByRole('button',{name:'Next'}).click();
   await welcome.getByRole('button',{name:'Start Visual Timeline'}).click();
   await welcome.getByRole('heading',{name:'Your timeline'}).waitFor();

@@ -6,7 +6,12 @@ export type RetentionRow = { id: string; latest: number; bytes: number; pinned: 
 export function selectRetentionBatch(
   rows: readonly RetentionRow[], cutoff: number, byteTarget: number,
 ): string[] {
-  let bytes = rows.reduce((sum, row) => sum + row.bytes, 0);
+  let bytes = 0;
+  for (const row of rows) {
+    if (!Number.isSafeInteger(row.bytes) || row.bytes < 0 || !Number.isSafeInteger(bytes + row.bytes))
+      throw new Error('Invalid vault byte accounting');
+    bytes += row.bytes;
+  }
   const eligible = rows.filter(row => !row.pinned && row.bytes > 0)
     .sort((a,b) => a.latest - b.latest || (a.id < b.id ? -1 : a.id === b.id ? 0 : 1));
   const result: string[] = [];

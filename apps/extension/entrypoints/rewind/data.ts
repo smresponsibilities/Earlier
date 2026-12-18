@@ -141,6 +141,6 @@ export async function configuredRetention(): Promise<Retention | undefined> {
 
 export async function pruneLocalCaptures(retentionDays: Retention) {
   const vault = makeVaultClient();
-  try { return await vault.request({kind:'maintenance', retentionDays}) as {segmentsPruned:number;missingCount:number}; }
+  try { return await vault.request({kind:'maintenance', retentionDays}) as {segmentsPruned:number;missingCount:number;invalidByteAccounting?:boolean}; }
   finally { vault.close(); }
 }

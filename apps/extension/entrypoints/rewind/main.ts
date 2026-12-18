@@ -10,10 +10,10 @@ async function start() {
     const settings = await loadOnboarding();
     if (settings?.onboardingCompleted) {
       const vault = makeVaultClient();
-      try { return (await vault.request({kind:'maintenance'}) as {missingCount?: number}).missingCount ?? 0; }
+      try { return (await vault.request({kind:'maintenance'})) as {missingCount:number;skipped:boolean}; }
       finally { vault.close(); }
     }
   } catch { /* Best effort: a storage refusal must not prevent opening the overview. */ }
-  return 0;
+  return undefined;
 }
-mount(Overview, { target, props: { startupMissing: start() } });
+mount(Overview, { target, props: { startupMaintenance: start() } });

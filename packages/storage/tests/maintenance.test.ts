@@ -21,3 +21,9 @@ test('7, 14 and 30 day cutoffs apply distinct retention while preserving pins', 
   assert.deepEqual(selectRetentionBatch(rows, now-14*day, 100), ['40d','20d']);
   assert.deepEqual(selectRetentionBatch(rows, now-30*day, 100), ['40d']);
 });
+
+test('rejects unsafe byte accounting even when the corrupt segment is pinned', () => {
+  for (const bytes of [-1, NaN, Infinity, 0.5, Number.MAX_SAFE_INTEGER + 1])
+    assert.throws(() => selectRetentionBatch([row('bad',1,bytes,true),row('old',2)],5,100), /Invalid vault byte accounting/);
+  assert.throws(() => selectRetentionBatch([row('huge',1,Number.MAX_SAFE_INTEGER,true),row('old',2)],5,100), /Invalid vault byte accounting/);
+});

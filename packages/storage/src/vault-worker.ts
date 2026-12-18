@@ -59,6 +59,7 @@ async function purge(db: IDBDatabase, dir: FileSystemDirectoryHandle, frames: Fr
   const derived=await currentCompactionFiles(db, affected);
   await commit(db, [...STORE, ...SEARCH_STORES, 'settings'], tx => {
     invalidateCompactions(tx,affected);
+    if (frames.length) staleMaintenanceReport(tx);
     if (segment !== undefined) tx.objectStore('segments').delete(segment);
     for (const frame of frames) tx.objectStore('frames').delete(frame.id);
     for (const [month, index] of months) saveBase(tx, month, index);
@@ -123,6 +124,7 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
       await commit(db, freshSegment ? ['frames','search_deltas','settings','segments'] : ['frames','search_deltas','settings'], tx => {
         if (freshSegment) tx.objectStore('segments').add({...freshSegment,pinKey:0});
         invalidateCompactions(tx,protectedSegments);
+        if (previous.length) staleMaintenanceReport(tx);
         for (const row of rows) tx.objectStore('frames').put(row);
         for (const change of changes) tx.objectStore('search_deltas').add(change);
       }, selectedDurability);
@@ -151,7 +153,22 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
     throw new Error('Storage full; pinned segments were preserved');
   }
 }
-async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: Input): Promise<unknown> {
+const reportId = 'vault-maintenance-v1';
+type Report = {id:string; completedAt:number; missingCount:number; stale?:true};
+function staleMaintenanceReport(tx: IDBTransaction) {
+  const store = tx.objectStore('settings');
+  const stored = store.get(reportId);
+  stored.onsuccess = () => {
+    const report = stored.result as Report | undefined;
+    // A mutation could have resolved a missing payload. Mark the old count
+    // stale atomically without restarting the whole-vault scan on every edit.
+    if (report?.missingCount && !report.stale) store.put({...report,stale:true});
+  };
+}
+function saveMaintenanceReport(db:IDBDatabase, completedAt:number, missingCount:number) {
+  return commit(db,['settings'],tx=>tx.objectStore('settings').put({id:reportId,completedAt,missingCount}));
+}
+async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: Input, saveReport = true): Promise<unknown> {
   switch (input.kind) {
     case 'estimate': return navigator.storage.estimate?.() ?? {};
     case 'persist': return await navigator.storage.persist?.() ?? false;
@@ -203,20 +220,19 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
     case 'put': return (await putBatch(db, dir, [input], 'strict'))[0];
     case 'putBatch': return putBatch(db, dir, input.frames, input.durability === 'relaxed' ? 'relaxed' : 'strict');
     case 'maintenance': {
-      const days = input.retentionDays;
-      if (days !== undefined && ![7,14,30].includes(days)) throw new Error('Invalid retention period');
-      const id = 'vault-maintenance-v1';
+      const retentionDays = input.retentionDays;
+      if (retentionDays !== undefined && ![7,14,30].includes(retentionDays)) throw new Error('Invalid retention period');
       const now = Date.now();
-      const previous = await readRequest<{ completedAt: number; missingCount?: number } | undefined>(
-        db.transaction('settings').objectStore('settings').get(id));
-      if (days === undefined && previous && typeof previous.missingCount === 'number' && previous.completedAt <= now && now - previous.completedAt < RETENTION_INTERVAL_MS)
-        return { skipped: true, missingCount: previous.missingCount };
-      const repair = await handle(db, dir, {kind:'repair'}) as {pruned:number;missing:string[];reelsPruned:number};
+      const previous = await readRequest<Report | undefined>(
+        db.transaction('settings').objectStore('settings').get(reportId));
+      if (retentionDays === undefined && previous && typeof previous.missingCount === 'number' && previous.completedAt <= now && now - previous.completedAt < RETENTION_INTERVAL_MS)
+        return { skipped: true, missingCount: previous.stale ? 0 : previous.missingCount };
+      const repair = await handle(db, dir, {kind:'repair'}, false) as {pruned:number;missing:string[];reelsPruned:number;invalidByteAccounting:boolean};
       const result = {skipped:false, segmentsPruned:0, missingCount:repair.missing.length,
-        generationsPruned:repair.pruned, reelsPruned:repair.reelsPruned};
+        generationsPruned:repair.pruned, reelsPruned:repair.reelsPruned, invalidByteAccounting:repair.invalidByteAccounting};
       // Reconciliation is diagnostic. Keep remaining data intact when committed payloads are missing.
-      if (days === undefined || result.missingCount > 0) {
-        await commit(db, ['settings'], transaction => transaction.objectStore('settings').put({id, completedAt:now, missingCount:result.missingCount}));
+      if (retentionDays === undefined || result.missingCount > 0 || result.invalidByteAccounting) {
+        await saveMaintenanceReport(db,now,result.missingCount);
         return result;
       }
       const tx = db.transaction(STORE);
@@ -240,23 +256,30 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
             !Number.isFinite(segment.start) || segment.start > now || rows.some(frame => !Number.isFinite(frame.ts) || frame.ts > now),
         };
       });
-      const selected = selectRetentionBatch(candidates, now - days * 86_400_000, RETENTION_BYTE_TARGET);
+      const selected = selectRetentionBatch(candidates, now - retentionDays * 86_400_000, RETENTION_BYTE_TARGET);
       for (const segment of selected) await purge(db, dir, bySegment.get(segment) ?? [], segment);
-      await commit(db, ['settings'], transaction => transaction.objectStore('settings').put({id, completedAt:now, missingCount:result.missingCount}));
+      await saveMaintenanceReport(db,now,result.missingCount);
       return {...result, segmentsPruned:selected.length};
     }
     case 'repair': {
       const rows: Frame[] = await readRequest(db.transaction('frames').objectStore('frames').getAll());
       const files = new Set(rows.map(r => r.file));
       const missing: string[] = [];
+      let totalBytes = 0;
+      let invalidByteAccounting = false;
       for (const row of rows) {
+        if (!Number.isSafeInteger(row.bytes) || row.bytes <= 0 || !Number.isSafeInteger(totalBytes + row.bytes))
+          invalidByteAccounting = true;
+        else totalBytes += row.bytes;
         try { const file = await (await dir.getFileHandle(row.file)).getFile(); if (file.size !== row.bytes) missing.push(row.id); }
         catch (error) { if (error instanceof DOMException && error.name === 'NotFoundError') missing.push(row.id); else throw error; }
       }
       let pruned = 0;
       const enumerable = dir as FileSystemDirectoryHandle & { keys(): AsyncIterable<string> };
       for await (const file of enumerable.keys()) if (generation.test(file) && !files.has(file)) { await remove(dir, file); pruned++; }
-      return { pruned, missing, reelsPruned:await reconcileCompactionFiles(db,dir) };
+      const reelsPruned = await reconcileCompactionFiles(db,dir);
+      if (saveReport) await saveMaintenanceReport(db,Date.now(),missing.length);
+      return { pruned, missing, reelsPruned, invalidByteAccounting };
     }
     default: throw new Error('Unknown storage operation');
   }

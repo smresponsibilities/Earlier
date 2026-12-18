@@ -91,7 +91,9 @@ try {
   const prune = page.getByRole('button',{name:'Prune local screenshots'});
   const ready = () => page.waitForFunction(() => [...document.querySelectorAll('button')].some(button =>
     button.textContent === 'Prune local screenshots' && !button.disabled));
+  const startup = state => page.locator('main[data-startup-maintenance="'+state+'"]').waitFor();
   const waitForRepair = async name => {
+    await startup('completed');
     let state;
     for (let attempt=0; attempt<120; attempt++) {
       state = await fixture('read');
@@ -127,6 +129,7 @@ try {
   assert.deepEqual(ran.files,['frame-a','frame-b','frame-d','frame-e']);
   await fixture('put',[{file:'frame-f'}]);
   await page.reload();
+  await startup('throttled');
   await ready();
   const throttled = await fixture('read');
   assert.equal(throttled.completedAt,ran.completedAt);
@@ -146,9 +149,11 @@ try {
   await fixture('expire');
   await page.reload();
   const warning = page.getByRole('alert').filter({hasText:'Some saved screenshot files are missing'});
+  await startup('completed');
   await warning.waitFor();
   await page.reload();
   // A throttled startup still surfaces the prior aggregate warning.
+  await startup('throttled');
   await warning.waitFor();
   await click(true);
   await page.getByText(/Some capture files are missing/).waitFor();
@@ -156,6 +161,7 @@ try {
   await fixture('put',[{file:'frame-d'}]);
   await fixture('expire');
   await page.reload();
+  await startup('completed');
   await ready();
   await warning.waitFor({state:'hidden'});
 
@@ -181,7 +187,7 @@ try {
   ]);
   await click(true);
   await ready();
-  await page.getByText('Screenshot segments pruned: 1.').waitFor();
+  await page.getByRole('status').getByText('Screenshot segments pruned: 1.',{exact:true}).waitFor();
   result = await fixture('read');
   assert.deepEqual(result.ids,['future','pinned','unfinished']);
   assert.deepEqual(result.files,['frame-b','frame-d','frame-e']);

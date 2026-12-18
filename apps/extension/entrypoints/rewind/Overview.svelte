@@ -6,7 +6,9 @@
   import { cluster, dayKey, safeOrigin, type Moment, type Block } from './model';
   import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, pruneLocalCaptures, configuredRetention, type Edit } from './data';
 
-  const { startupMissing }: { startupMissing: Promise<number> } = $props();
+  const { startupMaintenance }: { startupMaintenance: Promise<{missingCount:number;skipped:boolean} | undefined> } = $props();
+  let startupState = $state<'pending'|'completed'|'throttled'|'unavailable'>('pending');
+  let diagnosisEpoch = 0;
   let missingFiles = $state(false);
   let moments = $state<Moment[]>([]);
   let days = $state<string[]>([]);
@@ -27,13 +29,17 @@
   async function prune() {
     if (pruning) return;
     pruning = true;
+    status = '';
     try {
-      const days = await configuredRetention();
-      if (!days) { status = 'Choose a retention period in setup before pruning screenshots.'; return; }
-      if (!window.confirm('Permanently remove up to five oldest unpinned screenshot segments? This removes captures older than ' + days + ' days or trims unpinned captures when screenshot storage exceeds 512 MiB. Imported visits are not changed.')) return;
-      const result = await pruneLocalCaptures(days);
+      const retentionDays = await configuredRetention();
+      if (!retentionDays) { status = 'Choose a retention period in setup before pruning screenshots.'; return; }
+      if (!window.confirm('Permanently remove up to five oldest unpinned screenshot segments? This removes captures older than ' + retentionDays + ' days or trims unpinned captures when screenshot storage exceeds 512 MiB. Imported visits are not changed.')) return;
+      stopPlayback();
+      cancelAnimationFrame(raf);
+      diagnosisEpoch += 1;
+      const result = await pruneLocalCaptures(retentionDays);
       missingFiles = result.missingCount > 0;
-      status = result.missingCount ? 'Some capture files are missing. No saved segments were pruned.' :
+      status = result.invalidByteAccounting ? 'Screenshot storage metadata is invalid. No saved segments were pruned.' : result.missingCount ? 'Some capture files are missing. No saved segments were pruned.' :
         'Screenshot segments pruned: ' + result.segmentsPruned + '.';
       requestDay(day);
     } catch { status = 'Storage maintenance did not finish. Refresh before checking what remains.'; }
@@ -106,6 +112,8 @@
     stopPlayback();
     try {
       await deleteFrames([frameId]);
+      diagnosisEpoch += 1;
+      missingFiles = false;
       moments = moments.filter(m => m.frame !== frameId);
       step = Math.max(0, step - 1);
       requestDay(day);
@@ -122,7 +130,12 @@
 
   onMount(() => {
     let alive = true;
-    void startupMissing.then(count => { if (alive && count > 0) missingFiles = true; });
+    const initialDiagnosisEpoch = diagnosisEpoch;
+    void startupMaintenance.then(report => {
+      if (!alive) return;
+      startupState = !report ? 'unavailable' : report.skipped ? 'throttled' : 'completed';
+      if (initialDiagnosisEpoch === diagnosisEpoch) missingFiles = (report?.missingCount ?? 0) > 0;
+    });
     let epoch = 0;
     requestDay = value => {
       const generation = ++epoch;
@@ -219,7 +232,7 @@
   };
   const width = (b: Block) => Math.max(0.4, position(b.end) - position(b.start));
 </script>
-<main>
+<main data-startup-maintenance={startupState}>
   <header><p class="kicker">EARLIER / LOCAL BROWSER HISTORY</p><h1>Overview</h1>
     <p>Review saved captures and imported visits. Earlier keeps the site origin, not the exact page.</p>
     <button disabled={!ready || pruning} onclick={prune}>Prune local screenshots</button>

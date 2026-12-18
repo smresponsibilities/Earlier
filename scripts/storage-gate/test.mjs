@@ -125,7 +125,7 @@ try {
   });
   const [result] = await Promise.all([work, parallel]);
   await page.evaluate(async () => {
-    const { VaultClient, DIRECTORY, openVault, framesOnDay } = await import('/index.ts');
+    const { VaultClient, DIRECTORY, openVault, framesOnDay, readRequest, commit } = await import('/index.ts');
     const client = new VaultClient();
     const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY);
     for (let i=0;i<10;i++) await dir.getFileHandle('frame-010'+i, {create:true});
@@ -141,6 +141,26 @@ try {
       if (report.pruned || report.missing.length !== 1 || report.missing[0] !== 'f0') throw new Error(JSON.stringify(report));
       if (!(await framesOnDay(db, '2026-12-18')).some(row => row.id === 'f0')) throw new Error('Repair silently discarded metadata');
     }
+    const getReport = () => readRequest(db.transaction('settings').objectStore('settings').get('vault-maintenance-v1'));
+    const reported = await getReport();
+    if (reported?.missingCount !== 1 || reported.stale) throw new Error('Direct repair did not publish the new count');
+    await client.request({kind:'deleteFrames',ids:['f0']});
+    const invalidated = await getReport();
+    if (!invalidated?.stale || invalidated.completedAt !== reported.completedAt) throw new Error('Deletion did not stale the missing diagnosis atomically');
+    await dir.getFileHandle('frame-090', {create:true});
+    const throttled = await client.request({kind:'maintenance'});
+    if (!throttled.skipped || throttled.missingCount || !(await dir.getFileHandle('frame-090')))
+      throw new Error('A stale cached count reappeared or triggered a full scan');
+    const direct = await client.request({kind:'repair'});
+    if (direct.pruned !== 1 || direct.missing.length || (await getReport()).stale)
+      throw new Error('Explicit repair did not replace the stale cache');
+    const pinnedRow = (await framesOnDay(db,'2026-12-18')).find(row => row.id === 'pin');
+    await commit(db,['frames'],tx=>tx.objectStore('frames').put({...pinnedRow,bytes:NaN}));
+    const blocked = await client.request({kind:'maintenance',retentionDays:7});
+    if (!blocked.invalidByteAccounting || blocked.segmentsPruned !== 0 ||
+        !(await framesOnDay(db,'2026-12-18')).some(row=>row.id==='retry'))
+      throw new Error('Invalid bytes on a pinned row failed to block old-frame pruning');
+    await commit(db,['frames'],tx=>tx.objectStore('frames').put(pinnedRow));
     const {searchMonth} = await import('/index.ts');
     await client.request({kind:'segment',segment:{id:'batch',day:'2026-12-18',start:4,status:'ready',pinned:false}});
     const batch = ['batchone','batchtwo'].map((id,i)=>({frame:{ id, title:'batchedfixture', day:'2026-12-18', ts:301+i, segment:'batch',domain:'example.org',url:'https://example.org/' },buffer:new ArrayBuffer(35000)}));

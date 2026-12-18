@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
+  import { exportMetadata, importMetadata } from './backup';
   import { SearchIndex } from '../../../../packages/core/src/search';
   import { classify } from '../../../../packages/core/src/chaptering';
   import { browser } from 'wxt/browser';
@@ -26,6 +27,76 @@
   let requestDay: (value?: string) => void = () => {};
   let status = $state('');
   let pruning = $state(false);
+  let packing = $state(false);
+  let reelAbort: AbortController | undefined;
+  onDestroy(() => reelAbort?.abort());
+  async function exportReel(block: Block) {
+    if (!block.segment || packing) return;
+    const segment = block.segment;
+    const ids = block.moments.flatMap(moment => moment.frame && moment.segment === segment ? [moment.frame] : []);
+    if (ids.length < 2 || ids.length !== block.moments.length || ids.length > 120) return;
+    reelAbort = new AbortController();
+    const { signal } = reelAbort;
+    packing = true;
+    status = 'Preparing WebM locally…';
+    try {
+      const { exportSegmentReel } = await import('./reel');
+      await exportSegmentReel(segment, ids, signal, (blob) => {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'earlier-segment.webm';
+        document.body.append(link);
+        try { link.click(); } finally {
+          link.remove();
+          window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        }
+      });
+      status = 'WebM handed to the browser to save.';
+    } catch (error) {
+      if (!signal.aborted) {
+        const safe = new Set(['Selection changed','Unsupported reel selection','Reel input exceeds bounds',
+          'A saved image is not a WebP','WebM encoding unavailable','Could not encode and verify a VP9 WebM in this browser',
+          'Saved screenshots changed during export','Codec unsupported','No video track','Missing decoded frame','Decoded frame timestamp mismatch']);
+        const detail = error instanceof Error && safe.has(error.message) ? error.message
+          : error instanceof DOMException && error.name === 'NotFoundError' ? 'Missing saved payload' : 'Reel export failed';
+        console.warn('[earlier-webm] '+detail);
+      }
+      status = signal.aborted ? 'Export canceled.' : 'Could not export this segment as verified WebM. Saved screenshots were not changed.';
+    }
+    finally { packing = false; reelAbort = undefined; }
+  }
+  let backingUp = $state(false);
+  async function downloadBackup() {
+    if (backingUp) return;
+    backingUp = true;
+    try {
+      const url = URL.createObjectURL(await exportMetadata());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'earlier-metadata-v1.json';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      status = 'Metadata backup prepared.';
+    } catch { status = 'Could not export metadata. Only exact site exclusions are supported, and backups are limited to 10 MiB.'; }
+    finally { backingUp = false; }
+  }
+  async function restoreBackup(input: HTMLInputElement) {
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || backingUp || !window.confirm('Add site exclusions, apply labels that match saved screenshots, and pin matches? Existing screenshots and history are not imported.')) return;
+    backingUp = true;
+    try {
+      const r = await importMetadata(file);
+      status = r.partial
+        ? 'Added ' + r.added + ' exclusions. Capture labels and pins were not applied; you can retry safely.'
+        : 'Imported metadata: ' + r.added + ' exclusions added, ' + r.labels + ' labels and ' + r.pins + ' pins matched, ' + r.unmatched + ' unmatched.';
+      requestDay(day);
+    } catch { status = 'Could not import metadata. Check that the file is an Earlier v1 JSON backup no larger than 10 MiB.'; }
+    finally { backingUp = false; }
+  }
   async function prune() {
     if (pruning) return;
     pruning = true;
@@ -243,7 +314,13 @@
 <main data-startup-maintenance={startupState}>
   <header><p class="kicker">EARLIER / LOCAL BROWSER HISTORY</p><h1>Overview</h1>
     <p>Review saved captures and imported visits. Earlier keeps the site origin, not the exact page.</p>
-    <button disabled={!ready || pruning} onclick={prune}>Prune local screenshots</button>
+    <button disabled={!ready || pruning || backingUp} onclick={prune}>Prune local screenshots</button>
+    <section aria-label="Metadata backup">
+      <h2>Metadata backup</h2>
+      <p>Export site exclusions, your screenshot labels and pins. The file may contain private labels or excluded site names, but no screenshots or browsing history. Labels and pins only restore when the corresponding captures already exist.</p>
+      <button disabled={!ready || backingUp || pruning} onclick={downloadBackup}>Export metadata backup</button>
+      <label>Import metadata backup <input type="file" accept=".json,application/json" disabled={!ready || backingUp || pruning} onchange={e => restoreBackup(e.currentTarget)}></label>
+    </section>
   </header>
   {#if missingFiles}<p role="alert">Some saved screenshot files are missing. Earlier has not removed any saved segments.</p>{/if}
   {#if !ready}<p>Opening local storage…</p>
@@ -293,6 +370,11 @@
           {#if canEditGroups(block) && step > 0}<button onclick={() => void regroup(block, true)}>Split at selected moment</button>{/if}
           {#if canEditGroups(block) && mergeNeighbor(block)}<button onclick={() => void regroup(block, false)}>Merge with next</button>{/if}
           {#if block.moments[step]?.frame}<button onclick={() => void deleteMoment(block)}>Delete selected screenshot</button>{/if}
+          {#if canEditGroups(block) && block.moments.length >= 2 && block.moments.length <= 120}
+            <button disabled={packing} onclick={() => void exportReel(block)}>Export segment reel (.webm)</button>
+            {#if packing}<button onclick={() => reelAbort?.abort()}>Cancel reel export</button>{/if}
+            <p>Exported video is a separate copy on disk. Deleting captures in Earlier does not delete that copy.</p>
+          {/if}
           <button onclick={() => void openSite(block.origin)}>Open saved site</button>
           <button onclick={() => void restoreSites(block)}>Restore saved sites in a new window</button>
         {:else}<p>Select a segment to inspect its saved moments.</p>{/if}

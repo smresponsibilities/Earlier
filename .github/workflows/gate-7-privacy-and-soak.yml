@@ -1,0 +1,56 @@
+name: Gate 7 Privacy and Soak
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  privacy-soak:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm exec -y pnpm@11.25.0 -- install --frozen-lockfile
+      - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2
+      - if: runner.os == 'Linux'
+        run: node .test-tools/node_modules/playwright/cli.js install --with-deps chromium
+      - if: runner.os == 'Windows'
+        run: node .test-tools/node_modules/playwright/cli.js install chromium
+      - id: package
+        run: npm exec -y pnpm@11.25.0 -- build
+      - run: node --test scripts/compaction-gate/crash-fixture.test.mjs scripts/compaction-gate/soak.test.mjs
+      - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: node scripts/network-gate/packaged.mjs
+      - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: node scripts/backup-gate/packaged.mjs
+      - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: node scripts/reel-gate/packaged.mjs
+      - name: Exercise crash boundaries and 500-frame vault
+        id: recovery
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        env:
+          EARLIER_RECOVERY_GATE: '1'
+        run: node scripts/compaction-gate/browser.mjs
+      - name: Record lock and heap measurements
+        if: ${{ !cancelled() && steps.recovery.outcome == 'success' }}
+        shell: bash
+        run: |
+          echo '### Earlier synthetic vault measurements' >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~json' >> "$GITHUB_STEP_SUMMARY"
+          cat tests/artifacts/compaction/recovery-and-soak.json >> "$GITHUB_STEP_SUMMARY"
+          printf '\n~~~\n' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: earlier-recovery-${{ matrix.os }}
+          path: tests/artifacts/compaction/
+          if-no-files-found: ignore

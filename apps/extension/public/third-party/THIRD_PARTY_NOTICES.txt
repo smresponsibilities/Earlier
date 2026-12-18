@@ -1,0 +1,7 @@
+Mediabunny 1.66.8 — MPL-2.0
+Upstream project: https://github.com/Vanilagy/mediabunny
+Exact source distribution: https://registry.npmjs.org/mediabunny/-/mediabunny-1.66.8.tgz
+License text: mediabunny-MPL-2.0.txt (unmodified from the exact npm package).
+Earlier bundles the unmodified dependency with its own application code. The
+Mediabunny portions remain under MPL-2.0; Earlier's application and packaging
+are separate. The release-wide SBOM and notices audit is still a pre-release gate.

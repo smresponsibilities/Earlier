@@ -2,22 +2,31 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
-import { chromium } from 'playwright';
+const recovery = process.env.EARLIER_RECOVERY_GATE === '1';
+const { chromium } = recovery
+ ? await import(new URL('../../.test-tools/node_modules/playwright/index.mjs', import.meta.url).href)
+ : await import('playwright');
+import { instrumentCrashFixture, instrumentSoakTiming } from './crash-fixture.mjs';
+import { runVaultSoak } from './soak.mjs';
+import { runPruneCrash } from './prune-crash.mjs';
 const repo=new URL('../../',import.meta.url);
 const routes = new Map([
  ['/compaction.ts','packages/media/src/compaction.ts'],
  ['/core/src/dhash.ts','packages/core/src/dhash.ts'],
  ...['index','vault','vault-worker','search-storage','maintenance','compaction-vault','compaction-vault-worker'].map(name=>['/storage/'+name+'.ts','packages/storage/src/'+name+'.ts']),
  ...['search','chaptering'].map(name=>['/core/src/'+name+'.ts','packages/core/src/'+name+'.ts']),
- ['/mediabunny.mjs','node_modules/mediabunny/dist/bundles/mediabunny.mjs'],
+ ['/mediabunny.mjs',recovery ? 'packages/media/node_modules/mediabunny/dist/bundles/mediabunny.mjs' : 'node_modules/mediabunny/dist/bundles/mediabunny.mjs'],
 ]);
 const server=createServer(async(req,res)=>{
- const path=new URL(req.url,'http://localhost').pathname;
+ const url=new URL(req.url,'http://localhost');
+ const path=url.pathname;
  try {
   if(path==='/') {res.setHeader('Content-Type','text/html');return res.end('<script type="importmap">{"imports":{"mediabunny":"/mediabunny.mjs"}}</script>');}
   const name=routes.get(path);
   if(!name){res.writeHead(404);return res.end();}
   let source=await readFile(new URL(name,repo),'utf8');
+  if(recovery && url.searchParams.has('crash'))source=instrumentCrashFixture(path,url.searchParams.get('crash'),source);
+  if(recovery && path==='/storage/vault-worker.ts' && url.searchParams.get('soak')==='1') source=instrumentSoakTiming(source);
   if(path.endsWith('.ts'))source=stripTypeScriptTypes(source.replaceAll('../../core/src/','/core/src/'),{mode:'transform'});
   res.setHeader('Content-Type','text/javascript');res.end(source);
  }catch(error){res.writeHead(500);res.end(String(error));}
@@ -28,7 +37,7 @@ try {
  browser=await chromium.launch({args:['--disable-gpu'],...(process.env.T06_CHROMIUM?{executablePath:process.env.T06_CHROMIUM}: {})});
  const page=await browser.newPage();
  await page.goto('http://127.0.0.1:'+server.address().port);
- const pass=await page.evaluate(async()=>{
+ const pass=await page.evaluate(async(recovery)=>{
   const {compactMoments}=await import('/compaction.ts');
   const {ALL_FORMATS,BlobSource,Input,VideoSampleSink}=await import('/mediabunny.mjs');
   const source=new OffscreenCanvas(320,600);
@@ -124,18 +133,31 @@ try {
     const batch=await Promise.all(items.slice(start,start+20).map(async (moment,index)=>draft(moment,start+index,await moment.webp.arrayBuffer())));
     await vault.request({kind:'putBatch',frames:batch});
   }
-  const make=()=>new Worker('/storage/compaction-vault-worker.ts',{type:'module'});
+  const make=(point='')=>new Worker('/storage/compaction-vault-worker.ts'+(point?'?crash='+point:''),{type:'module'});
+  const crashResults=[];
   const ask=(worker,request,transfer=[])=>new Promise((resolve,reject)=>{
-    worker.onmessage=({data})=>data.error?reject(new Error(data.error)):resolve(data.result);
-    worker.onerror=()=>reject(new Error('Compaction vault worker failed'));
+    const timer=setTimeout(()=>reject(new Error('Compaction vault worker timed out: '+request.kind)),12_000);
+    worker.onmessage=({data})=>{
+      clearTimeout(timer);
+      if(data.error)reject(new Error(data.error));
+      else resolve(data.result);
+    };
+    worker.onerror=()=>{
+      clearTimeout(timer);
+      reject(new Error('Compaction vault worker failed'));
+    };
     worker.postMessage({id:1,request},transfer);
   });
   let worker=make();
   try {
     const snapshot=await ask(worker,{kind:'snapshot',segmentId:id});
-    const request=async (expected=snapshot,derived=result)=>{
+    const candidate=async (expected=snapshot,derived=result)=>{
       const [reel,strip]=await Promise.all([derived.media.arrayBuffer(),derived.sprite.arrayBuffer()]);
-      const parcel={snapshot:expected,codec:derived.codec,reel,strip,deltas:derived.deltas,offsets:derived.offsets,spriteFrames:derived.spriteFrames};
+      return {snapshot:expected,codec:derived.codec,reel,strip,deltas:derived.deltas,offsets:derived.offsets,spriteFrames:derived.spriteFrames};
+    };
+    const request=async (expected=snapshot,derived=result)=>{
+      const parcel=await candidate(expected,derived);
+      const {reel,strip}=parcel;
       const published=await ask(worker,{kind:'publish',candidate:parcel},[reel,strip]);
       if(reel.byteLength||strip.byteLength)throw new Error('Compaction bytes were not transferred');
       return published;
@@ -147,9 +169,62 @@ try {
     const raw=await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY);
     const db=await openVault();
     try {
-      for(const moment of items)if(!(await readFrame(db,raw,moment.id)))throw new Error('Compaction lost a raw frame');
+      const encode = async blob=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()))).join(',');
+      const sourceHashes=await Promise.all(items.map(moment=>encode(moment.webp)));
+      const assertRaw=async()=>{
+        for(const [i,moment] of items.entries()){
+          const file=await readFrame(db,raw,moment.id);
+          if(!file||await encode(file)!==sourceHashes[i]) throw new Error('Compaction crash changed a raw frame');
+        }
+      };
+      await assertRaw();
       const media=await raw.getDirectoryHandle('compactions');
-      await media.removeEntry(committed.video.id);
+      const files=async()=>{
+        const seen=[];
+        for await(const file of media.keys())seen.push(file);
+        return seen.sort();
+      };
+      const crash=async point=>{
+        const interrupted=make(point);
+        try {
+          const parcel=await candidate();
+          await new Promise((resolve,reject)=>{
+            const timer=setTimeout(()=>reject(new Error('Crash checkpoint timed out: '+point)),12_000);
+            const finish=(err)=>{clearTimeout(timer);if(err)reject(err);else resolve();};
+            interrupted.onmessage=({data})=>finish(data?.crashPoint===point ? undefined :
+              new Error('Expected crash checkpoint '+point+', received '+(data?.error ?? 'another message')));
+            interrupted.onerror=(event)=>finish(new Error('Crash fixture worker failed: '+event.message));
+            interrupted.postMessage({id:1,request:{kind:'publish',candidate:parcel}},[parcel.reel,parcel.strip]);
+          });
+        } finally {interrupted.terminate();}
+      };
+      for(const point of recovery ? ['before-commit','after-commit'] : []){
+        await crash(point);
+        // Acquiring the same vault lock in a new worker confirms the dead
+        // publisher no longer holds the lock before any cleanup or retry.
+        worker.terminate();worker=make();
+        const visible=await ask(worker,{kind:'inspect',segmentId:id});
+        if(!visible||visible.video.sha256!==committed.video.sha256||visible.sprite.sha256!==committed.sprite.sha256)
+          throw new Error('Crash lost the live derived content: '+point);
+        const changed=visible.video.id!==committed.video.id&&visible.sprite.id!==committed.sprite.id;
+        if(changed!==(point==='after-commit'))throw new Error('Incorrect live generation after '+point);
+        const liveIds=[visible.video.id,visible.sprite.id].sort();
+        const priorIds=[committed.video.id,committed.sprite.id];
+        const atCrash=await files();
+        if(atCrash.length!==4||priorIds.some(file=>!atCrash.includes(file))||liveIds.some(file=>!atCrash.includes(file)))
+          throw new Error('Crash did not leave exactly one live and one detached generation pair');
+        await assertRaw(); // Before either maintenance or retry.
+        const repaired=await vault.request({kind:'repair'});
+        if(repaired.reelsPruned!==2||JSON.stringify(await files())!==JSON.stringify(liveIds))
+          throw new Error('Repair did not remove exactly the detached generations: '+point);
+        const afterRepair=await ask(worker,{kind:'inspect',segmentId:id});
+        if(afterRepair?.video.id!==visible.video.id||afterRepair?.sprite.id!==visible.sprite.id)
+          throw new Error('Repair replaced the surviving committed generation');
+        await assertRaw();
+        crashResults.push({point,rawUnchanged:items.length,orphansRemoved:repaired.reelsPruned,commitVisible:changed});
+      }
+      const current=await ask(worker,{kind:'inspect',segmentId:id});
+      await media.removeEntry(current.video.id);
       if(await ask(worker,{kind:'inspect',segmentId:id}))throw new Error('Recovery exposed a missing reel');
       const fresh=await request();
       await vault.request({kind:'put',...draft(items[0],0,await items[0].webp.arrayBuffer())});
@@ -214,12 +289,16 @@ try {
   const sprite=await createImageBitmap(result.sprite);
   const dimensions=[sprite.width,sprite.height];sprite.close();
   const sourceBytes=items.reduce((n,x)=>n+x.webp.size,0);
-  return {forcedSoftwareFailures:forced,retryKind:retry.kind,codec:result.codec,softwareRetry:result.softwareRetry,deltas:result.deltas,dimensions,
+  return {crashResults,forcedSoftwareFailures:forced,retryKind:retry.kind,codec:result.codec,softwareRetry:result.softwareRetry,deltas:result.deltas,dimensions,
     reduction:1-(result.media.size+result.sprite.size)/sourceBytes,seekP95,sourceBytes,reelBytes:result.media.size,
     spriteBytes:result.sprite.size, sprite:Array.from(new Uint8Array(await result.sprite.arrayBuffer())),diff};
- });
+ }, recovery);
  const {sprite,diff,...summary}=pass;
  console.log(JSON.stringify({...summary,reductionTargetMet:pass.reduction>=.60,seekTargetMet:pass.seekP95<50}));
+ if(recovery) assert.deepEqual(pass.crashResults,[
+  {point:'before-commit',rawUnchanged:60,orphansRemoved:2,commitVisible:false},
+  {point:'after-commit',rawUnchanged:60,orphansRemoved:2,commitVisible:true},
+ ]);
  assert.deepEqual(pass.dimensions,[5120,200]);
  assert.equal(pass.deltas.length,3);
  assert.ok(pass.deltas.every(x=>x<=6));
@@ -229,4 +308,11 @@ try {
  await writeFile('tests/artifacts/compaction/metrics.json',JSON.stringify(summary,null,2));
  await writeFile('tests/artifacts/compaction/sprite.webp',Uint8Array.from(sprite));
  await writeFile('tests/artifacts/compaction/compaction-diff.png',Uint8Array.from(diff));
+ await page.close();
+ const target='http://127.0.0.1:'+server.address().port;
+ if (recovery) {
+ const pruneCrash=await runPruneCrash(browser,target);
+ const soak=await runVaultSoak(browser,target);
+ await writeFile('tests/artifacts/compaction/recovery-and-soak.json',JSON.stringify({pruneCrash,soak},null,2));
+ }
 }finally{await browser?.close();server.close();}

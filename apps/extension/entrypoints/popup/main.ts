@@ -1,6 +1,7 @@
 import { browser } from 'wxt/browser';
 import { exclusionHost } from './exclusion';
 import { mountManualCapture } from './manual-capture';
+import { mountRecovery } from './recovery';
 
 const KEY = 'earlier-privacy-v1';
 type Settings = { pauseUntil?: number; excludedDomains?: string[] };
@@ -67,4 +68,5 @@ action('Exclude this site', async () => {
 quick.append(state, actions);
 target.append(heading, summary, quick);
 mountManualCapture(target);
+mountRecovery(target);
 void refresh().catch(() => { state.textContent = 'Could not read local capture settings.'; });

@@ -1,18 +1,18 @@
 import { browser } from 'wxt/browser';
-import { loadOnboarding, saveOnboarding } from './state';
+import { clearImportedHistory } from './state';
 
 export function registerOnboarding() {
-  let watching = false;
+  let removeListener: (() => void) | undefined;
   const clear = () => {
-    void loadOnboarding().then(record => {
-      if (record?.history.length) return saveOnboarding({ ...record, history: [] });
-      return undefined;
-    }).catch(() => { /* No raw history is logged in the background. */ });
+    void clearImportedHistory().then(() => browser.runtime.sendMessage({route:'history-import-cleared'}))
+      .catch(() => { /* No collection details are written to logs. */ });
   };
   function watch() {
-    if (watching) return;
-    browser.history.onVisitRemoved.addListener(clear);
-    watching = true;
+    if (removeListener) return;
+    const event = browser.history?.onVisitRemoved;
+    if (!event) return;
+    event.addListener(clear);
+    removeListener = () => event.removeListener(clear);
   }
   browser.runtime.onInstalled.addListener(details => {
     if (details.reason === 'install') {
@@ -24,9 +24,7 @@ export function registerOnboarding() {
   });
   browser.permissions.onRemoved.addListener(permissions => {
     if (!permissions.permissions?.includes('history')) return;
-    if (watching) browser.history.onVisitRemoved.removeListener(clear);
-    watching = false;
-    clear();
+    try { removeListener?.(); } finally { removeListener = undefined; clear(); }
   });
   if (browser.history?.onVisitRemoved) watch();
   void browser.permissions.contains({ permissions: ['history'] }).then(allowed => {

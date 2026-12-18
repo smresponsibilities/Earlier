@@ -20,8 +20,14 @@ test('real Chromium worker transfers, writes and indexes a WebP', async () => {
     const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY);
     expect((await readFrame(db,dir,id))?.size).toBe(webp.size);
     expect((await searchMonth(db,'2026-12','vitestchromiumfixture')).map(result=>result.id)).toContain(id);
-    await client.request({kind:'delete',segment:id});
+    const siblingId = crypto.randomUUID();
+    await client.request({kind:'put',frame:{id:siblingId,day,ts:2,segment:id,domain:'example.org',url:'https://example.org/',title:'siblingfixture'},buffer:await webp.arrayBuffer()});
+    const original = await readRequest<{file:string}>(db.transaction('frames').objectStore('frames').get(id));
+    await client.request({kind:'deleteFrames',ids:[id]});
     expect(await readFrame(db,dir,id)).toBeUndefined();
+    await expect(dir.getFileHandle(original.file)).rejects.toHaveProperty('name','NotFoundError');
+    expect((await readFrame(db,dir,siblingId))?.size).toBe(webp.size);
+    await client.request({kind:'delete',segment:id});
     expect(await searchMonth(db,'2026-12','vitestchromiumfixture')).toEqual([]);
   } finally { db.close(); client.close(); }
 });
@@ -107,5 +113,39 @@ test.each([false, true])('synthetic JPEG to durable browser vault, invalidate du
   } finally {
     try { await client.request({kind:'delete',segment:id}); }
     finally { db.close(); client.close(); }
+  }
+});
+
+test('recent forget crosses UTC midnight and wipe removes only an exact hostname', async () => {
+  const client = new VaultClient();
+  const db = await openVault();
+  const rows = [
+    {id:crypto.randomUUID(), ts:Date.UTC(2026,11,18,23,54), domain:'fixture-wipe.test'},
+    {id:crypto.randomUUID(), ts:Date.UTC(2026,11,19,0,1), domain:'fixture-wipe.test'},
+    {id:crypto.randomUUID(), ts:Date.UTC(2026,11,18,23,20), domain:'fixture-wipe.test'},
+    {id:crypto.randomUUID(), ts:Date.UTC(2026,11,18,23,20), domain:'sub.fixture-wipe.test'},
+  ];
+  const marker='recentwipefixture';
+  try {
+    for (const {id,ts,domain} of rows) {
+      const day=new Date(ts).toISOString().slice(0,10);
+      await client.request({kind:'segment',segment:{id,day,start:ts,status:'ready',pinned:false}});
+      const bytes=Uint8Array.from(atob(fixture), v=>v.charCodeAt(0));
+      await client.request({kind:'put',frame:{id,day,ts,segment:id,domain,url:'https://'+domain,title:marker},buffer:bytes.buffer});
+    }
+    const dir=await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY);
+    const filenames=await Promise.all(rows.map(async r=> (await readFrame(db,dir,r.id))?.name));
+    expect(filenames.every(Boolean)).toBe(true);
+    await expect(client.request({kind:'forgetRecent',after:Date.UTC(2026,11,18,23,52),before:Date.UTC(2026,11,19,0,7)})).resolves.toBe(2);
+    await expect(client.request({kind:'wipeDomain',domain:'fixture-wipe.test'})).resolves.toBe(1);
+    for (let i=0;i<3;i++) {
+      expect(await readFrame(db,dir,rows[i]!.id)).toBeUndefined();
+      await expect(dir.getFileHandle(filenames[i]!)).rejects.toMatchObject({name:'NotFoundError'});
+    }
+    expect((await searchMonth(db,'2026-12',marker)).map(x=>x.id)).toEqual([rows[3]!.id]);
+    expect(await readFrame(db,dir,rows[3]!.id)).toBeDefined();
+  } finally {
+    for (const row of rows) await client.request({kind:'delete',segment:row.id});
+    db.close();client.close();
   }
 });

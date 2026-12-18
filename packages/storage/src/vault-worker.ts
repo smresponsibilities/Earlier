@@ -9,8 +9,11 @@ type Input =
   | { kind: 'guardedPut'; frame: Draft; buffer: ArrayBuffer; authorization: MessagePort }
   | { kind: 'putBatch'; frames: { frame: Draft; buffer: ArrayBuffer }[]; durability?: 'strict' | 'relaxed' }
   | { kind: 'forget'; day: string; after: number; before: number }
+  | { kind: 'forgetRecent'; after: number; before: number }
+  | { kind: 'wipeDomain'; domain: string }
   | { kind: 'segment'; segment: Segment }
   | { kind: 'delete'; segment: string }
+  | { kind: 'deleteFrames'; ids: string[] }
   | { kind: 'repair' }
   | { kind: 'estimate' }
   | { kind: 'persist' };
@@ -156,6 +159,28 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
       return commit(db, ['segments'], tx => tx.objectStore('segments').put({id:s.id, day:s.day, start:s.start, status:String(s.status), pinned:s.pinned, pinKey:Number(s.pinned), reelPath:safeText(s.reelPath,512)||null, reelCodec:safeText(s.reelCodec,80)||null, stripPath:safeText(s.stripPath,512)||null, aiSummary:safeText(s.aiSummary,2000)||null}));
     }
     case 'delete': return purge(db, dir, await forSegment(db, input.segment), input.segment);
+    case 'forgetRecent': {
+      if (!Number.isFinite(input.after) || !Number.isFinite(input.before) || input.after > input.before) throw new Error('Invalid forget range');
+      if (input.before - input.after > 900_000) throw new Error('Invalid forget window');
+      const days = [...new Set([new Date(input.after).toISOString().slice(0,10), new Date(input.before).toISOString().slice(0,10)])];
+      const index=db.transaction('frames').objectStore('frames').index('by_day_ts');
+      const matches = await Promise.all(days.map(day=>readRequest<Frame[]>(index.getAll(IDBKeyRange.bound([day,input.after],[day,input.before])))));
+      return purge(db, dir, matches.flat());
+    }
+    case 'wipeDomain': {
+      if (!input.domain || input.domain.length > 255) throw new Error('Invalid domain');
+      const matches=await readRequest<Frame[]>(db.transaction('frames').objectStore('frames').index('by_domain').getAll(input.domain));
+      return purge(db, dir, matches);
+    }
+    case 'deleteFrames': {
+      if (!Array.isArray(input.ids) || !input.ids.length || input.ids.length > 1000 ||
+          input.ids.some(id => typeof id !== 'string' || !id || id.length > 256)) throw new Error('Invalid frame deletion');
+      const ids = [...new Set(input.ids)];
+      const store = db.transaction('frames').objectStore('frames');
+      const rows = await Promise.all(ids.map(id => readRequest<Frame | undefined>(store.get(id))));
+      const frames = rows.filter((row): row is Frame => row !== undefined);
+      return purge(db, dir, frames);
+    }
     case 'forget': {
       if (!DAY.test(input.day) || !Number.isFinite(input.after) || !Number.isFinite(input.before) || input.after > input.before) throw new Error('Invalid forget range');
       const range = IDBKeyRange.bound([input.day,input.after], [input.day,input.before]);

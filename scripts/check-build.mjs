@@ -44,6 +44,13 @@ for (const browser of ['chrome', 'edge', 'firefox']) {
   const dirs = await readdir(folder);
   assert.equal(dirs.includes('image-offscreen.html'), !firefox);
   assert((await readdir(new URL('assets/', folder))).some(file => /^image-worker-.*[.]js$/.test(file)));
+  const assets = await readdir(new URL('assets/', folder));
+  const storageWorker = assets.find(file => /^vault-worker-.*[.]js$/.test(file));
+  assert(storageWorker, browser + ': missing bundled storage worker');
+  const chunks = new URL('chunks/', folder);
+  const code = (await Promise.all((await readdir(chunks)).filter(file => file.endsWith('.js'))
+    .map(file => readFile(new URL(file, chunks), 'utf8')))).join('\n');
+  assert(code.includes('/assets/' + storageWorker), browser + ': storage worker loader does not point to the bundled asset');
   if (!firefox) {
     const chunkDir = new URL('chunks/', folder);
     const loader = (await readdir(chunkDir)).find(file => /^image-offscreen-.*[.]js$/.test(file));

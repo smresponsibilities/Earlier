@@ -1,0 +1,48 @@
+import { DIRECTORY, openVault, readFrame, readRequest, commit, type Frame } from '../../../../packages/storage/src/vault';
+import { loadOnboarding } from '../welcome/state';
+import { dayKey, safeOrigin, type Moment } from './model';
+export type Edit = { title?: string; pinned?: boolean };
+const id = 'overview-edits-v1';
+export async function load() {
+  const db = await openVault();
+  try {
+    const frames = await readRequest<Frame[]>(db.transaction('frames').objectStore('frames').getAll());
+    const saved = await loadOnboarding();
+    const record = await readRequest<{ edits: Record<string, Edit> } | undefined>(db.transaction('settings').objectStore('settings').get(id));
+    const moments: Moment[] = [];
+    for (const f of frames) {
+      const origin = safeOrigin(f.url);
+      if (origin && Number.isFinite(f.ts)) moments.push({ id: 'frame:' + f.id, ts: f.ts, origin, frame: f.id });
+    }
+    const seen = new Set(moments.map(m => m.origin + ':' + m.ts));
+    for (const v of saved?.history ?? []) {
+      const origin = safeOrigin(v.origin);
+      const key = origin + ':' + v.ts;
+      if (!origin || !Number.isFinite(v.ts) || seen.has(key)) continue;
+      seen.add(key);
+      moments.push({id: 'visit:' + key, ts: v.ts, origin});
+    }
+    const days = [...new Set(moments.map(m => dayKey(m.ts)))].sort().reverse();
+    return { moments, days, edits: record?.edits ?? {} };
+  } finally { db.close(); }
+}
+export async function saveEdit(key: string, edit: Edit) {
+  const db = await openVault();
+  try {
+    await commit(db, ['settings'], tx => {
+      const store = tx.objectStore('settings');
+      const request = store.get(id);
+      request.onsuccess = () => {
+        const edits = request.result?.edits ?? {};
+        store.put({ id, edits: { ...edits, [key]: { ...edits[key], ...edit } } });
+      };
+    });
+  } finally { db.close(); }
+}
+export async function localFrame(frame: string) {
+  const db = await openVault();
+  try {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY);
+    return await readFrame(db, dir, frame);
+  } finally { db.close(); }
+}

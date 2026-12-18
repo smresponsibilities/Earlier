@@ -119,6 +119,16 @@
   }
   let canvas: HTMLCanvasElement | undefined = $state();
   let detail: HTMLElement | undefined = $state();
+  let overviewHeading: HTMLElement | undefined = $state();
+  // When an async edit removes its own control, restore focus without stealing
+  // it from anyone who has already moved elsewhere.
+  async function restoreEditFocus(trigger: HTMLButtonElement) {
+    if (document.activeElement !== trigger) return;
+    await tick();
+    if (!trigger.isConnected && document.activeElement === document.body) {
+      (active ? detail : overviewHeading)?.focus();
+    }
+  }
   const blocks = $derived(cluster(moments.filter(m => dayKey(m.ts) === day)));
   const title = (b: Block) => edits[b.id]?.title || new URL(b.origin).hostname;
   const bucket = (b: Block) => classify({id: b.id, at: b.start, day, dwellMs:b.end-b.start, tabId:0, url:b.origin, title:title(b)});
@@ -162,7 +172,7 @@
     const next = blocks[blocks.findIndex(x => x.id === b.id) + 1];
     return next && canEditGroups(next) && next.segment === b.segment && next.origin === b.origin ? next : undefined;
   }
-  async function regroup(b: Block, split: boolean) {
+  async function regroup(b: Block, split: boolean, trigger: HTMLButtonElement) {
     if (!canEditGroups(b)) return;
     const next = split ? undefined : mergeNeighbor(b);
     if (split && (step <= 0 || step >= b.moments.length) || !split && !next) return;
@@ -176,9 +186,10 @@
       const target = blocks.find(x => x.moments[0]?.frame === ids[0]);
       if (target) select(target, false);
       status = split ? 'Split the overview segment.' : 'Merged the overview segments.';
+      await restoreEditFocus(trigger);
     } catch { status = 'Could not update the overview segments.'; }
   }
-  async function deleteMoment(block: Block) {
+  async function deleteMoment(block: Block, trigger: HTMLButtonElement) {
     const frameId = block.moments[step]?.frame;
     if (!frameId || !window.confirm('Permanently delete this saved screenshot? This does not change your browser history.')) return;
     stopPlayback();
@@ -190,6 +201,7 @@
       step = Math.max(0, step - 1);
       requestDay(day);
       status = 'Saved screenshot deleted.';
+      await restoreEditFocus(trigger);
       if (checkWarning) {
         try {
           const report = await checkVaultMaintenance();
@@ -312,7 +324,7 @@
   const width = (b: Block) => Math.max(0.4, position(b.end) - position(b.start));
 </script>
 <main data-startup-maintenance={startupState}>
-  <header><p class="kicker">EARLIER / LOCAL BROWSER HISTORY</p><h1>Overview</h1>
+  <header><p class="kicker">EARLIER / LOCAL BROWSER HISTORY</p><h1 bind:this={overviewHeading} tabindex="-1">Overview</h1>
     <p>Review saved captures and imported visits. Earlier keeps the site origin, not the exact page.</p>
     <button disabled={!ready || pruning || backingUp} onclick={prune}>Prune local screenshots</button>
     <section aria-label="Metadata backup">
@@ -367,9 +379,9 @@
             <label>Label <input name="title" maxlength="100" value={title(block)}></label><button type="submit">Rename</button>
           </form>
           <button onclick={() => void togglePin(block)}>{isPinned(block) ? 'Unpin segment' : 'Pin segment'}</button>
-          {#if canEditGroups(block) && step > 0}<button onclick={() => void regroup(block, true)}>Split at selected moment</button>{/if}
-          {#if canEditGroups(block) && mergeNeighbor(block)}<button onclick={() => void regroup(block, false)}>Merge with next</button>{/if}
-          {#if block.moments[step]?.frame}<button onclick={() => void deleteMoment(block)}>Delete selected screenshot</button>{/if}
+          {#if canEditGroups(block) && step > 0}<button onclick={e => void regroup(block, true, e.currentTarget)}>Split at selected moment</button>{/if}
+          {#if canEditGroups(block) && mergeNeighbor(block)}<button onclick={e => void regroup(block, false, e.currentTarget)}>Merge with next</button>{/if}
+          {#if block.moments[step]?.frame}<button onclick={e => void deleteMoment(block, e.currentTarget)}>Delete selected screenshot</button>{/if}
           {#if canEditGroups(block) && block.moments.length >= 2 && block.moments.length <= 120}
             <button disabled={packing} onclick={() => void exportReel(block)}>Export segment reel (.webm)</button>
             {#if packing}<button onclick={() => reelAbort?.abort()}>Cancel reel export</button>{/if}

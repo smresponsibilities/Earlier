@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -134,6 +134,19 @@ try {
   await overview.getByRole('button', {name:'Rename'}).click();
   await overview.getByRole('button', {name:'Pin segment'}).click();
   await overview.getByRole('button', {name:'Unpin segment'}).waitFor();
+  assert.equal(await overview.evaluate(async () => {
+    const db = await new Promise((resolve,reject) => {
+      const req = indexedDB.open('earlier-vault-v1',1);
+      req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
+    });
+    try {
+      return await new Promise((resolve,reject) => {
+        const req = db.transaction('segments').objectStore('segments').index('by_pinned').get(1);
+        req.onsuccess = () => resolve(req.result?.id === 'test' && req.result.pinned === true);
+        req.onerror = () => reject(req.error);
+      });
+    } finally { db.close(); }
+  }), true);
   await overview.reload();
   await overview.getByRole('button', {name:'Organized'}).click();
   await overview.getByRole('heading', {name:'fixture.test'}).waitFor();
@@ -147,4 +160,84 @@ try {
 } finally {
   await context?.close();
   await rm(profile,{force:true,recursive:true});
+}
+
+// A separate disposable package pre-grants history solely to exercise a native
+// onVisitRemoved. Neither the production package nor its manifest is changed.
+const historyFixture = await mkdtemp(join(tmpdir(),'earlier-history-ci-'));
+let fixtureContext;
+try {
+  const fixturePath = join(historyFixture,'extension');
+  await cp(path,fixturePath,{recursive:true});
+  const manifestPath = join(fixturePath,'manifest.json');
+  const manifest = JSON.parse(await readFile(manifestPath,'utf8'));
+  assert(manifest.optional_permissions.includes('history'));
+  assert(!manifest.permissions.includes('history'));
+  manifest.optional_permissions = manifest.optional_permissions.filter(p => p !== 'history');
+  manifest.permissions.push('history');
+  await writeFile(manifestPath,JSON.stringify(manifest));
+  fixtureContext = await chromium.launchPersistentContext(join(historyFixture,'profile'),{
+    ...(process.env.EARLIER_CHROMIUM_EXECUTABLE ? {executablePath:process.env.EARLIER_CHROMIUM_EXECUTABLE} : {channel:'chromium'}),
+    args:['--disable-extensions-except='+fixturePath,'--load-extension='+fixturePath],
+  });
+  const worker = fixtureContext.serviceWorkers()[0] ?? await fixtureContext.waitForEvent('serviceworker');
+  const base = worker.url().split('/').slice(0,3).join('/');
+  let opening;
+  for (let i=0; !opening && i<40; i++) {
+    opening=fixtureContext.pages().find(page=>page.url()===base+'/welcome.html');
+    if (!opening) await new Promise(resolve=>setTimeout(resolve,250));
+  }
+  assert(opening);
+  await opening.close();
+  const page = await fixtureContext.newPage();
+  await page.goto(base+'/rewind.html');
+  await page.getByText('No saved moments yet.').waitFor();
+  const before = await page.evaluate(async()=>{
+    await chrome.history.addUrl({url:'https://history-fixture.test/'});
+    const db = await new Promise((resolve,reject)=>{
+      const request=indexedDB.open('earlier-onboarding',1);
+      request.onsuccess=()=>resolve(request.result);
+      request.onerror=()=>reject(request.error);
+    });
+    try {
+      const tx=db.transaction('settings','readwrite');
+      return await new Promise((resolve,reject)=>{
+        const store=tx.objectStore('settings');
+        const request=store.get('history-epoch');
+        tx.onabort=()=>reject(tx.error);
+        request.onsuccess=()=>{
+          const epoch=Number(request.result ?? 0);
+          store.put({onboardingCompleted:true,captureEnabled:false,retentionDays:30,excludedDomains:[],
+            history:[{origin:'https://history-fixture.test',ts:Date.now()}]},'earlier-privacy-v1');
+          tx.oncomplete=()=>resolve(epoch);
+        };
+      });
+    } finally { db.close(); }
+  });
+  await page.reload();
+  await page.getByRole('button',{name:/history-fixture\.test/}).waitFor();
+  await page.evaluate(() => chrome.history.deleteAll());
+  await page.getByText('No saved moments yet.').waitFor();
+  await page.reload();
+  await page.getByText('No saved moments yet.').waitFor();
+  const state = await page.evaluate(async()=>{
+    const db=await new Promise((resolve,reject)=>{
+      const request=indexedDB.open('earlier-onboarding',1);
+      request.onsuccess=()=>resolve(request.result);
+      request.onerror=()=>reject(request.error);
+    });
+    try {
+      const one=key=>new Promise((resolve,reject)=>{
+        const req=db.transaction('settings').objectStore('settings').get(key);
+        req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+      });
+      return {count:(await one('earlier-privacy-v1')).history.length,epoch:await one('history-epoch')};
+    } finally { db.close(); }
+  });
+  assert.equal(state.count,0);
+  assert(state.epoch > before);
+  console.log('Chromium native history deletion cleared imported origins in the background with Welcome closed.');
+} finally {
+  await fixtureContext?.close();
+  await rm(historyFixture,{force:true,recursive:true});
 }

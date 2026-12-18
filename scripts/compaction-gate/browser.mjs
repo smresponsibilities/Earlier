@@ -167,10 +167,17 @@ try {
         await ask(worker,{kind:'inspect',segmentId:id})||
         await media.getFileHandle(forForget.video.id).then(()=>true,()=>false)||
         await media.getFileHandle(forForget.sprite.id).then(()=>true,()=>false))throw new Error('Forget retained derived pixels or removed neighbor raw frame');
-      const survivors=await Promise.all(items.slice(1).map(async ({id})=>({id,webp:await readFrame(db,raw,id)})));
-      if(survivors.some(m=>!m.webp))throw new Error('Survivor raw frame missing');
+      const survivors=await Promise.all(items.slice(1).map(async ({id})=>{
+        const file=await readFrame(db,raw,id);
+        if(!file)throw new Error('Survivor raw frame missing');
+        // OPFS generation filenames are opaque; File.type can be empty.
+        const header=new Uint8Array(await file.slice(0,12).arrayBuffer());
+        const ascii=(a,b)=>String.fromCharCode(...header.slice(a,b));
+        if(ascii(0,4)!=='RIFF'||ascii(8,12)!=='WEBP')throw new Error('Survivor has no WebP container');
+        return {id,webp:file.slice(0,file.size,'image/webp')};
+      }));
       const repacked=await compactMoments(survivors,permit);
-      if(repacked.kind!=='verified')throw new Error('Canary repack not verified');
+      if(repacked.kind!=='verified')throw new Error('Canary repack not verified: '+repacked.reason);
       const forDelete=await request(await ask(worker,{kind:'snapshot',segmentId:id}),repacked);
       const readPublished=async meta=>await (await media.getFileHandle(meta.id)).getFile();
       const withoutCanary=await scanDerived({media:await readPublished(forDelete.video),sprite:await readPublished(forDelete.sprite)},survivors.length);

@@ -1,0 +1,13 @@
+.site-monogram {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 1.65em;
+  block-size: 1.65em;
+  margin-inline-end: 0.4em;
+  background: Canvas;
+  color: CanvasText;
+  border: 1px solid currentcolor;
+  border-radius: 0.3em;
+  font: 700 0.82em/1 system-ui, sans-serif;
+  vertical-align: middle;
+}

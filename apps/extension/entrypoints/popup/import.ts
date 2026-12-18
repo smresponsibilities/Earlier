@@ -9,6 +9,16 @@ export function safeSite(input: unknown): string | undefined {
     return u.origin;
   } catch { return; }
 }
+/** A text-only fallback from the visible site origin. It never reads page icons. */
+export function siteMonogram(input: unknown): string {
+  const site = safeSite(input);
+  if (!site) return '–';
+  const host = new URL(site).hostname.replace(/\.$/, '').replace(/^www\./, '');
+  if (host.startsWith('[') || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host)) return 'IP';
+  const label = host.split('.', 1)[0] ?? '';
+  if (label.startsWith('xn--')) return 'ID';
+  return label.match(/^[a-z0-9]{1,2}/i)?.[0].toUpperCase() ?? '–';
+}
 function csv(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [], field = '', quoted = false, endedQuote = false;

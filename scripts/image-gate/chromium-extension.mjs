@@ -16,6 +16,38 @@ try {
   });
   const background=context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
   const extension=new URL(background.url()).origin==='null' ? background.url().split('/').slice(0,3).join('/') : new URL(background.url()).origin;
+  let welcome;
+  for (let i=0; !welcome && i<40; i++) {
+    welcome=context.pages().find(page => page.url()===extension+'/welcome.html');
+    if (!welcome) await new Promise(resolve => setTimeout(resolve,250));
+  }
+  assert(welcome,'fresh install must open welcome.html');
+  const errors=[];
+  const external=[];
+  welcome.on('pageerror', error => errors.push(String(error)));
+  welcome.on('request', request => { if (/^https?:/.test(request.url())) external.push(request.url()); });
+  await welcome.getByRole('heading',{name:'Find the moment you remember.'}).waitFor();
+  const scrub=welcome.getByRole('slider');
+  await scrub.focus();
+  await scrub.press('End');
+  assert.equal(await scrub.inputValue(),'11');
+  await welcome.getByRole('button',{name:'Next'}).click();
+  await welcome.getByRole('button',{name:'Skip import'}).click();
+  await welcome.getByLabel('Exclude a site').fill('private.example');
+  await welcome.getByRole('button',{name:'Add',exact:true}).click();
+  await welcome.getByLabel('Imported history retention').selectOption('30');
+  await welcome.getByRole('button',{name:'Next'}).click();
+  await welcome.getByRole('button',{name:'Start Visual Timeline'}).click();
+  await welcome.getByRole('heading',{name:'Your timeline'}).waitFor();
+  await welcome.reload();
+  await welcome.getByText('No imported history.').waitFor();
+  assert.deepEqual(await welcome.evaluate(async () => (await chrome.storage.local.get('earlier-privacy-v1'))['earlier-privacy-v1']),
+    { onboardingCompleted:true, captureEnabled:false, retentionDays:30, excludedDomains:['private.example'] });
+  assert.equal(await welcome.evaluate(() => chrome.permissions.contains({permissions:['history']})),false);
+  assert.deepEqual(errors,[]);
+  assert.deepEqual(external,[]);
+  await welcome.close();
+  console.log('Chromium welcome opened on install; synthetic scrub, no-import setup and durable local preferences passed.');
   const page=await context.newPage();
   await page.goto(extension+'/popup.html');
   const replies=await page.evaluate(async () => {

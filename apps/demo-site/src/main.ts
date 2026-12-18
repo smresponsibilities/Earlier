@@ -1,5 +1,5 @@
 import { mount } from 'svelte';
-import Foundation from '@earlier/ui';
+import Foundation from './Demo.svelte';
 
 const target = document.getElementById('app');
 if (!target) throw new Error('Missing demo mount');

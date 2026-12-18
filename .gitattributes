@@ -2,3 +2,7 @@
 pnpm-lock.yaml text eol=lf
 THIRD_PARTY_NOTICES.md text eol=lf
 apps/extension/public/third-party/*.txt text eol=lf
+
+# The cross-platform generator verifies SVG bytes, not just markup.
+apps/demo-site/public/favicon.svg text eol=lf
+scripts/supply-chain/wxt-0.21.5-LICENSE.txt text eol=lf

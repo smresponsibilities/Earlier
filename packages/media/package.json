@@ -1,1 +1,1 @@
-{ "name": "@earlier/media", "private": true, "type": "module", "exports": "./src/index.ts" }
+{"name":"@earlier/media","private":true,"type":"module","exports":"./src/index.ts","dependencies":{"mediabunny":"1.66.8"}}

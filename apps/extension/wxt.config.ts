@@ -5,7 +5,7 @@ import { defineConfig } from 'wxt';
 export default defineConfig({
   zip: {
     sourcesRoot: fileURLToPath(new URL('../..', import.meta.url)),
-    includeSources: ['README.md', 'docs/roadmap.md', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
+    includeSources: ['LICENSE', 'TRADEMARKS.md', 'THIRD_PARTY_NOTICES.md', 'README.md', 'docs/roadmap.md', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
       'apps/extension/{entrypoints,public,media}/**', 'apps/extension/*.{json,ts}',
       'apps/demo-site/{src/**,*.html,*.json,*.ts}', 'packages/*/{package.json,src/**}'],
   },

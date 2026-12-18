@@ -287,12 +287,18 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
       const missing: string[] = [];
       let totalBytes = 0;
       let invalidByteAccounting = false;
-      for (const row of rows) {
-        if (!Number.isSafeInteger(row.bytes) || row.bytes <= 0 || !Number.isSafeInteger(totalBytes + row.bytes))
-          invalidByteAccounting = true;
-        else totalBytes += row.bytes;
-        try { const file = await (await dir.getFileHandle(row.file)).getFile(); if (file.size !== row.bytes) missing.push(row.id); }
-        catch (error) { if (error instanceof DOMException && error.name === 'NotFoundError') missing.push(row.id); else throw error; }
+      for (let offset = 0; offset < rows.length; offset += 50) {
+        const batch = rows.slice(offset, offset + 50);
+        const absent = await Promise.all(batch.map(async row => {
+          try { return (await (await dir.getFileHandle(row.file)).getFile()).size !== row.bytes; }
+          catch (error) { if (error instanceof DOMException && error.name === 'NotFoundError') return true; throw error; }
+        }));
+        for (const [index, row] of batch.entries()) {
+          if (!Number.isSafeInteger(row.bytes) || row.bytes <= 0 || !Number.isSafeInteger(totalBytes + row.bytes))
+            invalidByteAccounting = true;
+          else totalBytes += row.bytes;
+          if (absent[index]) missing.push(row.id);
+        }
       }
       let pruned = 0;
       const enumerable = dir as FileSystemDirectoryHandle & { keys(): AsyncIterable<string> };

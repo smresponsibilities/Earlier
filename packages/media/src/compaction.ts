@@ -81,13 +81,13 @@ async function produce(moments: readonly RawMoment[], pick: Pick, preference: Pr
     throw error;
   } finally {if(encoder && encoder.state!=='closed') encoder.close();}
 }
-async function verify(blob:Blob,moments:readonly RawMoment[],w:number,h:number,permit:IdlePermit) {
+async function verify(blob:Blob,moments:readonly RawMoment[],w:number,h:number,permit:IdlePermit,allFrames=false) {
   const input=new Input({source:new BlobSource(blob),formats:ALL_FORMATS});
   try {
     const track=await input.getPrimaryVideoTrack();
     if(!track) throw new Error('No video track');
     const sink=new VideoSampleSink(track);
-    const indexes=[0,Math.floor(moments.length/2),moments.length-1];
+    const indexes=allFrames ? moments.map((_, i) => i) : [0,Math.floor(moments.length/2),moments.length-1];
     const distances:number[]=[];
     for(const i of indexes) {
       assertIdle(permit);
@@ -152,4 +152,33 @@ export async function compactMoments(moments:readonly RawMoment[],permit:IdlePer
     }
   }
   return {kind:'native',reason:noSavings?'no-savings':'no-verified-codec'};
+}
+
+/** Explicit export is separate from vault compaction: no sprite, publish or savings claim. */
+export async function encodeWebmReel(moments: readonly RawMoment[], permit: IdlePermit): Promise<Blob> {
+  if (moments.length < 2 || moments.length > 120 || new Set(moments.map(x => x.id)).size !== moments.length ||
+      moments.some(x => x.webp.type !== 'image/webp' || !x.webp.size || x.webp.size > 2_000_000) ||
+      moments.reduce((bytes, x) => bytes + x.webp.size, 0) > 64 * 1024 * 1024) {
+    throw new Error('Reel input exceeds the supported bounds');
+  }
+  assertIdle(permit);
+  if (typeof VideoEncoder === 'undefined' || typeof VideoDecoder === 'undefined') throw new Error('WebM encoding unavailable');
+  const first = await createImageBitmap(moments[0]!.webp);
+  const scale = Math.min(1, 1280 / first.width, 720 / first.height);
+  const w = Math.max(16, Math.floor(first.width * scale / 16) * 16);
+  const h = Math.max(16, Math.floor(first.height * scale / 16) * 16);
+  first.close();
+  for (const preference of ['no-preference', 'prefer-software'] as const) {
+    try {
+      const media = await produce(moments, PICKS[0]!, preference, w, h, permit);
+      if (!media.size || media.size > 32 * 1024 * 1024 || media.type !== 'video/webm') throw new Error('WebM output exceeds bounds');
+      await verify(media, moments, w, h, permit, true);
+      assertIdle(permit);
+      return media;
+    } catch (error) {
+      assertIdle(permit);
+      if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    }
+  }
+  throw new Error('Could not encode and verify a VP9 WebM in this browser');
 }

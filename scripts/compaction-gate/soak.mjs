@@ -152,16 +152,18 @@ export async function runVaultSoak(browser, url) {
         }
         const deltas=await readRequest(db.transaction('search_deltas').objectStore('search_deltas').index('by_month').count(day.slice(0,7)));
         if(!(deltas>=0 && deltas<=50)) throw new Error('Search delta budget exceeded: '+deltas);
+        const populatedRepair=await client.request({kind:'repair'});
+        if(populatedRepair.missing.length||populatedRepair.pruned||populatedRepair.reelsPruned||
+          (await framesOnDay(db,day)).length!==rows.length)
+          throw new Error('Pre-prune repair changed a clean populated vault');
         const cleanup=[];
         for(let batch=0;batch<4;batch++)
           cleanup.push((await client.request({kind:'maintenance',retentionDays:7})).segmentsPruned);
-        const report=await client.request({kind:'repair'});
-        if((await framesOnDay(db,day)).length||(await searchMonth(db,day.slice(0,7),'Deterministic')).length||
-          report.missing.length||report.pruned||report.reelsPruned)throw new Error('Soak cleanup left IndexedDB, search or OPFS data');
+        if((await framesOnDay(db,day)).length||(await searchMonth(db,day.slice(0,7),'Deterministic')).length)throw new Error('Soak cleanup left IndexedDB, search or OPFS data');
         let generations=0;
         for await(const file of dir.keys())if(file.startsWith('frame-'))generations++;
         if(generations)throw new Error('Soak cleanup left frame generation files');
-        return {verifiedFrames:rows.length,cleanup,deltas,timings};
+        return {verifiedFrames:rows.length,repairFrames:rows.length,cleanup,deltas,timings};
       } finally {db.close();}
     });
     assert.equal(result.verifiedFrames,limit);

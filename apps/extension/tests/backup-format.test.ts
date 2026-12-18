@@ -5,6 +5,11 @@ const frameId = '12345678-1234-4123-a123-123456789abc';
 const clean = {version:1, exclusions:['https://example.com'], labels:[{frameId,title:'My label'}], pins:[frameId]};
 const parse = (v: unknown) => parseBackup(JSON.stringify(v));
 describe('metadata backup v1', () => {
+  it('round trips hostname and IPv6 loopback exclusions', async () => {
+    const backup = {...clean, exclusions: ['https://example.com', 'https://localhost', 'https://[::1]']};
+    expect(parse(backup)).toEqual(backup);
+    await expect(readBackup({size:JSON.stringify(backup).length,text:async () => JSON.stringify(backup)})).resolves.toEqual(backup);
+  });
   it('round trips only the explicit schema', () => expect(parse(clean)).toEqual(clean));
   it.each(['history','screenshot','permission','__proto__'])('rejects unexpected %s keys', key => {
     expect(() => parse({...clean,[key]:[]})).toThrow();

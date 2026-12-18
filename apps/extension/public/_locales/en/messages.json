@@ -1,4 +1,4 @@
 {
-  "extName": { "message": "Daystrip Dev" },
-  "extDesc": { "message": "A local visual timeline foundation. This build does not record browsing." }
+  "extName": { "message": "Earlier" },
+  "extDesc": { "message": "A local visual timeline for screenshots you choose to save." }
 }

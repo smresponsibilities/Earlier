@@ -79,7 +79,7 @@
       document.body.append(link);
       link.click();
       link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
       status = 'Metadata backup prepared.';
     } catch { status = 'Could not export metadata. Only exact site exclusions are supported, and backups are limited to 10 MiB.'; }
     finally { backingUp = false; }

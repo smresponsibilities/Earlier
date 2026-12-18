@@ -13,6 +13,8 @@ for (const browser of ['chrome', 'edge', 'firefox']) {
   const folder = new URL(browser + '-mv3/', output);
   const manifest = JSON.parse(await readFile(new URL('manifest.json', folder), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.version, '0.1.0');
+  assert.equal(locale.extName.message, 'Earlier');
   assert.equal(manifest.default_locale, 'en');
   assert.equal(manifest.name, '__MSG_extName__');
   assert.equal(manifest.description, '__MSG_extDesc__');
@@ -24,7 +26,7 @@ for (const browser of ['chrome', 'edge', 'firefox']) {
   assert.deepEqual(JSON.parse(await readFile(new URL('_locales/en/messages.json', folder), 'utf8')), locale);
   const background = manifest.background;
   if (firefox) {
-    assert.equal(manifest.browser_specific_settings.gecko.id, 'daystrip-dev@shivammahajan.com');
+    assert.equal(manifest.browser_specific_settings.gecko.id, 'earlier@shivammahajan.com');
     assert.deepEqual(manifest.browser_specific_settings.gecko.data_collection_permissions.required, ['none']);
     assert.ok(background.scripts?.length);
     assert.equal(background.service_worker, undefined);

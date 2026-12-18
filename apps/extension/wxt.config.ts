@@ -35,7 +35,7 @@ export default defineConfig({
     ...(browser === 'firefox' ? {
       browser_specific_settings: {
         gecko: {
-          id: 'daystrip-dev@shivammahajan.com',
+          id: 'earlier@shivammahajan.com',
           strict_min_version: '126.0',
           data_collection_permissions: { required: ['none'] },
         },

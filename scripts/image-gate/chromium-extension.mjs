@@ -32,8 +32,10 @@ try {
   await scrub.focus();
   await scrub.press('End');
   assert.equal(await scrub.inputValue(),'11');
-  await welcome.getByRole('button',{name:'Next'}).click();
-  await welcome.getByRole('button',{name:'Skip import'}).click();
+  await scrub.press('Home');
+  assert.equal(await scrub.inputValue(),'0');
+  await welcome.getByRole('button',{name:'Next'}).press('Enter');
+  await welcome.getByRole('button',{name:'Skip import'}).press('Enter');
   await welcome.getByLabel('Exclude a site').fill('private.example');
   await welcome.getByRole('button',{name:'Add',exact:true}).click();
   await welcome.getByLabel('Retention for imported visits and screenshot pruning').selectOption('30');
@@ -83,13 +85,16 @@ try {
   const save=page.getByRole('button',{name:'Save current tab'});
   const consent=page.getByRole('checkbox',{name:'Allow one screenshot of this tab'});
   assert(await save.isDisabled());
-  await consent.check();
+  await consent.focus();
+  await consent.press('Space');
+  assert(await consent.isChecked());
   await save.dispatchEvent('click');
   assert.equal(await page.getByRole('status').allTextContents().then(values => values.includes('Screenshot saved in this browser.')),false);
   // A trusted click in an extension-document tab does not authorize capturing that tab.
-  await save.click();
+  await save.press('Enter');
   await page.getByText('Screenshot was not saved. Reopen on a permitted tab and try again.').waitFor({state:'visible'});
   assert(await save.isDisabled());
+  assert.equal(await consent.isChecked(),false,'Denied capture did not consume the one-shot consent');
   assert.equal(await page.evaluate(async () => (await indexedDB.databases()).some(db=>db.name==='earlier-vault-v1')),false);
   console.log('Chromium packaged popup refused synthetic and extension-page capture; no durable vault opened.');
   await page.getByLabel('Choose site export').setInputFiles({
@@ -173,6 +178,10 @@ try {
   const timelineSlider = overview.getByRole('slider', {name:'Moment'});
   await timelineSlider.focus();
   await timelineSlider.press('End');
+  assert.equal(await timelineSlider.inputValue(), '1');
+  await timelineSlider.press('Home');
+  assert.equal(await timelineSlider.inputValue(), '0');
+  await timelineSlider.press('ArrowRight');
   assert.equal(await timelineSlider.inputValue(), '1');
   assert.equal(await overview.getByText('denied.test').count(), 0);
   await overview.getByLabel('Label', {exact:true}).fill('Saved documentation');

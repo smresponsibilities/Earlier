@@ -68,6 +68,8 @@ jobs:
           mkdir -p tests/artifacts/supply-chain
           node scripts/supply-chain/check-licenses.mjs --check --json-output tests/artifacts/supply-chain/licenses.json
           pnpm audit --prod --audit-level=moderate --json > tests/artifacts/supply-chain/audit.json
+          # WXT code is rendered into the browser bundles despite its devDependency edge.
+          pnpm audit --audit-level=moderate --json > tests/artifacts/supply-chain/audit-full.json
       - name: Verify dependencies rendered into the four distributable builds
         shell: bash
         run: |
@@ -84,6 +86,7 @@ jobs:
           node scripts/supply-chain/validate-sbom.mjs "$d/earlier.cdx.json" "$RUNNER_TEMP/earlier-cdx-schema"
           cat THIRD_PARTY_NOTICES.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: ${{ !cancelled() && hashFiles('tests/artifacts/supply-chain/audit.json') != '' }}
         with:
           name: gate-8-supply-chain-${{ runner.os }}
           path: tests/artifacts/supply-chain/

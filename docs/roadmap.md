@@ -1,6 +1,26 @@
 # Visual timeline extension — engineering roadmap
 
-Working codename: `daystrip-dev`. This is a local-first browser extension for reviewing your own browsing as visual segments and topic lanes. The demo uses only authored synthetic examples. Names shortlisted: Sortline, Dayskim, Skimline, Flipsheet. Drop Dayfold given the reported tracker/planner collision. The shortlist is not trademark clearance. Review the real interface after a 48-hour opt-in trial before choosing the public name. Keep branding in `packages/core/src/brand.ts` and `apps/extension/public/_locales/en/messages.json`; assert parity so changing the name never requires changing a storage key or browser ID.
+Earlier is a local-first browser extension for reviewing screenshots you manually save as visual segments and topic lanes. The demo uses only authored synthetic examples. The Firefox release candidate uses `earlier@shivammahajan.com`.
+
+## Acceptance status
+
+This roadmap describes full ticket scope, not a list of completed or released features. The baseline here is [`d7e653f4`](https://github.com/smresponsibilities/Earlier/commit/d7e653f4a1f8d298254a06f49bc03d3e79d318a9) (PR [#21](https://github.com/smresponsibilities/Earlier/pull/21)). Seven workflows passed on that exact main push, including [Image Bridge](https://github.com/smresponsibilities/Earlier/actions/runs/50393728907), [Privacy and Soak](https://github.com/smresponsibilities/Earlier/actions/runs/50393728961), and [Supply Chain](https://github.com/smresponsibilities/Earlier/actions/runs/50393728824). A green workflow does not mean every scenario or physical acceptance row ran.
+
+| Tickets | On the v0.1 candidate baseline | Remaining or deferred |
+| --- | --- | --- |
+| T-01–T-05 | Three-browser MV3 packages; pure policy and segmentation/search; IndexedDB/OPFS storage and image processing | Physical browser acceptance and any unrecorded target benchmarks remain separate |
+| T-06 | Tested compaction/recovery and explicit local WebM export | No production background compaction, source-frame replacement or raw purge |
+| T-07–T-11 | Manual Save, optional History, local Overview and popup, storage recovery, backup and privacy/soak evidence | No passive capture or optional page-text collector; physical toolbar, native dialogs and related checks are not certified by hosted results |
+| T-12 | Authored standalone demo, verified launch media and extracted Firefox build | Live Pages, store publication and unverified companion/comparison deliverables |
+| T-13 | URL, message and markup boundary hardening | Extend regression coverage as new inputs or privileged features are added |
+| T-14 | Local icon/monogram scope only | Optional bounded raster/favicon cache is deferred; no remote icons |
+| T-15 | Schema v1; connection-cache recovery work is not a version upgrade | Future schema migration, recovery and rollback matrix |
+| T-16 | Manual capture identity and focus checks | Full mixed-DPI, zoom, scroll replay and physical matrix |
+| T-17 | Existing keyboard UI and English browser labels | Full accessibility assessment, localization and pseudo-locale evidence |
+| T-18 | Local deterministic baseline; no summarization or desktop transport | Optional on-device summarization and a companion contract/transport have separate review gates |
+| T-19 | License/advisory gates, SBOM validation, build inventory and reproducible Firefox source tests | Official tagged artifacts and store review are not yet certified |
+
+See the [physical browser acceptance receipt](v0.1-smoke-receipt.md). Keep draft backlog work separate from the v0.1 candidate. Do not interpret the roadmap or this table as authorization to tag, deploy, publish, or silently widen extension permissions.
 
 ## Cross-cutting requirements
 
@@ -12,7 +32,7 @@ Working codename: `daystrip-dev`. This is a local-first browser extension for re
 
 ## Epic 1 — Cross-browser foundation and pure core
 
-### T-01 · Workspace, target matrix, branding, CSP — next
+### T-01 · Workspace, target matrix, branding, CSP
 - Create a pinned pnpm workspace: pure TypeScript `packages/core`, boundary packages `media` and `storage`, Svelte 5 `packages/ui`, WXT `apps/extension`, and `apps/demo-site`. Keep feature work out of stubs.
 - Build Chrome, Edge, and Firefox MV3. Use `__MSG_extName__`/`__MSG_extDesc__` and stable Firefox dev ID; background shapes may differ. Keep Chromium-only offscreen out of Firefox and capability-gate other permissions. The brief listed tabs/storage/alarms/idle/unlimitedStorage plus optional history/tabGroups; defer unused privileged permissions rather than pre-grant them. Reject wildcard/file hosts. Strict `script-src 'self'; object-src 'self'; worker-src 'self'; connect-src 'none'` for extension pages; packaged workers, no inline/remote scripts. The scaffold must record nothing.
 - Use Vitest and `WxtVitest()`/fake browser; typecheck, lint, check all emitted manifests, build all targets and package Firefox. Keep service worker below 40 KiB gzipped and keep UI/media out of it. Inspect generated manifest/entrypoint differences in the job summary. Gate 1 Linux and Windows; actually load browsers before claiming runtime parity.
@@ -131,7 +151,7 @@ Working codename: `daystrip-dev`. This is a local-first browser extension for re
 | 5 | Firefox WebDriver BiDi + verified `installExtension`, Linux | `pnpm test:e2e:firefox` |
 | 6 | Screenshots/visual review, tagged fixture manifests | Browser-specific visual suites |
 | 7 | Crash, soak, privacy and integrity reports | Dedicated privacy/recovery job |
-| 8 | Dependency license/audit review, SBOM and release reproducibility | Planned with T-19 |
+| 8 | Dependency license/audit review, SBOM and release reproducibility | `gate-8-supply-chain.yml` |
 
 Days 1–3: T-01/02/03; Days 4–6: T-04/05 and gesture-only T-07 + thin T-09, then 48 hours of deliberate dogfooding; Days 7–10: T-06/08/09/10; Days 11–14: T-11/12, privacy review, evidence and launch readiness. No deadline is promised. T-01 establishes Gate 1 and starts Gate 2; later commands belong to their tickets.
 

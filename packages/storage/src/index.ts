@@ -11,11 +11,12 @@ type Request =
   | { kind: 'deleteFrames'; ids: string[] }
   | { kind: 'repair' | 'estimate' | 'persist' };
 export class VaultClient {
-  private worker = new Worker(new URL('./vault-worker.ts', import.meta.url), { type: 'module' });
+  private worker: Worker;
   private sequence = 0;
   private closed = false;
   private pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
-  constructor() {
+  constructor(worker = new Worker(new URL('./vault-worker.ts', import.meta.url), { type: 'module' })) {
+    this.worker = worker;
     this.worker.onmessage = ({ data }) => {
       const entry = this.pending.get(data.id);
       if (!entry) return;

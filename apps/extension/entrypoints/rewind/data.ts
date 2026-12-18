@@ -1,4 +1,4 @@
-import { VaultClient } from '../../../../packages/storage/src/index.ts';
+import { makeVaultClient } from '../../media/vault-client';
 import { DIRECTORY, openVault, readFrame, readRequest, commit, type Frame, type Segment } from '../../../../packages/storage/src/vault';
 import { browser } from 'wxt/browser';
 import { dayMs } from '../welcome/history';
@@ -28,30 +28,67 @@ export async function groupFrames(ids: readonly string[], group: string) {
   } finally { db.close(); }
 }
 
-export async function load() {
+function frameDates(db: IDBDatabase): Promise<Set<string>> {
+  return new Promise((resolve, reject) => {
+    const days = new Set<string>();
+    const request = db.transaction('frames').objectStore('frames').index('by_day_ts').openKeyCursor();
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) { resolve(days); return; }
+      const key = cursor.key;
+      if (Array.isArray(key) && typeof key[1] === 'number' && Number.isFinite(key[1])) days.add(dayKey(key[1]));
+      cursor.continue();
+    };
+  });
+}
+export async function load(requestedDay?: string) {
   const db = await openVault();
   try {
-    const frames = await readRequest<Frame[]>(db.transaction('frames').objectStore('frames').getAll());
-    const segments = await readRequest<Segment[]>(db.transaction('segments').objectStore('segments').getAll());
-    const saved = await loadOnboarding();
-    const record = await readRequest<{ edits: Record<string, Edit>; groups?: Record<string,string> } | undefined>(db.transaction('settings').objectStore('settings').get(id));
+    const [capturedDates, saved, record, allowed] = await Promise.all([
+      frameDates(db),
+      loadOnboarding(),
+      readRequest<{ edits: Record<string, Edit>; groups?: Record<string,string> } | undefined>(db.transaction('settings').objectStore('settings').get(id)),
+      browser.permissions.contains({permissions: ['history']}),
+    ]);
+    const now = Date.now();
+    const earliest = now - (saved?.retentionDays ?? 14) * dayMs;
+    const visits = (allowed ? saved?.history ?? [] : []).filter(v => safeOrigin(v.origin) && Number.isFinite(v.ts) && v.ts >= earliest && v.ts <= now);
+    const days = [...new Set([...capturedDates, ...visits.map(v => dayKey(v.ts))])].sort().reverse();
+    const day = requestedDay && days.includes(requestedDay) ? requestedDay : days[0] ?? '';
+    const frames: Frame[] = [];
+    if (day) {
+      const [y,m,d] = day.split('-').map(Number);
+      const lower = +new Date(y!,m!-1,d!);
+      const upper = +new Date(y!,m!-1,d!+1);
+      // Real writes use UTC day keys. Also query the local key for old test/dev snapshots.
+      const keys = new Set([day]);
+      let midnight = new Date(lower);
+      midnight.setUTCHours(0,0,0,0);
+      while (+midnight < upper) {
+        keys.add(midnight.toISOString().slice(0,10));
+        midnight = new Date(+midnight + dayMs);
+      }
+      const index = db.transaction('frames').objectStore('frames').index('by_day_ts');
+      for (const page of await Promise.all([...keys].map(key => readRequest<Frame[]>(index.getAll(IDBKeyRange.bound([key,lower],[key,upper],false,true))))))
+        frames.push(...page);
+    }
     const moments: Moment[] = [];
     for (const f of frames) {
       const origin = safeOrigin(f.url);
       if (origin && Number.isFinite(f.ts)) moments.push({ id: 'frame:' + f.id, ts: f.ts, origin, frame: f.id, segment: f.segment, ...(record?.groups?.[f.id] ? {group:record.groups[f.id]} : {}) });
     }
     const seen = new Set(moments.map(m => m.origin + ':' + m.ts));
-    const allowed = await browser.permissions.contains({permissions: ['history']});
-    const earliest = Date.now() - (saved?.retentionDays ?? 14) * dayMs;
-    for (const v of allowed ? saved?.history ?? [] : []) {
+    for (const v of visits) {
       const origin = safeOrigin(v.origin);
       const key = origin + ':' + v.ts;
-      if (!origin || !Number.isFinite(v.ts) || v.ts < earliest || v.ts > Date.now() || seen.has(key)) continue;
+      if (!origin || dayKey(v.ts) !== day || seen.has(key)) continue;
       seen.add(key);
       moments.push({id: 'visit:' + key, ts: v.ts, origin});
     }
-    const days = [...new Set(moments.map(m => dayKey(m.ts)))].sort().reverse();
-    return { moments, days, edits: record?.edits ?? {}, pins: Object.fromEntries(segments.map(s => [s.id,s.pinned])) as Record<string, boolean> };
+    const segments = db.transaction('segments').objectStore('segments');
+    const segmentRows = await Promise.all([...new Set(frames.map(f => f.segment))].map(key => readRequest<Segment | undefined>(segments.get(key))));
+    return { moments, days, day, edits: record?.edits ?? {}, pins: Object.fromEntries(segmentRows.flatMap(row => row ? [[row.id,row.pinned]] : [])) as Record<string, boolean> };
   } finally { db.close(); }
 }
 export async function saveEdit(key: string, edit: Edit) {
@@ -92,6 +129,6 @@ export async function localFrame(frame: string) {
 }
 
 export async function deleteFrames(ids: string[]): Promise<void> {
-  const vault = new VaultClient();
+  const vault = makeVaultClient();
   try { await vault.request({kind:'deleteFrames', ids}); } finally { vault.close(); }
 }

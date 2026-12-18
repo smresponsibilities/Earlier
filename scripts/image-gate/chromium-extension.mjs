@@ -119,10 +119,21 @@ try {
         store.put({...common,id:'a',ts});
         store.put({...common,id:'b',ts:ts+1000});
         store.put({...common,id:'c',ts,url:'https://denied.test/personal'});
+        const older = new Date(now);
+        older.setDate(older.getDate()-1);
+        const olderDay = older.toISOString().slice(0,10);
+        store.put({...common,day:olderDay,id:'yesterday',ts:+older,url:'https://older.test'});
       });
     } finally { db.close(); }
   });
   await overview.reload();
+  await overview.locator('.card').filter({hasText:'fixture.test'}).waitFor();
+  assert.equal(await overview.locator('.card').filter({hasText:'older.test'}).count(), 0);
+  const dayPicker = overview.getByLabel('Day', {exact:true});
+  await dayPicker.selectOption({index:1});
+  await overview.locator('.card').filter({hasText:'older.test'}).waitFor();
+  assert.equal(await overview.locator('.card').filter({hasText:'fixture.test'}).count(), 0);
+  await dayPicker.selectOption({index:0});
   await overview.getByRole('group', {name:'Day ribbon'}).getByRole('button', {name:/fixture\.test/}).click();
   await overview.waitForFunction(() => document.querySelector('canvas').getContext('2d').getImageData(480,270,1,1).data[3] === 255);
   const timelineSlider = overview.getByRole('slider', {name:'Moment'});

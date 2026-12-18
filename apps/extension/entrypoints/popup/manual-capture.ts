@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser';
 import { PolicyEngine } from '@earlier/core';
-import { VaultClient } from '../../../../packages/storage/src/index.ts';
+import { makeVaultClient } from '../../media/vault-client';
 import { CaptureCoordinator, type CaptureSnapshot } from '../../media/capture-coordinator';
 
 const KEY = 'earlier-privacy-v1';
@@ -81,7 +81,7 @@ export function mountManualCapture(target: HTMLElement) {
           return {...tab,captureEnabled:true,foregroundGesture:true,focused:true,incognito:false,idleState:'active',
             consentGeneration:clickedEpoch,navigationGeneration:clickedEpoch,focusGeneration:clickedEpoch,now:Date.now()};
         };
-        const client = new VaultClient();
+        const client = makeVaultClient();
         try {
           const coordinator = new CaptureCoordinator({
             now: () => performance.now(),

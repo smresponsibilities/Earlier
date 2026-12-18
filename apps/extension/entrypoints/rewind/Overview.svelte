@@ -19,6 +19,7 @@
   let selected = $state('');
   let step = $state(0);
   let ready = $state(false);
+  let requestDay: (value?: string) => void = () => {};
   let status = $state('');
   let canvas: HTMLCanvasElement | undefined = $state();
   let detail: HTMLElement | undefined = $state();
@@ -88,9 +89,8 @@
     try {
       await deleteFrames([frameId]);
       moments = moments.filter(m => m.frame !== frameId);
-      days = [...new Set(moments.map(m => dayKey(m.ts)))].sort().reverse();
-      if (!days.includes(day)) selectDay(days[0] ?? '');
-      else step = Math.max(0, step - 1);
+      step = Math.max(0, step - 1);
+      requestDay(day);
       status = 'Saved screenshot deleted.';
     } catch { status = 'Could not delete the saved screenshot.'; }
   }
@@ -104,18 +104,25 @@
 
   onMount(() => {
     let alive = true;
-    let importsInvalidated = false;
-    void load().then(result => {
-      if (!alive) return;
-      moments = importsInvalidated ? result.moments.filter(m => m.frame) : result.moments;
-      days = [...new Set(moments.map(m => dayKey(m.ts)))].sort().reverse();
-      edits = result.edits; pins = result.pins; day = days[0] ?? ''; ready = true;
-    }).catch(() => { if (alive) { status = 'Could not open local storage.'; ready = true; } });
+    let epoch = 0;
+    requestDay = value => {
+      const generation = ++epoch;
+      void load(value).then(result => {
+        if (!alive || generation !== epoch) return;
+        moments = result.moments;
+        days = result.days;
+        edits = result.edits;
+        pins = result.pins;
+        day = result.day;
+        ready = true;
+      }).catch(() => {
+        if (alive && generation === epoch) { status = 'Could not open local storage.'; ready = true; }
+      });
+    };
+    requestDay();
     const clearImports = () => {
-      importsInvalidated = true;
       moments = moments.filter(m => m.frame);
-      days = [...new Set(moments.map(m => dayKey(m.ts)))].sort().reverse();
-      if (!days.includes(day)) selectDay(days[0] ?? '');
+      requestDay(day);
     };
     const revoked = (p: {permissions?: string[]}) => { if (p.permissions?.includes('history')) clearImports(); };
     const cleared = (message: unknown, sender: {id?: string}) => {
@@ -162,7 +169,7 @@
     selected = b.id; step = 0;
     if (focus) void tick().then(() => detail?.focus());
   }
-  function selectDay(value: string) { stopPlayback(); cancelAnimationFrame(raf); day = value; count = 24; selected = ''; step = 0; }
+  function selectDay(value: string) { stopPlayback(); cancelAnimationFrame(raf); day = value; count = 24; selected = ''; step = 0; requestDay(value); }
   function scrub(event: PointerEvent, block: Block) {
     if (playback !== undefined || event.pointerType !== 'mouse' || !block.moments.some(m => m.frame)) return;
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();

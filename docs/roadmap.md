@@ -109,6 +109,7 @@ Working codename: `daystrip-dev`. This is a local-first browser extension for re
 ### T-18 · Optional local summarization and companion contracts
 - Keep deterministic titles offline by default. Feature-detect on-device summarization only after opt-in; disclose browser-managed model downloads separately. Pass minimal titles/headings, never raw pixels. Keep the versioned browser/desktop event contract independent of transports; validate bounds, payload version and provenance, never auto-navigate deep links.
 - Ollama and native messaging are future explicit opt-ins. A loopback adapter would require a separate trust-boundary and CSP review, minimal host permissions and exact prompt preview. Do not loosen default CSP or add network/native access now.
+- T-18A implements only the pure companion event decoder: compact v1 JSON from an expected browser or desktop role, with a 256-byte cap, session lifecycle kinds, and bounded elapsed time. No URLs, free text, pixels, wall-clock time, transport, or peer authentication. No existing runtime uses it; independent future adapters must establish the expected peer and review privacy before connecting it.
 - Gates 2/4: missing/downloadable/error summarizer fallbacks, mixed synthetic contract fixtures and unchanged zero-network behavior with optional features off.
 - [Chrome on-device AI](https://developer.chrome.com/docs/ai/built-in) · [Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging).
 

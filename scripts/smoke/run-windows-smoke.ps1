@@ -31,7 +31,7 @@ Check-Native 'Find repository'
 $head = ((git -C $repo rev-parse HEAD) | Out-String).Trim()
 Check-Native 'Read candidate HEAD'
 if ($head -ne $ExpectedSha) { throw "Candidate mismatch. Expected $ExpectedSha, got $head." }
-$node = (Get-Command node -CommandType Application).Source
+$node = Get-Command node -CommandType Application | Select-Object -First 1 -ExpandProperty Source
 $nodeVersion = (& $node --version | Out-String).Trim()
 if ($nodeVersion -notmatch '^v24\.') { throw "Node 24 is required (found $nodeVersion)." }
 $root = Join-Path ([IO.Path]::GetTempPath()) ('earlier-physical-' + [Guid]::NewGuid().ToString('N'))

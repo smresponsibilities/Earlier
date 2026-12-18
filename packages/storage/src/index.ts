@@ -11,6 +11,7 @@ type Request =
   | { kind: 'segment'; segment: Segment }
   | { kind: 'delete'; segment: string }
   | { kind: 'deleteFrames'; ids: string[] }
+  | { kind: 'maintenance'; retentionDays?: number }
   | { kind: 'repair' | 'estimate' | 'persist' };
 export class VaultClient {
   private worker: Worker;

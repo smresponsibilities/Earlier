@@ -16,7 +16,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - run: node --test packages/core/tests/capture-policy.test.ts packages/core/tests/chaptering-search.test.ts
+      - run: node --test packages/core/tests/capture-policy.test.ts packages/core/tests/chaptering-search.test.ts packages/storage/tests/maintenance.test.ts
       - run: node scripts/inspect-dhash.mjs
       - uses: actions/upload-artifact@v6
         with:

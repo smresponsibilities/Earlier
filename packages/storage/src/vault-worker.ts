@@ -2,6 +2,7 @@ import { commit, DIRECTORY, openVault, readRequest } from './vault.ts';
 import { currentCompactionFiles, invalidateCompactions, reconcileCompactionFiles, unlinkCompactionFiles } from './compaction-vault.ts';
 import { compactBefore, loadMonth, saveBase, SEARCH_STORES } from './search-storage.ts';
 import type { Change } from './search-storage.ts';
+import { RETENTION_BYTE_TARGET, RETENTION_INTERVAL_MS, selectRetentionBatch } from './maintenance.ts';
 import type { Draft, Frame, Segment } from './vault.ts';
 
 type Input =
@@ -15,6 +16,7 @@ type Input =
   | { kind: 'delete'; segment: string }
   | { kind: 'deleteFrames'; ids: string[] }
   | { kind: 'repair' }
+  | { kind: 'maintenance'; retentionDays?: number }
   | { kind: 'estimate' }
   | { kind: 'persist' };
 const scope = self as unknown as DedicatedWorkerGlobalScope;
@@ -200,6 +202,50 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
     }
     case 'put': return (await putBatch(db, dir, [input], 'strict'))[0];
     case 'putBatch': return putBatch(db, dir, input.frames, input.durability === 'relaxed' ? 'relaxed' : 'strict');
+    case 'maintenance': {
+      const days = input.retentionDays;
+      if (days !== undefined && ![7,14,30].includes(days)) throw new Error('Invalid retention period');
+      const id = 'vault-maintenance-v1';
+      const now = Date.now();
+      const previous = await readRequest<{ completedAt: number } | undefined>(
+        db.transaction('settings').objectStore('settings').get(id));
+      if (days === undefined && previous && previous.completedAt <= now && now - previous.completedAt < RETENTION_INTERVAL_MS)
+        return { skipped: true };
+      const repair = await handle(db, dir, {kind:'repair'}) as {pruned:number;missing:string[];reelsPruned:number};
+      const result = {skipped:false, segmentsPruned:0, missingCount:repair.missing.length,
+        generationsPruned:repair.pruned, reelsPruned:repair.reelsPruned};
+      if (days === undefined) {
+        await commit(db, ['settings'], transaction => transaction.objectStore('settings').put({id, completedAt:now}));
+        return result;
+      }
+      // Reconciliation is diagnostic. Keep remaining data intact when committed payloads are missing.
+      if (result.missingCount) return result;
+      const tx = db.transaction(STORE);
+      const [frames, segments] = await Promise.all([
+        readRequest<Frame[]>(tx.objectStore('frames').getAll()),
+        readRequest<Segment[]>(tx.objectStore('segments').getAll()),
+      ]);
+      const bySegment = new Map<string, Frame[]>();
+      for (const frame of frames) {
+        const group = bySegment.get(frame.segment);
+        if (group) group.push(frame);
+        else bySegment.set(frame.segment, [frame]);
+      }
+      const candidates = segments.map(segment => {
+        const rows = bySegment.get(segment.id) ?? [];
+        return {
+          id: segment.id,
+          latest: rows.reduce((latest, frame) => Math.max(latest, frame.ts), segment.start),
+          bytes: rows.reduce((sum, frame) => sum + frame.bytes, 0),
+          pinned: segment.pinned !== false || segment.status !== 'ready' ||
+            !Number.isFinite(segment.start) || segment.start > now || rows.some(frame => !Number.isFinite(frame.ts) || frame.ts > now),
+        };
+      });
+      const selected = selectRetentionBatch(candidates, now - days * 86_400_000, RETENTION_BYTE_TARGET);
+      for (const segment of selected) await purge(db, dir, bySegment.get(segment) ?? [], segment);
+      await commit(db, ['settings'], transaction => transaction.objectStore('settings').put({id, completedAt:now}));
+      return {...result, segmentsPruned:selected.length};
+    }
     case 'repair': {
       const rows: Frame[] = await readRequest(db.transaction('frames').objectStore('frames').getAll());
       const files = new Set(rows.map(r => r.file));

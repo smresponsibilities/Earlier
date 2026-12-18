@@ -1,0 +1,8 @@
+# T-11A: local vault maintenance and explicit pruning
+On opening Overview after setup, the extension tries reconciliation at most once per six hours; it does not promise a timer while Overview is closed. The same origin-wide worker lock serializes maintenance and writes. This does not ask for more browser permissions or probe the network.
+
+Automatic reconciliation only removes unreferenced recognized generation names; it reports, not deletes, missing committed payloads. The explicit **Prune local screenshots** command asks before permanently deleting up to five eligible segments. It uses the newest capture in each segment, a 30-day age cutoff, and a 512 MiB target based on stored raw-frame byte metadata (not total browser usage). It preserves pins, non-ready segments and future-dated segments. It does not edit imported history or change its separate retention setting. An incomplete pass may have committed some deletions; there is no undo. Reconciliation currently scans the whole vault under the lock: only the manual segment deletion batch is bounded.
+
+Run: `pnpm check:all`. For packaged Chromium smoke from the repo root, install Playwright 1.58.2 in the test environment with its Chromium browser, build the Chrome package and run `node scripts/maintenance-gate/packaged.mjs`. The test creates only a fresh disposable Chromium profile with synthetic frame data.
+
+Remaining T-11: chunked/benchmarkable reconciliation, portable metadata backup and explicit timelapse export, extension-attributable zero-network fixture with a negative control, crash/compaction matrix, 500-frame heap slope, and cross-browser acceptance of this UI.

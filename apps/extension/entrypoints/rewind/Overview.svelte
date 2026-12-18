@@ -4,7 +4,7 @@
   import { classify } from '../../../../packages/core/src/chaptering';
   import { browser } from 'wxt/browser';
   import { cluster, dayKey, safeOrigin, type Moment, type Block } from './model';
-  import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, type Edit } from './data';
+  import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, pruneLocalCaptures, type Edit } from './data';
 
   let moments = $state<Moment[]>([]);
   let days = $state<string[]>([]);
@@ -21,6 +21,18 @@
   let ready = $state(false);
   let requestDay: (value?: string) => void = () => {};
   let status = $state('');
+  let pruning = $state(false);
+  async function prune() {
+    if (pruning || !window.confirm('Permanently remove up to five oldest unpinned screenshot segments? This removes captures older than 30 days or trims unpinned captures when screenshot storage exceeds 512 MiB. Imported visits are not changed.')) return;
+    pruning = true;
+    try {
+      const result = await pruneLocalCaptures();
+      status = result.missingCount ? 'Some capture files are missing. No saved segments were pruned.' :
+        'Screenshot segments pruned: ' + result.segmentsPruned + '.';
+      requestDay(day);
+    } catch { status = 'Storage maintenance did not finish. Refresh before checking what remains.'; }
+    finally { pruning = false; }
+  }
   let canvas: HTMLCanvasElement | undefined = $state();
   let detail: HTMLElement | undefined = $state();
   const blocks = $derived(cluster(moments.filter(m => dayKey(m.ts) === day)));
@@ -203,6 +215,7 @@
 <main>
   <header><p class="kicker">EARLIER / LOCAL BROWSER HISTORY</p><h1>Overview</h1>
     <p>Review saved captures and imported visits. Earlier keeps the site origin, not the exact page.</p>
+    <button disabled={!ready || pruning} onclick={prune}>Prune local screenshots</button>
   </header>
   {#if !ready}<p>Opening local storage…</p>
   {:else if days.length === 0}<p>No saved moments yet.</p><a href="./welcome.html">Open setup</a>

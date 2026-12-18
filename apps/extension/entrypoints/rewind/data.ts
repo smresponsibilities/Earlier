@@ -132,3 +132,9 @@ export async function deleteFrames(ids: string[]): Promise<void> {
   const vault = makeVaultClient();
   try { await vault.request({kind:'deleteFrames', ids}); } finally { vault.close(); }
 }
+
+export async function pruneLocalCaptures() {
+  const vault = makeVaultClient();
+  try { return await vault.request({kind:'maintenance', retentionDays:30}) as {segmentsPruned:number;missingCount:number}; }
+  finally { vault.close(); }
+}

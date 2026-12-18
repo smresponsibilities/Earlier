@@ -161,6 +161,7 @@
   <p class="eyebrow">EARLIER / GETTING STARTED</p>
   {#if record}
     <h1 bind:this={heading} tabindex="-1">Your timeline</h1>
+    <p><a href="./rewind.html">Open full overview</a></p>
     <p>Screenshots are off. Only the history metadata you chose to import appears here.</p>
     {#each groupDays(record.history) as [day, total] (day)}
       <p>{day} · {total} {total === 1 ? 'page' : 'pages'}</p>

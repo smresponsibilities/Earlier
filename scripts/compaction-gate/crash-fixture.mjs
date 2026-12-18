@@ -7,6 +7,7 @@ const pruneUnlink = "  for (const frame of frames) await remove(dir, frame.file)
 const publish = "    return row;\n  }catch(error){";
 
 function replaceOnce(source, needle, replacement) {
+  source = source.replaceAll('\r\n','\n');
   const at = source.indexOf(needle);
   if (at === -1 || source.indexOf(needle, at + needle.length) !== -1)
     throw new Error('Compaction crash fixture injection point changed');
@@ -16,6 +17,15 @@ function replaceOnce(source, needle, replacement) {
 export function instrumentCrashFixture(path, point, source) {
   const pause = '    self.postMessage({ crashPoint: ' + JSON.stringify(point) + ' });\n' +
     '    await new Promise(() => {});\n';
+  if (path === '/storage/vault-worker.ts' && point === 'prune-after-two') {
+    const loop = '      for (const segment of selected) await purge(db, dir, bySegment.get(segment) ?? [], segment);';
+    return replaceOnce(source, loop, `      let fixtureCompleted = 0;
+      for (const segment of selected) {
+        await purge(db, dir, bySegment.get(segment) ?? [], segment);
+        if (++fixtureCompleted === 2) {
+${pause}        }
+      }`);
+  }
   if (path === '/storage/vault-worker.ts' && ['prune-before-commit','prune-after-commit'].includes(point)) {
     const needle = point === 'prune-before-commit' ? pruneCommit : pruneUnlink;
     return replaceOnce(source,needle,pause+needle);

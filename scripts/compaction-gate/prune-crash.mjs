@@ -13,10 +13,10 @@ export async function runPruneCrash(browser,url) {
       const when=Date.parse(day);
       const marker=await new OffscreenCanvas(16,16).convertToBlob({type:'image/webp'});
       const expected=new Uint8Array(await marker.arrayBuffer()).toString();
-      const put=async(id,pinned)=>{
-        await vault.request({kind:'segment',segment:{id,day,start:when,status:'ready',pinned}});
-        const result=await vault.request({kind:'put',frame:{id,day,segment:id,ts:when,domain:'fixture.example',
-          url:'https://fixture.example/',title:id==='eligible'?'Vanishable':'Pinned'},buffer:await marker.arrayBuffer()});
+      const put=async(id,pinned,order=0)=>{
+        await vault.request({kind:'segment',segment:{id,day,start:when+order,status:'ready',pinned}});
+        const result=await vault.request({kind:'put',frame:{id,day,segment:id,ts:when+order,domain:'fixture.example',
+          url:'https://fixture.example/',title:pinned?'Pinned':'Vanishable '+id},buffer:await marker.arrayBuffer()});
         return result.file;
       };
       const pinnedFile=await put('keep',true);
@@ -73,12 +73,35 @@ export async function runPruneCrash(browser,url) {
           await assertPinned();
           states.push({point,committedBeforeRestart:deleted,orphansRecovered:repaired.pruned,retrySegments:retry.segmentsPruned,pinnedIntact:true});
         }
+        const fresh = Array.from({length:5},(_,i)=>'batch-'+i);
+        const files=[];
+        for(const [i,id] of fresh.entries()) files.push(await put(id,false,i));
+        if ((await visible()).length!==5) throw new Error('Missing pre-crash search evidence');
+        await interrupt('prune-after-two');
+        await navigator.locks.request(DIRECTORY,{signal:AbortSignal.timeout(12_000)},()=>{});
+        const present = new Set((await rows()).map(row=>row.id));
+        const searched = new Set((await visible()).map(hit=>hit.id));
+        for (const [i,id] of fresh.entries()) {
+          const keep = i>=2;
+          if (present.has(id)!==keep || searched.has(id)!==keep ||
+            await exists(files[i])!==keep || Boolean(await raw(id))!==keep)
+            throw new Error('Prune-after-two broke payload, search or rows for '+id);
+        }
+        await assertPinned();
+        const afterTwoRepair=await vault.request({kind:'repair'});
+        if (afterTwoRepair.pruned || afterTwoRepair.missing.length) throw new Error('Unexpected orphan after two completed purges');
+        const afterTwoRetry=await vault.request({kind:'maintenance',retentionDays:7});
+        if (afterTwoRetry.segmentsPruned!==3 || (await rows()).length!==1 || (await visible()).length)
+          throw new Error('Repeat prune did not remove exactly three surviving candidates');
+        await assertPinned();
+        states.push({point:'prune-after-two',committedBeforeRestart:2,orphansRecovered:0,retrySegments:3,pinnedIntact:true});
         return states;
       } finally {db.close();vault.close();}
     });
     assert.deepEqual(matrix,[
       {point:'prune-before-commit',committedBeforeRestart:false,orphansRecovered:0,retrySegments:1,pinnedIntact:true},
       {point:'prune-after-commit',committedBeforeRestart:true,orphansRecovered:1,retrySegments:0,pinnedIntact:true},
+      {point:'prune-after-two',committedBeforeRestart:2,orphansRecovered:0,retrySegments:3,pinnedIntact:true},
     ]);
     console.log(JSON.stringify({pruneCrash:matrix}));
     return matrix;

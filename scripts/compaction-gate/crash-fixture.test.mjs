@@ -11,7 +11,7 @@ test('interruptions wrap real worker source at the two distinct publication poin
   for (const point of ['before-commit','after-commit']) {
     const wired=stripTypeScriptTypes(instrumentCrashFixture('/storage/compaction-vault-worker.ts',point,worker),{mode:'transform'});
     assert.equal(wired.split('compaction-vault.ts?crash='+point).length,2);
-    const injected=stripTypeScriptTypes(instrumentCrashFixture('/storage/compaction-vault.ts',point,publisher),{mode:'transform'});
+    const injected=stripTypeScriptTypes(instrumentCrashFixture('/storage/compaction-vault.ts',point,publisher.replaceAll('\n','\r\n')),{mode:'transform'});
     const pause=injected.indexOf('crashPoint: "'+point+'"');
     const firstWrite=injected.indexOf("await write('strip', strip)");
     const transaction=injected.indexOf('const committed = await');
@@ -57,4 +57,13 @@ test('lock timing instrumentation wraps the real handler and stays outside produ
   assert.doesNotMatch(source, /fixtureLockMs/);
   assert.throws(() => instrumentSoakTiming(''), /injection point changed/);
   assert.doesNotThrow(() => stripTypeScriptTypes(timed, {mode:'transform'}));
+});
+
+test('multi-prune interruption waits for two complete purges including unlinks', async () => {
+  const source = await fetchSource('vault-worker.ts');
+  const staged = instrumentCrashFixture('/storage/vault-worker.ts','prune-after-two',source);
+  const loop = staged.slice(staged.indexOf('let fixtureCompleted = 0'));
+  assert.ok(loop.indexOf('await purge(') < loop.indexOf('++fixtureCompleted === 2'));
+  assert.ok(loop.indexOf('++fixtureCompleted === 2') < loop.indexOf('crashPoint: "prune-after-two"'));
+  assert.doesNotThrow(() => stripTypeScriptTypes(staged,{mode:'transform'}));
 });

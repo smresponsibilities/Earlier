@@ -25,16 +25,23 @@ jobs:
         run: node .test-tools/node_modules/playwright/cli.js install --with-deps chromium
       - if: runner.os == 'Windows'
         run: node .test-tools/node_modules/playwright/cli.js install chromium
-      - run: npm exec -y pnpm@11.25.0 -- build
+      - id: package
+        run: npm exec -y pnpm@11.25.0 -- build
       - run: node --test scripts/compaction-gate/crash-fixture.test.mjs scripts/compaction-gate/soak.test.mjs
-      - run: node scripts/network-gate/packaged.mjs
-      - run: node scripts/backup-gate/packaged.mjs
-      - run: node scripts/reel-gate/packaged.mjs
+      - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: node scripts/network-gate/packaged.mjs
+      - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: node scripts/backup-gate/packaged.mjs
+      - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: node scripts/reel-gate/packaged.mjs
       - name: Exercise crash boundaries and 500-frame vault
+        id: recovery
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         env:
           EARLIER_RECOVERY_GATE: '1'
         run: node scripts/compaction-gate/browser.mjs
       - name: Record lock and heap measurements
+        if: ${{ !cancelled() && steps.recovery.outcome == 'success' }}
         shell: bash
         run: |
           echo '### Earlier synthetic vault measurements' >> "$GITHUB_STEP_SUMMARY"

@@ -6,6 +6,7 @@ import type { Draft, Frame, Segment } from './vault.ts';
 
 type Input =
   | { kind: 'put'; frame: Draft; buffer: ArrayBuffer }
+  | { kind: 'guardedPut'; frame: Draft; buffer: ArrayBuffer; authorization: MessagePort }
   | { kind: 'putBatch'; frames: { frame: Draft; buffer: ArrayBuffer }[]; durability?: 'strict' | 'relaxed' }
   | { kind: 'forget'; day: string; after: number; before: number }
   | { kind: 'segment'; segment: Segment }
@@ -69,7 +70,7 @@ const safeText = (value: unknown, max: number) => typeof value === 'string' ? va
 const positive = (n: number | undefined) => typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 1;
 const offset = (n: number | null | undefined) => typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
 const DAY = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
-async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: {frame:Draft;buffer:ArrayBuffer}[], durability: 'strict' | 'relaxed') {
+async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: {frame:Draft;buffer:ArrayBuffer}[], durability: 'strict' | 'relaxed', authorize?: () => Promise<boolean>) {
   if (!Array.isArray(items) || !items.length || items.length > 25 ||
       new Set(items.map(item => item.frame.id)).size !== items.length) throw new Error('Expected 1–25 distinct frames');
   const changes: Change[] = [];
@@ -83,6 +84,7 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
     if (!parent) throw new Error('Unknown segment');
     protectedSegments.add(f.segment);
     const before = await readRequest(db.transaction('frames').objectStore('frames').get(f.id)) as Frame | undefined;
+    if (authorize && before) throw new Error('Guarded capture must use a fresh frame ID');
     const monthKey = f.day.slice(0, 7);
     if (before) {
       previous.push(before);
@@ -103,10 +105,11 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
   const derived=await currentCompactionFiles(db, protectedSegments);
   const selectedDurability = previous.length || derived.length ? 'strict' : durability;
   const put = async () => {
-    await compactBefore(db, changes);
+    if (!authorize) await compactBefore(db, changes);
     const rows: Frame[] = [];
     try {
       for (const {frame,buffer} of drafts) rows.push(await writeFrame(dir, frame, buffer));
+      if (authorize && !await authorize()) throw new Error('Capture authorization invalidated');
       await commit(db, ['frames','search_deltas','settings'], tx => {
         invalidateCompactions(tx,protectedSegments);
         for (const row of rows) tx.objectStore('frames').put(row);
@@ -121,7 +124,7 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
     return rows;
   };
   try { return await put(); } catch (error) {
-    if (!isQuota(error)) throw error;
+    if (authorize || !isQuota(error)) throw error;
     const segments: Segment[] = await readRequest(db.transaction('segments').objectStore('segments').index('by_pinned').getAll(0));
     const choices = segments.filter(s => !s.pinned && !protectedSegments.has(s.id)).sort((a,b) => a.start - b.start || (a.id < b.id ? -1 : 1));
     for (const choice of choices) {
@@ -152,6 +155,17 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
       const range = IDBKeyRange.bound([input.day,input.after], [input.day,input.before]);
       const rows: Frame[] = await readRequest(db.transaction('frames').objectStore('frames').index('by_day_ts').getAll(range));
       return purge(db, dir, rows);
+    }
+    case 'guardedPut': {
+      const port = input.authorization;
+      try {
+        return (await putBatch(db, dir, [input], 'strict', () => new Promise<boolean>(resolve => {
+          const timer = setTimeout(() => resolve(false), 3000);
+          port.onmessage = ({ data }) => { clearTimeout(timer); resolve(data === true); };
+          port.onmessageerror = () => { clearTimeout(timer); resolve(false); };
+          port.postMessage('authorize');
+        })))[0];
+      } finally { port.close(); }
     }
     case 'put': return (await putBatch(db, dir, [input], 'strict'))[0];
     case 'putBatch': return putBatch(db, dir, input.frames, input.durability === 'relaxed' ? 'relaxed' : 'strict');

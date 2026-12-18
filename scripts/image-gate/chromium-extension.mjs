@@ -109,10 +109,11 @@ try {
       const out = await handle.createWritable();
       await out.write(image);
       await out.close();
-      const tx = db.transaction('frames', 'readwrite');
+      const tx = db.transaction(['frames','segments'], 'readwrite');
       await new Promise((ok, fail) => {
         tx.oncomplete = ok;
         tx.onabort = () => fail(tx.error);
+        tx.objectStore('segments').put({id:'test',day,start:ts,status:'ready',pinned:false,pinKey:0});
         const store = tx.objectStore('frames');
         const common = {day, segment:'test', domain:'fixture.test', url:'https://fixture.test', file:'fixture.webp', bytes:image.size};
         store.put({...common,id:'a',ts});

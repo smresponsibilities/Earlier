@@ -3,7 +3,7 @@
   import { browser } from 'wxt/browser';
   import { dayMs, groupDays, historyLimit, prepareHistory, validExclusion } from './history';
   import type { HistoryRow, Retention } from './history';
-  import { loadOnboarding, saveOnboarding } from './state';
+  import { clearImportedHistory, historyEpoch, loadOnboarding, saveOnboarding } from './state';
   import type { OnboardingRecord } from './state';
   import strip from './sample-strip.svg?no-inline';
 
@@ -18,6 +18,7 @@
   let busy = $state(true);
   let heading = $state<HTMLHeadingElement>();
   let generation = 0;
+  let previewEpoch: number | undefined;
   let grantedForImport = $state(false);
   const preview = $derived(prepareHistory(rows, Date.now(), excluded));
 
@@ -31,59 +32,45 @@
     generation += 1;
     grantedForImport = false;
     rows = [];
-    if (record?.history.length) {
-      const next = { ...record, history: [] };
-      record = next;
-      await saveOnboarding(next);
-    }
+    previewEpoch = undefined;
+    if (record?.history.length) record = { ...record, history: [] };
+    await clearImportedHistory();
+    void browser.runtime.sendMessage({route:'history-import-cleared'}).catch(() => undefined);
   }
 
   onMount(() => {
-    async function clear() {
-      try { await forget(); } catch { status = 'Could not clear saved history. Try again.'; }
-    }
-    const revoked = (permissions: { permissions?: string[] }) => {
-      if (permissions.permissions?.includes('history')) void clear();
-    };
-    const removed = () => { void clear(); };
-    browser.permissions.onRemoved.addListener(revoked);
-    let listening = false;
     let mounted = true;
-    async function watchRemoval() {
-      if (!mounted || listening) return;
-      browser.history.onVisitRemoved.addListener(removed);
-      listening = true;
-    }
-    const added = (permissions: { permissions?: string[] }) => {
-      if (permissions.permissions?.includes('history')) void watchRemoval();
+    const invalidate = () => {
+      generation += 1;
+      previewEpoch = undefined;
+      rows = [];
+      grantedForImport = false;
+      if (record?.history.length) record = { ...record, history: [] };
     };
-    browser.permissions.onAdded.addListener(added);
+    const revoked = (permissions: { permissions?: string[] }) => {
+      if (permissions.permissions?.includes('history')) invalidate();
+    };
+    const removed = (message: unknown, sender: {id?: string}) => {
+      if (sender.id === browser.runtime.id && message && typeof message === 'object' &&
+          'route' in message && message.route === 'history-import-cleared') invalidate();
+    };
+    browser.permissions.onRemoved.addListener(revoked);
+    browser.runtime.onMessage.addListener(removed);
     void (async () => {
       try {
-        const current = await loadOnboarding();
+        const token = generation;
         const allowed = await browser.permissions.contains({ permissions: ['history'] });
-        if (!mounted) return;
-        if (allowed) await watchRemoval();
-        if (current) {
-          record = current;
-          if (!allowed) await forget();
-          else {
-            const history = current.history.filter(item => item.ts >= Date.now() - current.retentionDays * dayMs);
-            if (history.length !== current.history.length) {
-              record = { ...current, history };
-              await saveOnboarding(record);
-            }
-          }
-        }
+        const current = await loadOnboarding();
+        if (!mounted || token !== generation || !current) return;
+        record = { ...current, history: allowed ? current.history.filter(item => item.ts >= Date.now() - current.retentionDays * dayMs) : [] };
       } catch { status = 'Saved setup could not be loaded.'; }
       finally { busy = false; }
     })();
     return () => {
       mounted = false;
       generation += 1;
-      browser.permissions.onAdded.removeListener(added);
       browser.permissions.onRemoved.removeListener(revoked);
-      if (listening) browser.history.onVisitRemoved.removeListener(removed);
+      browser.runtime.onMessage.removeListener(removed);
     };
   });
 
@@ -99,10 +86,12 @@
       const allowed = await browser.permissions.request({ permissions: ['history'] });
       if (token !== generation) return;
       if (!allowed) { status = 'History access was declined. You can continue without it.'; return; }
+      const epoch = await historyEpoch();
       const now = Date.now();
       const found = await browser.history.search({ text: '', startTime: now - 7 * dayMs, endTime: now, maxResults: historyLimit });
       const stillAllowed = await browser.permissions.contains({ permissions: ['history'] });
-      if (token !== generation || !stillAllowed) return;
+      if (token !== generation || !stillAllowed || epoch !== await historyEpoch()) return;
+      previewEpoch = epoch;
       rows = found;
       grantedForImport = true;
       status = 'Preview ready. Nothing has been saved.';
@@ -143,11 +132,8 @@
           },
         });
       }
-      await saveOnboarding(next, () => token === generation);
-      if (token !== generation) {
-        await saveOnboarding({ ...next, history: [] });
-        return;
-      }
+      await saveOnboarding(next, () => token === generation, previewEpoch);
+      if (token !== generation) return;
       rows = [];
       record = next;
       status = '';

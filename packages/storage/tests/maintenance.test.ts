@@ -14,3 +14,10 @@ test('limits one pass to five and never evicts pinned data to meet the target', 
   assert.deepEqual(selectRetentionBatch([row('p',-1,40,true), ...old], 99, 1),['0','1','2','3','4']);
   assert.deepEqual(selectRetentionBatch([row('p',-1,40,true)], 99, 1),[]);
 });
+test('7, 14 and 30 day cutoffs apply distinct retention while preserving pins', () => {
+  const day = 86_400_000, now = 100 * day;
+  const rows = [row('40d',now-40*day),row('20d',now-20*day),row('10d',now-10*day),row('7d',now-7*day),row('pin',now-60*day,10,true)];
+  assert.deepEqual(selectRetentionBatch(rows, now-7*day, 100), ['40d','20d','10d']);
+  assert.deepEqual(selectRetentionBatch(rows, now-14*day, 100), ['40d','20d']);
+  assert.deepEqual(selectRetentionBatch(rows, now-30*day, 100), ['40d']);
+});

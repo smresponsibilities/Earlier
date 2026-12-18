@@ -1,7 +1,7 @@
 import { makeVaultClient } from '../../media/vault-client';
 import { DIRECTORY, openVault, readFrame, readRequest, commit, type Frame, type Segment } from '../../../../packages/storage/src/vault';
 import { browser } from 'wxt/browser';
-import { dayMs } from '../welcome/history';
+import { dayMs, type Retention } from '../welcome/history';
 import { loadOnboarding } from '../welcome/state';
 import { dayKey, safeOrigin, type Moment } from './model';
 export type Edit = { title?: string; pinned?: boolean };
@@ -133,8 +133,14 @@ export async function deleteFrames(ids: string[]): Promise<void> {
   try { await vault.request({kind:'deleteFrames', ids}); } finally { vault.close(); }
 }
 
-export async function pruneLocalCaptures() {
+export async function configuredRetention(): Promise<Retention | undefined> {
+  const saved = await loadOnboarding();
+  const days = saved?.retentionDays;
+  return saved?.onboardingCompleted && (days === 7 || days === 14 || days === 30) ? days : undefined;
+}
+
+export async function pruneLocalCaptures(retentionDays: Retention) {
   const vault = makeVaultClient();
-  try { return await vault.request({kind:'maintenance', retentionDays:30}) as {segmentsPruned:number;missingCount:number}; }
+  try { return await vault.request({kind:'maintenance', retentionDays}) as {segmentsPruned:number;missingCount:number}; }
   finally { vault.close(); }
 }

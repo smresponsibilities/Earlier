@@ -31,4 +31,6 @@ jobs:
       - run: npm exec -y pnpm@11.25.0 -- build
       - run: node scripts/check-build.mjs
       - run: node scripts/image-gate/chromium-extension.mjs
+      - name: Verify packaged Earlier storage maintenance
+        run: node scripts/maintenance-gate/packaged.mjs
       - run: node scripts/image-gate/firefox-extension.mjs

@@ -4,8 +4,10 @@
   import { classify } from '../../../../packages/core/src/chaptering';
   import { browser } from 'wxt/browser';
   import { cluster, dayKey, safeOrigin, type Moment, type Block } from './model';
-  import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, pruneLocalCaptures, type Edit } from './data';
+  import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, pruneLocalCaptures, configuredRetention, type Edit } from './data';
 
+  const { startupMissing }: { startupMissing: Promise<number> } = $props();
+  let missingFiles = $state(false);
   let moments = $state<Moment[]>([]);
   let days = $state<string[]>([]);
   let pins = $state<Record<string, boolean>>({});
@@ -23,10 +25,14 @@
   let status = $state('');
   let pruning = $state(false);
   async function prune() {
-    if (pruning || !window.confirm('Permanently remove up to five oldest unpinned screenshot segments? This removes captures older than 30 days or trims unpinned captures when screenshot storage exceeds 512 MiB. Imported visits are not changed.')) return;
+    if (pruning) return;
     pruning = true;
     try {
-      const result = await pruneLocalCaptures();
+      const days = await configuredRetention();
+      if (!days) { status = 'Choose a retention period in setup before pruning screenshots.'; return; }
+      if (!window.confirm('Permanently remove up to five oldest unpinned screenshot segments? This removes captures older than ' + days + ' days or trims unpinned captures when screenshot storage exceeds 512 MiB. Imported visits are not changed.')) return;
+      const result = await pruneLocalCaptures(days);
+      missingFiles = result.missingCount > 0;
       status = result.missingCount ? 'Some capture files are missing. No saved segments were pruned.' :
         'Screenshot segments pruned: ' + result.segmentsPruned + '.';
       requestDay(day);
@@ -116,6 +122,7 @@
 
   onMount(() => {
     let alive = true;
+    void startupMissing.then(count => { if (alive && count > 0) missingFiles = true; });
     let epoch = 0;
     requestDay = value => {
       const generation = ++epoch;
@@ -217,6 +224,7 @@
     <p>Review saved captures and imported visits. Earlier keeps the site origin, not the exact page.</p>
     <button disabled={!ready || pruning} onclick={prune}>Prune local screenshots</button>
   </header>
+  {#if missingFiles}<p role="alert">Some saved screenshot files are missing. Earlier has not removed any saved segments.</p>{/if}
   {#if !ready}<p>Opening local storage…</p>
   {:else if days.length === 0}<p>No saved moments yet.</p><a href="./welcome.html">Open setup</a>
   {:else}

@@ -195,7 +195,8 @@
       {#each excluded as site (site)}
         <button onclick={() => { excluded = excluded.filter(value => value !== site); }}>Remove {site}</button>
       {/each}
-      <label for="retention">Imported history retention</label>
+      <label for="retention">Retention for imported visits and screenshot pruning</label>
+      <p>Imported visits are shown within this period. Screenshots are only pruned when you confirm in Overview.</p>
       <select id="retention" bind:value={retention}><option value={7}>7 days</option><option value={14}>14 days</option><option value={30}>30 days</option></select>
       <button onclick={() => { void go(4); }}>Next</button>
       <button onclick={() => { void go(2); }}>Back</button>

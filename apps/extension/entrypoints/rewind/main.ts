@@ -10,10 +10,10 @@ async function start() {
     const settings = await loadOnboarding();
     if (settings?.onboardingCompleted) {
       const vault = makeVaultClient();
-      try { await vault.request({kind:'maintenance'}); }
+      try { return (await vault.request({kind:'maintenance'}) as {missingCount?: number}).missingCount ?? 0; }
       finally { vault.close(); }
     }
   } catch { /* Best effort: a storage refusal must not prevent opening the overview. */ }
+  return 0;
 }
-mount(Overview, { target });
-void start();
+mount(Overview, { target, props: { startupMissing: start() } });

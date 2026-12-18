@@ -207,19 +207,18 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
       if (days !== undefined && ![7,14,30].includes(days)) throw new Error('Invalid retention period');
       const id = 'vault-maintenance-v1';
       const now = Date.now();
-      const previous = await readRequest<{ completedAt: number } | undefined>(
+      const previous = await readRequest<{ completedAt: number; missingCount?: number } | undefined>(
         db.transaction('settings').objectStore('settings').get(id));
-      if (days === undefined && previous && previous.completedAt <= now && now - previous.completedAt < RETENTION_INTERVAL_MS)
-        return { skipped: true };
+      if (days === undefined && previous && typeof previous.missingCount === 'number' && previous.completedAt <= now && now - previous.completedAt < RETENTION_INTERVAL_MS)
+        return { skipped: true, missingCount: previous.missingCount };
       const repair = await handle(db, dir, {kind:'repair'}) as {pruned:number;missing:string[];reelsPruned:number};
       const result = {skipped:false, segmentsPruned:0, missingCount:repair.missing.length,
         generationsPruned:repair.pruned, reelsPruned:repair.reelsPruned};
-      if (days === undefined) {
-        await commit(db, ['settings'], transaction => transaction.objectStore('settings').put({id, completedAt:now}));
+      // Reconciliation is diagnostic. Keep remaining data intact when committed payloads are missing.
+      if (days === undefined || result.missingCount > 0) {
+        await commit(db, ['settings'], transaction => transaction.objectStore('settings').put({id, completedAt:now, missingCount:result.missingCount}));
         return result;
       }
-      // Reconciliation is diagnostic. Keep remaining data intact when committed payloads are missing.
-      if (result.missingCount) return result;
       const tx = db.transaction(STORE);
       const [frames, segments] = await Promise.all([
         readRequest<Frame[]>(tx.objectStore('frames').getAll()),
@@ -243,7 +242,7 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
       });
       const selected = selectRetentionBatch(candidates, now - days * 86_400_000, RETENTION_BYTE_TARGET);
       for (const segment of selected) await purge(db, dir, bySegment.get(segment) ?? [], segment);
-      await commit(db, ['settings'], transaction => transaction.objectStore('settings').put({id, completedAt:now}));
+      await commit(db, ['settings'], transaction => transaction.objectStore('settings').put({id, completedAt:now, missingCount:result.missingCount}));
       return {...result, segmentsPruned:selected.length};
     }
     case 'repair': {

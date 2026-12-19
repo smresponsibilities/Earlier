@@ -155,6 +155,9 @@ async function observeSettings() {
 }
 const hubUrls=new Set(['edge://downloads/hub','edge://downloads/hub/','edge://downloads-hub','edge://downloads-hub/']);
 const hubTypes=new Set(['browser_ui','other','webview','page']);
+// Edge may label the exact tab we created browser_ui after navigation.
+// ID and live tab-strip window mapping, not the target label alone, attest it.
+const createdHubType=type=>type==='page'||type==='browser_ui';
 async function visibleHubTargets() {
   const out=await browser.send('Target.getTargets',{filter:[{type:'browser',exclude:true},{}]});
   return (out.targetInfos??[]).filter(t=>hubUrls.has(t.url)&&hubTypes.has(t.type)&&typeof t.targetId==='string');
@@ -295,7 +298,7 @@ async function driveEdgeHub(before,isHelperActive,overview) {
       edgeHub.targetType=target.type;
       edgeHub.navigation=hubRoute(target.url);
       if(targetId&&targetId!==target.targetId){edgeHub.state='hub-target-changed';return;}
-      if(topLevel&&target.type!=='page'){edgeHub.state='top-level-target-not-ordinary';return;}
+      if(topLevel&&!createdHubType(target.type)){edgeHub.state='top-level-target-type-unverified';return;}
       // Browser UI targets can be observable without having an ordinary
       // Browser.getWindowForTarget mapping. Never attach/input in this case.
       let targetWindowId;
@@ -328,7 +331,7 @@ async function driveEdgeHub(before,isHelperActive,overview) {
       if(edgeHub.state==='internal-document-not-verified')return;
       if(!edgeHub.focused){await delay(120);continue;}
       const newest=await eligibleHubTargets();
-      if(newest.length!==1||newest[0].targetId!==targetId||(topLevel&&newest[0].type!=='page')){edgeHub.state='hub-target-changed';return;}
+      if(newest.length!==1||newest[0].targetId!==targetId||(topLevel&&!createdHubType(newest[0].type))){edgeHub.state='hub-target-changed';return;}
       if((await sameWindowId(targetId))!==mainWindowId||(await sameWindowId(page.targetId))!==mainWindowId){
         edgeHub.state='hub-window-mismatch';return;
       }

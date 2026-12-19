@@ -2,7 +2,10 @@
 param(
   [Parameter(Mandatory)][int]$BrowserPid,
   [Parameter(Mandatory)][string]$BrowserExecutable,
-  [Parameter(Mandatory)][string]$ProfileDirectory
+  [Parameter(Mandatory)][string]$ProfileDirectory,
+  [Parameter(Mandatory)][int]$TestClientX,
+  [Parameter(Mandatory)][int]$TestClientY,
+  [Parameter(Mandatory)][double]$TestDpr
 )
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms
@@ -12,7 +15,16 @@ using System.Runtime.InteropServices;
 public static class EarlierFirefoxHistoryEvidence {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h,uint flags);
+  [StructLayout(LayoutKind.Sequential)] public struct Point { public int X; public int Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct Rect { public int L,T,R,B; }
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h,out Rect r);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h,ref Point p);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point p);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr mode);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
 }
 '@
 $session=(Get-Process -Id $PID).SessionId
@@ -37,29 +49,38 @@ $exclude=@(
 $labelKinds=@{'Earlier requests additional permissions'='title';'Access browsing history'='warning';'Allow'='allow';'Deny'='deny'}
 $result=[ordered]@{browserForeground=$false;browserProfileBound=$true;directLauncherOwner=($owner -eq $BrowserPid);
  titleSeen=$false;historyWarningSeen=$false;allowButtonSeen=$false;denyButtonSeen=$false;exactBoundPanel=$false;scanCapped=$false;nativeDecision=$false}
+# Fixture-only request gesture. BiDi cannot send pointer input to the
+# privileged extension renderer, and Firefox UIA did not expose its focused
+# renderer control. Obtain a Chromium-independent real mouse gesture using
+# the test tab's measured inner-screen coordinates. The renderer independently
+# asserts exactly one trusted active request. No mouse choice is used in a
+# permissions dialog.
+$null=[EarlierFirefoxHistoryEvidence]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $requestWindow=[EarlierFirefoxHistoryEvidence]::GetForegroundWindow()
 [uint32]$requestOwner=0
 [void][EarlierFirefoxHistoryEvidence]::GetWindowThreadProcessId($requestWindow,[ref]$requestOwner)
-$focus=[System.Windows.Automation.AutomationElement]::FocusedElement
-if ($requestWindow -ne $main -or $requestOwner -ne $owner -or $null -eq $focus -or
-    $focus.Current.Name -cne 'Allow history and preview' -or $focus.Current.ControlType -ne $button -or
-    -not $focus.Current.IsEnabled -or $focus.Current.IsOffscreen -or -not $focus.Current.HasKeyboardFocus) {
+$dpi=[EarlierFirefoxHistoryEvidence]::GetDpiForWindow($main)
+$point=[EarlierFirefoxHistoryEvidence+Point]::new()
+$point.X=$TestClientX; $point.Y=$TestClientY
+$hit=[EarlierFirefoxHistoryEvidence]::WindowFromPoint($point)
+$a=[EarlierFirefoxHistoryEvidence+Point]::new()
+$r=[EarlierFirefoxHistoryEvidence+Rect]::new()
+if ($requestWindow -ne $main -or $requestOwner -ne $owner -or
+    $dpi -lt 96 -or [math]::Abs(($dpi/96.0)-$TestDpr) -gt 0.015 -or
+    -not [EarlierFirefoxHistoryEvidence]::GetClientRect($main,[ref]$r) -or
+    -not [EarlierFirefoxHistoryEvidence]::ClientToScreen($main,[ref]$a) -or
+    $point.X -le $a.X+1 -or $point.X -ge $a.X+$r.R-1 -or 
+    $point.Y -le $a.Y+1 -or $point.Y -ge $a.Y+$r.B-1 -or
+    [EarlierFirefoxHistoryEvidence]::GetAncestor($hit,2) -ne $main -or
+    -not [EarlierFirefoxHistoryEvidence]::SetCursorPos($point.X,$point.Y)) { 
   throw 'firefox-history:exact-request-not-focused'
 }
-$element=$focus
-$bound=$false
-$raw=[System.Windows.Automation.TreeWalker]::RawViewWalker
-for($i=0;$i -lt 40 -and $null -ne $element;$i++){
-  if($element.Current.NativeWindowHandle -eq $main.ToInt64() -and $element.Current.ProcessId -eq $owner) { $bound=$true; break }
-  $element=$raw.GetParent($element)
-}
-$focusNow=[System.Windows.Automation.AutomationElement]::FocusedElement
-if (-not $bound -or [EarlierFirefoxHistoryEvidence]::GetForegroundWindow() -ne $main -or
-    -not [System.Windows.Automation.Automation]::Compare($focus,$focusNow)) {
+if ([EarlierFirefoxHistoryEvidence]::GetForegroundWindow() -ne $main -or
+    [EarlierFirefoxHistoryEvidence]::GetAncestor([EarlierFirefoxHistoryEvidence]::WindowFromPoint($point),2) -ne $main) {
   throw 'firefox-history:exact-request-not-focused'
 }
-# Only opens the browser's prompt. It never selects or dismisses consent.
-[System.Windows.Forms.SendKeys]::SendWait(' ')
+[EarlierFirefoxHistoryEvidence]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+[EarlierFirefoxHistoryEvidence]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
 $deadline=[DateTime]::UtcNow.AddSeconds(7)
 do {
   $foreground=[EarlierFirefoxHistoryEvidence]::GetForegroundWindow()

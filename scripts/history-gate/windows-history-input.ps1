@@ -144,42 +144,8 @@ if ($null -eq $prompt) {
               if ($cur.Name -match '(?i)\b(?:sign[ -]?in|microsoft account)\b') {$summary.signInToken++}
               if ($cur.Name -match '(?i)\b(?:sync|signed-in devices)\b') {$summary.syncToken++}
               if ($cur.ControlType -eq $buttonType -and $cur.IsEnabled) {
-                if ($cur.Name -match '^(?:Continue|Confirm|Accept|Allow|Yes|OK)
-    } catch {
-      [Console]::Error.WriteLine('history-input:edge-diagnostic-read-failed')
-    }
-  }
-  throw 'history-input:unique-native-history-prompt-not-found'
-}
-$key = if ($Mode -eq 'grant') {'Allow'} else {'Deny'}
-$target = $prompt[$key]
-$target.SetFocus()
-$recheck = Get-PromptCandidate ($element::FromHandle($hwnd))
-$focused = $element::FocusedElement
-if ((Get-ExactForeground) -ne $hwnd -or $null -eq $recheck -or $null -eq $focused -or
-    -not $focused.Current.HasKeyboardFocus -or -not [System.Windows.Automation.Automation]::Compare($target,$focused) -or
-    -not [System.Windows.Automation.Automation]::Compare($target,$recheck[$key])) { throw 'history-input:prompt-action-not-focused' }
-[Windows.Forms.SendKeys]::SendWait(' ')
-'{"nativeWarningAndTwoActions":true,"exactPromptActionFocused":true,"nativeDecisionKey":true}'
-) {$summary.confirmToken++}
-                if ($cur.Name -match '^(?:Cancel|Deny|Decline|No thanks)
-    } catch {
-      [Console]::Error.WriteLine('history-input:edge-diagnostic-read-failed')
-    }
-  }
-  throw 'history-input:unique-native-history-prompt-not-found'
-}
-$key = if ($Mode -eq 'grant') {'Allow'} else {'Deny'}
-$target = $prompt[$key]
-$target.SetFocus()
-$recheck = Get-PromptCandidate ($element::FromHandle($hwnd))
-$focused = $element::FocusedElement
-if ((Get-ExactForeground) -ne $hwnd -or $null -eq $recheck -or $null -eq $focused -or
-    -not $focused.Current.HasKeyboardFocus -or -not [System.Windows.Automation.Automation]::Compare($target,$focused) -or
-    -not [System.Windows.Automation.Automation]::Compare($target,$recheck[$key])) { throw 'history-input:prompt-action-not-focused' }
-[Windows.Forms.SendKeys]::SendWait(' ')
-'{"nativeWarningAndTwoActions":true,"exactPromptActionFocused":true,"nativeDecisionKey":true}'
-) {$summary.cancelToken++}
+                if ($cur.Name -in @('Continue','Confirm','Accept','Allow','Yes','OK')) {$summary.confirmToken++}
+                if ($cur.Name -in @('Cancel','Deny','Decline','No thanks')) {$summary.cancelToken++}
                 if ($cur.Name -ieq 'Not now' -and $candidateHwnd -ne $hwnd) {$summary.notNowSecondary++}
               }
             }

@@ -17,14 +17,16 @@ export async function diagnoseFirefoxHistory({setup,evalIn,poll,child,executable
     note.permissionBefore=await permission();
     assert.equal(note.permissionBefore,false,'Unexpected standing History permission');
     // Firefox BiDi disallows activation/input in this privileged extension tab.
-    // Prepare focus only; the helper confirms the actual UIA focused button
-    // in the disposable signed browser before using the OS keyboard.
-    await poll(()=>evalIn(setup,functionSource()),'Could not focus the exact Firefox History request button');
+    // Translate the attested renderer hit point into a signed-window-bound
+    // OS mouse gesture. The receipt asserts a single trusted activation.
+    const point=JSON.parse(await poll(()=>evalIn(setup,functionSource()),'Could not attest the exact Firefox History request button'));
+    assert(Number.isSafeInteger(point.x)&&Number.isSafeInteger(point.y)&&Number.isFinite(point.dpr));
     const framework=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0');
     const pwsh=join(framework,'powershell.exe');
     const out=spawnSync(pwsh,['-STA','-NoProfile','-NonInteractive','-File',
       fileURLToPath(new URL('./windows-firefox-history-uia.ps1',import.meta.url)),
-      '-BrowserPid',String(child.pid),'-BrowserExecutable',executable,'-ProfileDirectory',profile],
+      '-BrowserPid',String(child.pid),'-BrowserExecutable',executable,'-ProfileDirectory',profile,
+      '-TestClientX',String(point.x),'-TestClientY',String(point.y),'-TestDpr',String(point.dpr)],
       {stdio:['ignore','pipe','pipe'],encoding:'utf8',windowsHide:true,timeout:20000,env:{...process.env,PSModulePath:join(framework,'Modules')}});
     if (out.error || out.status!==0) {
       note.nativeHelperFailure=(out.stderr??'').match(/firefox-history:(?:noninteractive|invalid-signature|ambiguous-signed-profile|exact-request-not-focused)/)?.[0]??'firefox-history:uia-unavailable';
@@ -62,6 +64,9 @@ function functionSource(){
       if(event.isTrusted)self.earlierHistoryFixture.trusted++;
       if(event.isTrusted&&navigator.userActivation.isActive)self.earlierHistoryFixture.active++;
     },{once:true});
-    return true;
+    const r=b.getBoundingClientRect(),x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);
+    if(!b.contains(document.elementFromPoint(x,y)))return '';
+    const dpr=devicePixelRatio;
+    return JSON.stringify({x:Math.round((mozInnerScreenX+x)*dpr),y:Math.round((mozInnerScreenY+y)*dpr),dpr});
   }).toString()+')()';
 }

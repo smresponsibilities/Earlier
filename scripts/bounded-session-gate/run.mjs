@@ -304,7 +304,19 @@ async function begin(parent,{decision='grant',requirePrompt=false}={}){
   phase(gatePhase+'-fresh-start-os-key');
   await uiClick(popup,startLabel,'#popup-foreground-session',true);
   try {
-    await until(()=>sessionText(popup),s=>typeof s==='string'&&s.includes('Recording this tab'),'actual-recording-not-visible');
+    const observed=await until(async()=>{
+      if(!(await popupTargets()).some(t=>t.targetId===popup.targetId))
+        return (await tracks()).live===1&&await permission()?'browser-closed-popup-with-live-track':null;
+      return (await sessionText(popup)).includes('Recording this tab')?'original-popup-visible':null;
+    },Boolean,'actual-recording-not-visible');
+    // Browser UI can dismiss the original action popup when its native
+    // recording indicator appears. Require a real live video track before
+    // reopening via the OS toolbar; never click Start again or reuse consent.
+    if(observed==='browser-closed-popup-with-live-track'){
+      popup=await openPopup(parent);
+      await until(()=>sessionText(popup),s=>typeof s==='string'&&s.includes('Recording this tab'),'reopened-live-popup-not-visible');
+    }
+    if(requirePrompt)result.freshStartPopup=observed;
   } catch(error) {
     const state=await sessionStatus(popup).catch(()=>null);
     const status=['off','starting','running','stopping'].includes(state?.status)?state.status:null;

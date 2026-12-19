@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -70,7 +70,7 @@ function sanitizedInput(raw) {
     })):[],
   };
 }
-const readInputCode=raw=>new Set(['auto-saved','dialog-not-observed','native-window-unavailable','native-input-failed','native-helper-error','export-gui-focus-not-verified','export-scancode-not-sent','foreground-owner-mismatch','foreground-changed-before-export','native-dialog-already-present','native-dialog-changed-during-hold','native-dialog-changed-before-confirm','auto-saved-during-hold','auto-saved-before-confirm','flyout-scancode-not-sent','dialog-scancode-not-sent']).has(raw?.code)
+const readInputCode=raw=>new Set(['auto-saved','dialog-not-observed','native-window-unavailable','native-input-failed','native-helper-error','invalid-native-arm-signal','export-gui-focus-not-verified','export-scancode-not-sent','foreground-owner-mismatch','foreground-changed-before-export','native-dialog-already-present','native-dialog-changed-during-hold','native-dialog-changed-before-confirm','auto-saved-during-hold','auto-saved-before-confirm','flyout-scancode-not-sent','dialog-scancode-not-sent']).has(raw?.code)
   ?raw.code:'native-input-failed';
 
 async function observeSettings() {
@@ -248,34 +248,53 @@ try{
   await until(()=>visibleText('Imported metadata: 1 exclusions added, 1 labels and 1 pins matched, 2 unmatched.'),'Valid import counts differ');
   await until(readyLabel,'Imported label and pin not visible in Overview');
   phase='trusted-export-handoff';
-  await page.bringToFront();
-  assert(await invoke(page,async overview=>{
-    const buttons=[...document.querySelectorAll('details.storage button')].filter(b=>b.textContent.trim()==='Export metadata backup'&&!b.disabled&&b.getClientRects().length);
-    if(buttons.length!==1||!document.hasFocus()||document.visibilityState!=='visible')return false;
-    const button=buttons[0];
-    const state=globalThis.earlierNativeBackupExport={count:0,trusted:false,active:false,keydown:0,keyup:0,buttonBlur:0,windowBlur:0};
-    for(const type of ['keydown','keyup']) window.addEventListener(type,event=>{if(event.isTrusted&&event.key==='Enter')state[type]++;},true);
-    button.addEventListener('blur',()=>state.buttonBlur++);
-    window.addEventListener('blur',()=>state.windowBlur++);
-    button.addEventListener('click',event=>{
-      const state=globalThis.earlierNativeBackupExport;
-      state.count++;
-      state.trusted=event.isTrusted;
-      state.active=navigator.userActivation?.isActive===true;
-    },{capture:true});
-    button.scrollIntoView({block:'center'});
-    button.focus({preventScroll:true});
-    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-    return location.href===overview&&document.activeElement===button&&document.hasFocus()&&document.visibilityState==='visible';
-  },overview),'Exact Export button did not hold focus');
   assert(!(await hasNativeFile()),'Disposable Save As target exists before Export');
-  const child=spawnSync('pwsh.exe',['-STA','-NoProfile','-NonInteractive','-File',
+  const helper=spawn('pwsh.exe',['-STA','-NoProfile','-NonInteractive','-File',
     fileURLToPath(new URL('./windows-save-as.ps1',import.meta.url)),
     '-ExpectedBinary',launched.executablePath,'-ExpectedFile',nativeFile,'-ExpectedPid',String(launched.pid),
-    '-Browser',brand==='edge'?'Edge':'Chrome'],
-  {encoding:'utf8',timeout:45000,windowsHide:true});
+    '-Browser',brand==='edge'?'Edge':'Chrome','-WaitForReadySignal'],
+  {windowsHide:true,stdio:['pipe','pipe','pipe']});
+  let stdout='',timeout=false;
+  const readySignal='EARLIER_NATIVE_SAVE_AS_READY';
+  helper.stdout.setEncoding('utf8');
+  helper.stdout.on('data',chunk=>{stdout=(stdout+chunk).slice(-16384);});
+  helper.stderr.resume(); // Never put raw Windows titles or paths into the receipt.
+  helper.stdin.on('error',()=>{}); // A failed/closed helper does not authorize input.
+  const finished=new Promise(resolve=>{
+    helper.once('error',()=>resolve({status:null,error:true}));
+    helper.once('close',status=>resolve({status,error:timeout}));
+  });
+  const deadline=setTimeout(()=>{timeout=true;helper.kill();},45000);
+  let child;
+  try{
+    await until(()=>stdout.split(/\r?\n/).includes(readySignal)||helper.exitCode!==null,'Native helper did not arm',10000);
+    assert(stdout.split(/\r?\n/).includes(readySignal)&&helper.exitCode===null,'Native helper exited before readiness');
+    await page.bringToFront();
+    assert(await invoke(page,async overview=>{
+      const buttons=[...document.querySelectorAll('details.storage button')].filter(b=>b.textContent.trim()==='Export metadata backup'&&!b.disabled&&b.getClientRects().length);
+      if(buttons.length!==1||!document.hasFocus()||document.visibilityState!=='visible')return false;
+      const button=buttons[0];
+      const state=globalThis.earlierNativeBackupExport={count:0,trusted:false,active:false,keydown:0,keyup:0,buttonBlur:0,windowBlur:0};
+      for(const type of ['keydown','keyup']) window.addEventListener(type,event=>{if(event.isTrusted&&event.key==='Enter')state[type]++;},true);
+      button.addEventListener('blur',()=>state.buttonBlur++);
+      window.addEventListener('blur',()=>state.windowBlur++);
+      button.addEventListener('click',event=>{
+        state.count++;state.trusted=event.isTrusted;state.active=navigator.userActivation?.isActive===true;
+      },{capture:true});
+      button.scrollIntoView({block:'center'});
+      button.focus({preventScroll:true});
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return location.href===overview&&document.activeElement===button&&document.hasFocus()&&document.visibilityState==='visible';
+    },overview),'Exact Export button did not hold focus after Windows helper startup');
+    helper.stdin.end('ARM_EARLIER_EXPORT\n');
+    child=await finished;
+  } finally {
+    clearTimeout(deadline);
+    if(helper.exitCode===null&&helper.signalCode===null)helper.kill();
+    await finished;
+  }
   let raw;
-  try{raw=JSON.parse((child.stdout??'').split(/\r?\n/).filter(line=>line.trim().startsWith('{')).at(-1)??'null');}catch{/* missing helper proof fails closed */}
+  try{raw=JSON.parse(stdout.split(/\r?\n/).filter(line=>line.trim().startsWith('{')).at(-1)??'null');}catch{/* missing helper proof fails closed */}
   inputProof=sanitizedInput(raw);
   const seen=await invoke(page,()=>globalThis.earlierNativeBackupExport??null).catch(()=>null);
   const count=key=>Number.isSafeInteger(seen?.[key])&&seen[key]>=0?Math.min(seen[key],20):0;
@@ -332,3 +351,4 @@ try{
   try{await browser?.close();}
   finally{await rm(profile,{recursive:true,force:true,maxRetries:4,retryDelay:200});}
 }
+

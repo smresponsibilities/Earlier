@@ -2,7 +2,8 @@ param(
   [Parameter(Mandatory)][string]$ExpectedBinary,
   [Parameter(Mandatory)][string]$ExpectedFile,
   [Parameter(Mandatory)][ValidateRange(1,2147483647)][int]$ExpectedPid,
-  [Parameter(Mandatory)][ValidateSet('Edge','Chrome')][string]$Browser
+  [Parameter(Mandatory)][ValidateSet('Edge','Chrome')][string]$Browser,
+  [switch]$WaitForReadySignal
 )
 $ErrorActionPreference = 'Stop'
 trap {
@@ -158,6 +159,16 @@ function Test-BrowserChrome($Element,[uint32]$BrowserPid) {
 if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
   Write-NativeResult @{nativeSaveAs=$false;code='native-window-unavailable'}
   exit 1
+}
+if ($WaitForReadySignal) {
+  # Parent restores and verifies app focus only after compilation is complete.
+  [Console]::Out.WriteLine('EARLIER_NATIVE_SAVE_AS_READY')
+  [Console]::Out.Flush()
+  $signal=[Console]::In.ReadLine()
+  if ($signal -cne 'ARM_EARLIER_EXPORT') {
+    @{nativeSaveAs=$false;code='invalid-native-arm-signal';browser=$Browser} | ConvertTo-Json -Compress
+    exit 1
+  }
 }
 if (Test-Path -LiteralPath $ExpectedFile) { throw 'Disposable fixture download already exists before export.' }
 $parent=[EarlierSaveDialog]::GetForegroundWindow()

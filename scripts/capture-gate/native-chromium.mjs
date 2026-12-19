@@ -16,16 +16,27 @@ const statusSelector = '.manual-save [role="status"]';
 const visuals = process.env.EARLIER_VISUAL_DIR;
 const theme = process.env.EARLIER_VISUAL_THEME === 'dark' ? 'dark' : 'light';
 if (visuals) await mkdir(visuals, {recursive:true});
+// Read the compositor itself. Chrome can refuse CDP screenshot requests for
+// chrome-extension pages and browser-owned action targets under Xvfb.
+function desktopShot(name) {
+  const path = join(visuals,name + '.png');
+  execFileSync('import',['-window','root',path],{timeout:6000});
+}
 async function shot(page, name) {
-  if (visuals) await page.screenshot({path:join(visuals,name + '.png'), animations:'disabled'});
+  if (!visuals) return;
+  await page.bringToFront();
+  await page.waitForFunction(() => document.hasFocus() && document.visibilityState === 'visible');
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches),theme === 'dark');
+  desktopShot(name);
 }
 async function popupShot(popup,name) {
   if (!visuals) return;
   await cdp('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme}]},popup);
   assert.equal(await evaluate(popup,'matchMedia("(prefers-color-scheme: dark)").matches'),theme === 'dark');
-  const {data} = await cdp('Page.captureScreenshot',{format:'png',fromSurface:true},popup);
-  assert(data && data.length > 1000,'Native popup screenshot empty');
-  await writeFile(join(visuals,name+'.png'),Buffer.from(data,'base64'));
+  await evaluate(popup,'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+  assert.equal(await evaluate(popup,'document.hasFocus() && document.visibilityState === "visible"'),true);
+  desktopShot(name);
 }
 let context;
 let ws;
@@ -153,9 +164,9 @@ try {
   context = await chromium.launchPersistentContext(profile, {
     headless:false,
     colorScheme:theme,
-    viewport:{width:1280,height:960},
+    viewport:null,
     channel:'chromium',
-    args:[...(theme === 'dark' ? ['--force-dark-mode'] : []),'--remote-debugging-port=0','--disable-extensions-except=' + extension,'--load-extension=' + extension],
+    args:[...(theme === 'dark' ? ['--force-dark-mode'] : []),'--start-maximized','--remote-debugging-port=0','--disable-extensions-except=' + extension,'--load-extension=' + extension],
   });
   const address = await until(async () => {
     try {

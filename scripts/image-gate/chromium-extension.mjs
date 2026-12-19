@@ -38,7 +38,10 @@ try {
   await welcome.getByRole('button',{name:'Skip import'}).press('Enter');
   await welcome.getByLabel('Exclude a site').fill('private.example');
   await welcome.getByRole('button',{name:'Add',exact:true}).click();
-  await welcome.getByLabel('Retention for imported visits and screenshot pruning').selectOption('30');
+  const retention = welcome.getByRole('group',{name:'Retention for imported visits and screenshot pruning'});
+  const thirty = retention.getByRole('button',{name:'30 days',exact:true});
+  await thirty.click();
+  assert.equal(await thirty.getAttribute('aria-pressed'),'true');
   await welcome.getByRole('button',{name:'Next'}).click();
   await welcome.getByRole('button',{name:'Start Visual Timeline'}).click();
   await welcome.getByRole('heading',{name:'Your timeline'}).waitFor();

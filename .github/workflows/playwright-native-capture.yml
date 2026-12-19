@@ -27,14 +27,14 @@ jobs:
       - run: pnpm build:chrome
       - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2
       - run: node .test-tools/node_modules/playwright/cli.js install --with-deps chromium
-      - run: sudo apt-get install -y --no-install-recommends xvfb xdotool openbox python3-pil
+      - run: sudo apt-get install -y --no-install-recommends xvfb xdotool openbox python3-pil imagemagick
       - name: Real toolbar capture and light/dark visual acceptance
         run: |
           set -eu
           for theme in light dark; do
             export EARLIER_VISUAL_THEME="$theme"
             export EARLIER_VISUAL_DIR="$RUNNER_TEMP/earlier-visuals/$theme"
-            xvfb-run --auto-servernum bash -c 'openbox > "$RUNNER_TEMP/earlier-openbox.log" 2>&1 & exec node scripts/capture-gate/native-chromium.mjs'
+            xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24 -nolisten tcp" bash -c 'openbox > "$RUNNER_TEMP/earlier-openbox.log" 2>&1 & exec node scripts/capture-gate/native-chromium.mjs'
           done
           /usr/bin/python3 scripts/capture-gate/contact-sheet.py "$RUNNER_TEMP/earlier-visuals"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

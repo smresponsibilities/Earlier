@@ -79,6 +79,17 @@ const save = "Array.from(document.querySelectorAll('button')).find(x => x.textCo
 async function attempt(page, id, url) {
   await page.goto(url, {waitUntil:'load'});
   const popup = await openPopup(page, id);
+  const snapshot = await evaluate(popup, `(async () => {
+    const describe = w => ({id:w.id,focused:w.focused,type:w.type,incognito:w.incognito,state:w.state});
+    const current = await chrome.windows.getCurrent();
+    const lastNormal = await chrome.windows.getLastFocused({windowTypes:['normal']});
+    const tabs = await chrome.tabs.query({active:true,windowId:lastNormal.id});
+    return {current:describe(current),lastNormal:describe(lastNormal), tabs:tabs.map(t => ({
+      id:t.id,windowId:t.windowId,active:t.active,incognito:t.incognito,status:t.status,
+      hasURL:typeof t.url === 'string',expectedFixture:t.url === ${JSON.stringify(url)},
+    }))};
+  })()`);
+  console.log(JSON.stringify({syntheticBrowserState:snapshot}));
   await click(popup, checkbox);
   await click(popup, save);
   const s = await until(() => evaluate(popup, `Array.from(document.querySelectorAll(${JSON.stringify(statusSelector)})).find(x => x.closest('section').querySelector('input[type=checkbox]'))?.textContent?.trim()`), 'Trusted click did not produce a capture status.');

@@ -1,0 +1,75 @@
+name: Windows Optional Tab Capture (synthetic only)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-optional-tabcapture.yml'
+      - 'scripts/optional-tabcapture-spike/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: earlier-optional-tabcapture-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+jobs:
+  measure:
+    if: github.repository == 'smresponsibilities/Earlier' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    name: Signed ${{ matrix.browser }} / ${{ matrix.scenario }}
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, edge]
+        scenario: [deny, allow]
+    runs-on: windows-latest
+    timeout-minutes: 14
+    env:
+      SPIKE_BROWSER: ${{ matrix.browser }}
+      SPIKE_SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm install --prefix .test-tools --no-save --no-package-lock esbuild@0.28.1
+      - name: Run exact-head native optional permission fixture
+        shell: pwsh
+        run: |
+          $env:OUT = Join-Path $env:RUNNER_TEMP 'earlier-optional-tabcapture'
+          node scripts/optional-tabcapture-spike/run.mjs $env:SPIKE_BROWSER $env:SPIKE_SCENARIO
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: raw-optional-${{ matrix.browser }}-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/earlier-optional-tabcapture/*.json
+          if-no-files-found: error
+  comparison:
+    if: always() && !cancelled() && github.repository == 'smresponsibilities/Earlier' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    needs: [measure]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        continue-on-error: true
+        with:
+          pattern: raw-optional-*
+          path: raw
+      - run: node scripts/optional-tabcapture-spike/scorecard.mjs raw scorecard "$EXPECTED_SHA"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: earlier-windows-optional-tabcapture-audit
+          path: scorecard/
+          if-no-files-found: error

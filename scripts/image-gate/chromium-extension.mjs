@@ -215,12 +215,24 @@ try {
   };
   try{
     await cdp.send('ServiceWorker.enable');
-    const before=await page.evaluate(()=>chrome.runtime.sendMessage(window.__imageFixture));
-    assert.equal(before?.duplicate,true,'Bridge did not have persisted session dedup state');
+    const before=await page.evaluate(()=>{
+      // The popup was reloaded during Recovery checks, so build a fresh,
+      // uniquely keyed synthetic request rather than reusing a page global.
+      const canvas=document.createElement('canvas');
+      canvas.width=96;canvas.height=64;
+      const draw=canvas.getContext('2d');
+      draw.fillStyle='#265e83';draw.fillRect(0,0,96,64);
+      draw.fillStyle='#ffaa56';draw.fillRect(10,10,24,18);
+      window.__workerRestartFixture={route:'synthetic-image',jpeg:canvas.toDataURL('image/jpeg',0.92),
+        navigation:{tabId:10,openerTabId:null,navigationId:'worker-restart',url:'https://restart-fixture.test/'}};
+      return chrome.runtime.sendMessage(window.__workerRestartFixture);
+    });
+    assert.equal(before?.duplicate,false,'Bridge did not seed fresh session dedup state');
+    assert.equal(before.mime,'image/webp');
     await until(()=>previousVersion,'Did not observe the exact packaged extension worker running');
     await cdp.send('ServiceWorker.stopWorker',{versionId:previousVersion});
     await until(()=>observedStop,'CDP did not observe the exact worker stop');
-    const after=await page.evaluate(()=>chrome.runtime.sendMessage(window.__imageFixture));
+    const after=await page.evaluate(()=>chrome.runtime.sendMessage(window.__workerRestartFixture));
     assert.equal(after?.duplicate,true,'Replacement worker lost duplicate detection');
     await until(()=>observedRestart,'CDP did not observe the extension worker restart');
     assert.deepEqual(await snapshotVault(),durableBefore,'Worker recovery changed durable IDB or OPFS data');

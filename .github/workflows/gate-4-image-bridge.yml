@@ -38,8 +38,12 @@ jobs:
       - uses: ./.github/actions/pnpm-store-cache
       - run: npm exec -y pnpm@11.25.0 -- install --frozen-lockfile
       - run: npm exec -y pnpm@11.25.0 -- build
-      - run: node scripts/check-build.mjs
+      - id: packaged
+        run: node scripts/check-build.mjs
       - run: node scripts/image-gate/chromium-extension.mjs
       - name: Verify packaged Earlier storage maintenance
+        if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
         run: node scripts/maintenance-gate/packaged.mjs
-      - run: node scripts/image-gate/firefox-extension.mjs
+      - name: Verify packaged Firefox BiDi onboarding, storage, and image bridge
+        if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
+        run: node scripts/image-gate/firefox-extension.mjs

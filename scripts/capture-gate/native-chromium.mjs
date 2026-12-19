@@ -157,8 +157,16 @@ async function attempt(page, id, url, options = {}) {
   assert.equal(await page.evaluate(() => window.devicePixelRatio), dpr, 'Fixture must actually render at the requested DPR');
   const popup = await openPopup(page, id);
   if (url.endsWith('/login')) {
-    await until(() => evaluate(popup, 'document.querySelector("#popup-status")?.dataset.mode === "restricted"'),
-      'Login must show protected status before clicking Save.');
+    try {
+      await until(() => evaluate(popup, 'document.querySelector("#popup-status")?.dataset.mode === "restricted"'),
+        'Login must show protected status before clicking Save.');
+    } catch (error) {
+      const mode = await evaluate(popup,'document.querySelector("#popup-status")?.dataset.mode ?? "missing"');
+      const focus = await evaluate(popup,'document.hasFocus() && document.visibilityState === "visible"');
+      console.error(JSON.stringify({scenario:'policy-denial-preflight',engine:officialEdge?'signed-microsoft-edge':'playwright-chromium',
+        mode:['ready','unavailable','paused','excluded','restricted','missing'].includes(mode)?mode:'unknown',popupVisibleFocused:focus===true}));
+      throw error;
+    }
   }
   if (options.article) {
     await popupShot(popup,'01-popup-ready');
@@ -359,14 +367,24 @@ try {
       rows.onerror = () => { db.close(); reject(rows.error); };
     };
   }));
+  async function report(result) {
+    const dir = process.env.EARLIER_EDGE_RECEIPT_DIRECTORY;
+    if (officialEdge && dir) {
+      const testedSha = process.env.EARLIER_EXPECTED_SHA;
+      assert(/^[0-9a-f]{40}$/.test(testedSha ?? ''),'Signed Edge receipts must name the exact checked-out SHA');
+      await mkdir(dir,{recursive:true});
+      await writeFile(join(dir,result.scenario + '.json'),JSON.stringify({...result,testedSha},null,2) + '\n',{flag:'wx'});
+    }
+    console.log(JSON.stringify(result));
+  }
   if (denialOnly) {
     assert.equal(saved.length,0,'A genuine trusted Login action must persist zero rows');
-    console.log(JSON.stringify({nativeChromeAction:'keyboard-shortcut',playwright:true,theme,engine:officialEdge?'signed-microsoft-edge':'playwright-chromium',version:edge?.version,hostedWindows:officialEdge,scenario:'policy-denial',durableRows:saved.length,sensitiveDenied:true,fixtureDpr:dpr,physicalWindows:false}));
+    await report({nativeChromeAction:'keyboard-shortcut',playwright:true,theme,engine:officialEdge?'signed-microsoft-edge':'playwright-chromium',version:edge?.version,hostedWindows:officialEdge,nativeInput:'OS-keyboard',scenario:'policy-denial',durableRows:saved.length,sensitiveDenied:true,fixtureDpr:dpr,physicalWindows:false});
   } else if (officialEdge) {
     assert.equal(saved.length,1,'Exactly one real Windows Edge action must persist');
     assert.equal(saved[0].url,simpleUrl+'/','Only the fixture origin may persist');
     assert(saved[0].bytes > 0,'Saved Edge fixture frame must have pixels');
-    console.log(JSON.stringify({engine:'signed-microsoft-edge',version:edge.version,hostedWindows:true,nativeInput:'OS-keyboard',scenario:'query-anchor-save',durableRows:saved.length,localPopupThumbnail:true,physicalWindows:false}));
+    await report({engine:'signed-microsoft-edge',version:edge.version,hostedWindows:true,nativeInput:'OS-keyboard',scenario:'query-anchor-save',durableRows:saved.length,localPopupThumbnail:true,originOnly:true,physicalWindows:false});
   } else if (dprOnly) {
     assert.equal(dpr,2,'This lane must render the fixture at exactly 2×');
     assert.equal(saved.length,1,'One real action must write exactly one frame');

@@ -147,8 +147,17 @@ jobs:
     needs: windows-native-input-feasibility
     runs-on: windows-latest
     timeout-minutes: 12
+    env:
+      EARLIER_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.EARLIER_EXPECTED_SHA }}
+      - name: Verify the exact candidate SHA
+        shell: pwsh
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EARLIER_EXPECTED_SHA) { throw 'Signed Edge candidate SHA mismatch.' }
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24'
@@ -160,9 +169,18 @@ jobs:
       - name: Signed Edge native Save with benign query and fragment
         env:
           EARLIER_NATIVE_SIGNED_EDGE: '1'
+          EARLIER_EDGE_RECEIPT_DIRECTORY: ${{ runner.temp }}/earlier-edge-native
         run: node scripts/capture-gate/native-chromium.mjs
       - name: Signed Edge native sensitive-page denial on a clean profile
         env:
           EARLIER_NATIVE_SIGNED_EDGE: '1'
+          EARLIER_EDGE_RECEIPT_DIRECTORY: ${{ runner.temp }}/earlier-edge-native
           EARLIER_NATIVE_DENIAL_ONLY: '1'
         run: node scripts/capture-gate/native-chromium.mjs
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: earlier-signed-edge-native-receipts
+          path: ${{ runner.temp }}/earlier-edge-native/*.json
+          if-no-files-found: warn
+          retention-days: 14

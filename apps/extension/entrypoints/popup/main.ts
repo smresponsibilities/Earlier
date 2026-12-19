@@ -51,8 +51,20 @@ async function update(patch: (prior: Settings) => Settings) {
     await browser.storage.local.set({[KEY]: {...prior, ...patch(prior)}});
   });
 }
+let refreshGeneration = 0;
 async function refresh() {
-  const [prior, tab] = await Promise.all([settings(),resolveActiveTab().catch(() => null)]);
+  const generation = ++refreshGeneration;
+  const targetTab = () => resolveActiveTab().catch(() => null);
+  let tab = await targetTab();
+  // Popup focus and the toolbar's temporary tab grant can arrive after mount.
+  // Retry status reads only; no capture, permission, or policy behavior changes.
+  for (let i = 0; !tab && i < 6 && generation === refreshGeneration; i++) {
+    await new Promise(resolve => window.setTimeout(resolve,100));
+    if (generation !== refreshGeneration) return;
+    tab = await targetTab();
+  }
+  const prior = await settings();
+  if (generation !== refreshGeneration) return;
   const url = tab && parseCaptureUrl(tab.url);
   const now = Date.now();
   const paused = typeof prior.pauseUntil === 'number' && Number.isFinite(prior.pauseUntil) && prior.pauseUntil > now;
@@ -94,4 +106,8 @@ action('Forget 15m',async () => {
   preview.focus();
 });
 void refresh().catch(() => { state.dataset.mode = 'unavailable'; state.textContent = 'Could not read local capture settings.'; });
-window.addEventListener('focus',() => { void refresh().catch(() => {}); });
+const refreshVisible = () => {
+  if (document.visibilityState === 'visible') void refresh().catch(() => {});
+};
+window.addEventListener('focus',refreshVisible);
+document.addEventListener('visibilitychange',refreshVisible);

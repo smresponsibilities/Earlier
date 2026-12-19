@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{40}$')][string]$ExpectedSha,
-  [switch]$PrepareOnly
+  [switch]$PrepareOnly,
+  [ValidateNotNullOrEmpty()][string]$PrepareReceiptDirectory
 )
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this on the physical Windows test machine.' }
@@ -36,7 +37,8 @@ $nodeVersion = (& $node --version | Out-String).Trim()
 if ($nodeVersion -notmatch '^v(24|26)\.') { throw "Node 24 or 26 is required (found $nodeVersion)." }
 $root = Join-Path ([IO.Path]::GetTempPath()) ('earlier-physical-' + [Guid]::NewGuid().ToString('N'))
 $tree = Join-Path $root 'candidate'
-$receiptDirectory = Join-Path $repo 'tests/artifacts/smoke'
+if ($PrepareReceiptDirectory -and -not $PrepareOnly) { throw '-PrepareReceiptDirectory is only supported with -PrepareOnly.' }
+$receiptDirectory = if ($PrepareReceiptDirectory) { $PrepareReceiptDirectory } else { Join-Path $repo 'tests/artifacts/smoke' }
 $receipt = Join-Path $receiptDirectory 'windows-smoke-draft.md'
 if (Test-Path -LiteralPath $receipt) { throw "A draft receipt already exists at $receipt. Move it aside to preserve evidence before another pass." }
 $specs = @(

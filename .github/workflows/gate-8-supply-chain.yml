@@ -48,8 +48,11 @@ jobs:
         run: |
           $candidate = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $candidate -ne $env:GITHUB_SHA) { throw 'Candidate SHA mismatch.' }
-          ./scripts/smoke/run-windows-smoke.ps1 -ExpectedSha $candidate -PrepareOnly
-          $receipt = 'tests/artifacts/smoke/windows-smoke-draft.md'
+          $receiptDirectory = Join-Path $env:RUNNER_TEMP 'earlier-windows-smoke-preparation'
+          ./scripts/smoke/run-windows-smoke.ps1 -ExpectedSha $candidate -PrepareOnly -PrepareReceiptDirectory $receiptDirectory
+          git diff --exit-code HEAD -- tests/artifacts/smoke/windows-smoke-draft.md
+          if ($LASTEXITCODE -ne 0) { throw 'The physical draft must not change during CI preparation.' }
+          $receipt = Join-Path $receiptDirectory 'windows-smoke-draft.md'
           $content = Get-Content -LiteralPath $receipt -Raw
           if (-not $content.Contains("- Candidate SHA: $candidate")) { throw 'Receipt commit mismatch.' }
           if (-not $content.Contains('- PrepareOnly: True') -or $content.Contains('OPENED;')) { throw 'Prepare-only cannot launch browsers.' }
@@ -60,7 +63,7 @@ jobs:
         if: runner.os == 'Windows'
         with:
           name: windows-smoke-preparation
-          path: tests/artifacts/smoke/windows-smoke-draft.md
+          path: ${{ runner.temp }}/earlier-windows-smoke-preparation/windows-smoke-draft.md
           if-no-files-found: error
       - name: Verify installed licenses and audit production dependencies
         shell: bash

@@ -23,7 +23,7 @@ const fixture=createServer((_request,response)=>{
   response.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
   response.end('<meta charset=utf-8><title>earlier-synthetic-title</title><h1>Synthetic History fixture</h1>');
 });
-const note={schema:1,sha,mode,browser:'chrome',hostedWindows:true,physicalWindows:false,
+const note={schema:2,sha,mode,browser:'chrome',hostedWindows:true,physicalWindows:false,
   requestTransport:'target-scoped-cdp-mouse',trustedRequestClicks:0,nativePrompt:false,exactPromptActionFocused:false,nativeDecision:false,
   permissionInitiallyAbsent:false,permissionAfter:null,previewNoPersistence:false,
   captureDisabled:false,zeroFrames:false,storedCount:null,minimized:false,deleted:false,passed:false};

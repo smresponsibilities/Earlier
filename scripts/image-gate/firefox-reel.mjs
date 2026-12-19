@@ -20,7 +20,7 @@ function fixture(action) {
         return {keys,files};
       }
       const noon=new Date(); noon.setHours(12,0,0,0); noon.setDate(noon.getDate()-1);
-      const ts=+noon, day=noon.toISOString().slice(0,10), width=320, height=192;
+      const ts=+noon, day=[noon.getFullYear(),String(noon.getMonth()+1).padStart(2,'0'),String(noon.getDate()).padStart(2,'0')], width=320, height=192;
       const canvas=new OffscreenCanvas(width,height);
       const draw=canvas.getContext('2d');
       const frames=[];

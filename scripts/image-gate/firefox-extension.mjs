@@ -104,7 +104,7 @@ try {
     await command('session.subscribe',{events:['network.beforeRequestSent','browsingContext.contextCreated']});
     ws.addEventListener('message',event=>{
       const msg=JSON.parse(event.data);
-      if(msg.method==='browsingContext.contextCreated'&&msg.params.url.startsWith('moz-extension://'+uuid+'/')){
+      if(msg.method==='browsingContext.contextCreated'&&msg.params.url?.startsWith('moz-extension://'+uuid+'/')){
         extensionContexts.add(msg.params.context);
       }
       if(msg.method!=='network.beforeRequestSent'||!/^https?:/.test(msg.params.request.url))return;
@@ -191,7 +191,11 @@ try {
     await command('webExtension.uninstall',{extension:addonId});
   } else {
   const origin='moz-extension://'+uuid;
-  const welcome=tree.contexts.find(tab=>tab.url===origin+'/welcome.html');
+  let welcome=tree.contexts.find(tab=>tab.url===origin+'/welcome.html');
+  for(let i=0;!welcome&&i<40;i++){
+    await new Promise(resolve=>setTimeout(resolve,125));
+    welcome=(await command('browsingContext.getTree',{maxDepth:0})).contexts.find(tab=>tab.url===origin+'/welcome.html');
+  }
   assert(welcome,'Fresh Firefox installation did not open Welcome');
   const setup=welcome.context;
   extensionContexts.add(setup);

@@ -15,17 +15,22 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      EARLIER_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - name: Initialize exact-checkout evidence
         shell: bash
         run: |
           d=tests/artifacts/supply-chain
           mkdir -p "$d"
           candidate="$(git rev-parse HEAD)"
-          printf 'checked_out_sha=%s\nevent_checkout_sha=%s\nrunner_os=%s\n' "$candidate" "$GITHUB_SHA" "$RUNNER_OS" > "$d/checkout.txt"
-          test "$candidate" = "$GITHUB_SHA"
+          printf 'checked_out_sha=%s\nevent_checkout_sha=%s\nrunner_os=%s\n' "$candidate" "$EARLIER_EXPECTED_SHA" "$RUNNER_OS" > "$d/checkout.txt"
+          test "$candidate" = "$EARLIER_EXPECTED_SHA"
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24'
@@ -59,7 +64,7 @@ jobs:
         shell: pwsh
         run: |
           $candidate = (git rev-parse HEAD).Trim()
-          if ($LASTEXITCODE -ne 0 -or $candidate -ne $env:GITHUB_SHA) { throw 'Candidate SHA mismatch.' }
+          if ($LASTEXITCODE -ne 0 -or $candidate -ne $env:EARLIER_EXPECTED_SHA) { throw 'Candidate SHA mismatch.' }
           $receiptDirectory = Join-Path $env:RUNNER_TEMP 'earlier-windows-smoke-preparation'
           ./scripts/smoke/run-windows-smoke.ps1 -ExpectedSha $candidate -PrepareOnly -PrepareReceiptDirectory $receiptDirectory
           git diff --exit-code HEAD -- tests/artifacts/smoke/windows-smoke-draft.md

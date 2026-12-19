@@ -2,7 +2,8 @@ param(
   [Parameter(Mandatory)][int]$ExpectedPid,
   [Parameter(Mandatory)][string]$ExpectedBinary,
   [Parameter(Mandatory)][ValidateSet('chrome','edge')][string]$Engine,
-  [Parameter(Mandatory)][ValidateSet('deny','grant','toolbar','close')][string]$Mode
+  [Parameter(Mandatory)][ValidateSet('deny','grant','toolbar','close','popup-space')][string]$Mode,
+  [string]$MeasuredWarningJson = '[]'
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms,UIAutomationClient,UIAutomationTypes
@@ -46,21 +47,27 @@ $buttonType = [System.Windows.Automation.ControlType]::Button
 $hwnd = Get-ExactForeground
 $script:SeenExactForeground = $false
 $script:SeenExactWarning = $false
-if ($Mode -in @('toolbar','close')) {
+if ($Mode -in @('toolbar','close','popup-space')) {
   if ($hwnd -eq [IntPtr]::Zero) { throw 'host-consent:foreground-not-test-pid' }
   if ((Get-ExactForeground) -ne $hwnd) { throw 'host-consent:foreground-changed-before-toolbar' }
-  [Windows.Forms.SendKeys]::SendWait($(if ($Mode -eq 'close') {'{ESC}'} else {'^+y'}))
+  if ($Mode -eq 'popup-space') {
+    # Node has already attested the uniquely focused visible button in the
+    # real action popup. This native helper re-attests that its signed browser
+    # still owns the foreground before sending one keyboard activation.
+    [Windows.Forms.SendKeys]::SendWait(' ')
+    [pscustomobject]@{verifiedForegroundNativeSpace=$true}|ConvertTo-Json -Compress
+  } else {
+    [Windows.Forms.SendKeys]::SendWait($(if ($Mode -eq 'close') {'{ESC}'} else {'^+y'}))
+  }
   exit 0
 }
-function Get-PromptCandidate($root) {
-  $warnings = @()
-  foreach ($warningLabel in @('Read and change all your data on all websites','Read and change all your data on the websites you visit')) {
-    $warningCondition = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty,$warningLabel)
-    $warnings += @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$warningCondition))
-  }
-  if ($warnings.Count -ne 1) { return $null }
-  $script:SeenExactWarning = $true
-  $cursor = $warnings[0]
+function Normalize-Warning([string]$label) {
+  return (($label -replace '^[\s\u2022\u25cf]+','') -replace '\s+',' ').Trim()
+}
+$warningLabels=@('Read and change all your data on all websites','Read and change all your data on the websites you visit')
+$warningLabels+=@((ConvertFrom-Json $MeasuredWarningJson) | ForEach-Object { Normalize-Warning $_ } | Where-Object { $_ })
+$warningLabels=@($warningLabels | Select-Object -Unique)
+function Get-PromptFromWarning($root,$cursor) {
   for ($depth = 0; $depth -lt 8 -and $null -ne $cursor; $depth++) {
     if ($cursor.Current.ProcessId -ne $ExpectedPid -or $cursor.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document) { return $null }
     $parent = $walker.GetParent($cursor)
@@ -93,6 +100,27 @@ function Get-PromptCandidate($root) {
       return $null
     }
   }
+  return $null
+}
+function Same-Prompt($left,$right) {
+  return [System.Windows.Automation.Automation]::Compare($left['Allow'],$right['Allow']) -and
+    [System.Windows.Automation.Automation]::Compare($left['Deny'],$right['Deny'])
+}
+function Get-PromptCandidate($root) {
+  $nodes=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+  if ($nodes.Count -gt 400) { return $null }
+  $found=@()
+  for($i=0;$i -lt $nodes.Count;$i++) {
+    $node=$nodes.Item($i)
+    if ($node.Current.IsOffscreen -or $node.Current.ProcessId -ne $ExpectedPid) { continue }
+    if ($warningLabels -cnotcontains (Normalize-Warning $node.Current.Name)) { continue }
+    $script:SeenExactWarning = $true
+    $pair=Get-PromptFromWarning $root $node
+    if ($null -eq $pair) { continue }
+    if (@($found | Where-Object { Same-Prompt $_ $pair }).Count -eq 0) { $found+=,$pair }
+    if ($found.Count -gt 1) { return $null }
+  }
+  if ($found.Count -eq 1) { return $found[0] }
   return $null
 }
 function Get-SanitizedScope($windowRoot) {
@@ -164,7 +192,9 @@ do {
               $title = Get-ExactEdgeTitle $peerRoot
               if ($title) { $edgeTitleSeen=$true }
               if ($title -and $null -ne $candidate) {
-                $candidates += [PSCustomObject]@{Hwnd=$peer;Prompt=$candidate}
+                if (@($candidates | Where-Object { Same-Prompt $_.Prompt $candidate }).Count -eq 0) {
+                  $candidates += [PSCustomObject]@{Hwnd=$peer;Prompt=$candidate}
+                }
               }
             } catch [System.Windows.Automation.ElementNotAvailableException] {}
           }

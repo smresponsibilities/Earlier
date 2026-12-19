@@ -159,6 +159,12 @@ async function openPopup(page, id, readyVisual) {
           await page.mouse.click(position.x,position.y);
         }
       }
+      if (!signedWindows && (await popupTargets(id)).some(old => old.targetId === target.targetId)) {
+        // X11 sometimes leaves an already-unfocused action view orphaned. Only
+        // dispose this observed test target, before any trusted Save. The next
+        // capture still requires a fresh OS action, a focused popup and OS Space.
+        await cdp('Target.closeTarget', {targetId:target.targetId}).catch(() => {});
+      }
       await until(async () => !(await popupTargets(id)).length,'Unfocused popup did not close.');
     }
   }

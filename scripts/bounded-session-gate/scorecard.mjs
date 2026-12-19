@@ -20,11 +20,15 @@ for(const browser of ['chrome','edge']) for(const scenario of ['deny','allow']){
     x.nativeConsent?.exactPromptActionFocused&&x.nativeConsent?.nativeDecisionKey&&x.network?.extensionHttpAttempts===0&&
     x.network?.attributeSyntheticExtensionRequest&&x.network?.proxyInterceptedNonFixture;
   const check=common&&(scenario==='deny'?
-    x.denied?.rows===0&&x.denied?.permissionAbsent&&x.denied?.trackLive===false:
+    x.denied?.rows===0&&x.denied?.permissionAbsent&&x.denied?.trackLive===false&&
+    x.manualAfterDeny?.trustedNativePopup&&x.manualAfterDeny?.previewVisible&&x.manualAfterDeny?.rows===1&&
+    x.manualAfterDeny?.originOnly&&x.manualAfterDeny?.permissionAbsent&&x.manualAfterDeny?.trackLive===false:
     x.positive?.rows>=2&&x.positive?.originOnly&&x.positive?.overviewPlayed&&x.positive?.blurStopped&&
     x.races?.length===15&&new Set(x.races.map(r=>r.kind)).size===5&&
     x.races.every(r=>r.stopAttested&&r.sampledBefore===r.sampledAfter&&r.protectedDurableRows===0)&&
-    x.explicitStop?.permissionGone&&x.explicitStop?.trackLive===false&&x.workerKill?.stoppedByCdp&&
+    x.explicitStop?.nativeToolbarControl&&x.explicitStop?.permissionGone&&x.explicitStop?.trackLive===false&&x.explicitStop?.noAutoResume&&
+    ['remembered-from-native-consent','native-prompt'].includes(x.permissionAlone?.grantPath)&&x.permissionAlone?.granted&&
+    x.permissionAlone?.trackLive===false&&x.permissionAlone?.rowsUnchanged&&x.permissionAlone?.revoked&&x.workerKill?.stoppedByCdp&&
     x.workerKill?.watchdogTrackEnded&&x.workerKill?.noAutoResume&&x.network.offscreenObserved);
   if(!check)failures.push(browser+' '+scenario+' did not produce required acceptance');
   const evidence=check?'PASS':x?.phase?('BLOCKED: '+x.phase+' / '+(x.code??'missing-required-proof')):'MISSING';

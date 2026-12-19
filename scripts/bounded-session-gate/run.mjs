@@ -106,9 +106,12 @@ async function prepare(){
 }
 function native(mode){
   const file=fileURLToPath(new URL('./windows-input.ps1',import.meta.url));
+  const warning=result.installWarningComparison;
+  const labels=(warning?.hypotheticalMandatoryTabCapture??[]).filter(x=>!warning.optionalOnlyTabCapture.includes(x));
+  const warningArgs=labels.length?['-MeasuredWarningJson',JSON.stringify(labels)]:[];
   try{
     const raw=execFileSync('pwsh.exe',['-STA','-NoProfile','-NonInteractive','-File',file,
-      '-ExpectedPid',String(launched.pid),'-ExpectedBinary',launched.executablePath,'-Engine',engine,'-Mode',mode],
+      '-ExpectedPid',String(launched.pid),'-ExpectedBinary',launched.executablePath,'-Engine',engine,'-Mode',mode,...warningArgs],
     {encoding:'utf8',timeout:28000,windowsHide:true,stdio:['ignore','pipe','pipe']});
     return raw.trim()?JSON.parse(raw.trim()):null;
   }catch(error){
@@ -150,23 +153,51 @@ async function uiClick(page,label,region,requireNativePopup=false){
     node.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
     const box=node.getBoundingClientRect(),x=box.left+box.width/2,y=box.top+box.height/2;
     if(!node.contains(document.elementFromPoint(x,y)))return false;
+    if(requireNativePopup){
+      node.focus({preventScroll:true});
+      if(document.activeElement!==node||!document.hasFocus())return false;
+    }
     window.__boundedGateTrusted={trusted:0,active:0};
+    if(requireNativePopup){
+      window.__boundedGateArmedNode=node;
+      window.__boundedGateNativeKeys={down:0,up:0};
+      for(const [eventType,field] of [['keydown','down'],['keyup','up']]){
+        node.addEventListener(eventType,event=>{
+          if(event.isTrusted&&event.code==='Space'&&!event.repeat)window.__boundedGateNativeKeys[field]++;
+        },{once:true,capture:true});
+      }
+    }
     node.addEventListener('click',e=>{
       if(e.isTrusted)window.__boundedGateTrusted.trusted++;
       if(e.isTrusted&&navigator.userActivation.isActive)window.__boundedGateTrusted.active++;
     },{capture:true,once:true});
     return {x,y};
   },label,region,requireNativePopup),Boolean,'verified-visible-control-missing-'+label);
-  await page.send('Input.dispatchMouseEvent',{...point,type:'mousePressed',button:'left',buttons:1,clickCount:1});
-  await page.send('Input.dispatchMouseEvent',{...point,type:'mouseReleased',button:'left',buttons:0,clickCount:1});
+  if(requireNativePopup){
+    assert.equal(await call(page,()=>{
+      const node=window.__boundedGateArmedNode;
+      return document.hasFocus()&&document.visibilityState==='visible'&&document.activeElement===node&&
+        node?.isConnected&&!node.disabled&&window.__boundedGateTrusted?.trusted===0;
+    }),true,'native-control-focus-lost-before-os-key');
+    assert.equal(native('popup-space')?.verifiedForegroundNativeSpace,true,'os-popup-control-input-not-attested');
+  }else{
+    await page.send('Input.dispatchMouseEvent',{...point,type:'mousePressed',button:'left',buttons:1,clickCount:1});
+    await page.send('Input.dispatchMouseEvent',{...point,type:'mouseReleased',button:'left',buttons:0,clickCount:1});
+  }
   const evidence=await until(()=>page.evaluate('window.__boundedGateTrusted'),v=>v?.trusted===1&&v.active===1,'one-trusted-activated-click-not-seen');
   assert.deepEqual(evidence,{trusted:1,active:1});
+  if(requireNativePopup)assert.deepEqual(await page.evaluate('window.__boundedGateNativeKeys'),{down:1,up:1},'verified-native-popup-key-count');
+
 }
 const sessionText=page=>call(page,()=>document.querySelector('#popup-foreground-session')?.textContent??'');
 const sessionStatus=page=>call(page,()=>chrome.runtime.sendMessage({kind:'foreground-session/status'}));
 async function begin(parent,{decision='grant',requirePrompt=false}={}){
+  const gatePhase=result.phase;
+  phase(gatePhase+'-toolbar-open');
   const popup=await openPopup(parent);
+  phase(gatePhase+'-start-os-key');
   await uiClick(popup,startLabel,'#popup-foreground-session',true);
+  phase(gatePhase+'-native-consent');
   let proof=null;
   if(!requirePrompt){
     const remembered=await until(()=>sessionStatus(popup),s=>s?.status==='running'||s?.status==='starting','regrant-not-yet-resolved',1200).catch(()=>null);
@@ -185,6 +216,7 @@ async function begin(parent,{decision='grant',requirePrompt=false}={}){
     assert.equal(await permission(),true);
     await until(tracks,x=>x?.live===1&&x.audio===0,'one-real-video-and-zero-audio-not-observed');
   }
+  phase(gatePhase);
   return popup;
 }
 async function waitOff(){
@@ -386,6 +418,7 @@ try{
   assert.equal(await permission(),false);assert.equal((await vault()).rows.length,0);
   result.zeroBeforeOwnerAction=true;
   sameTab=await launched.browser.newPage(route('article'));
+  phase('initial-native-start');
   const firstPopup=await begin(sameTab,{decision:scenario==='allow'?'grant':'deny',requirePrompt:true});
   if(scenario==='deny'){
     await endPopup(sameTab);
@@ -393,6 +426,16 @@ try{
     assert.equal(await permission(),false);assert.equal((await vault()).rows.length,0);
     assert.equal((await tracks()).live,0);
     result.denied={permissionAbsent:true,rows:0,trackLive:false};
+    phase('manual-save-after-denial');
+    const manualPopup=await openPopup(sameTab);
+    await uiClick(manualPopup,'Save current tab','.manual-save',true);
+    await until(()=>call(manualPopup,()=>Boolean(document.querySelector('.manual-save canvas:not([hidden])'))),
+      value=>value===true,'manual-preview-not-visible-after-denial');
+    const manual=await until(vault,value=>value?.rows?.length===1,'manual-save-not-durable-after-denial');
+    verifyRows(manual);
+    assert.equal(await permission(),false);assert.equal((await tracks()).live,0);
+    result.manualAfterDeny={trustedNativePopup:true,previewVisible:true,rows:manual.rows.length,originOnly:true,permissionAbsent:true,trackLive:false};
+    await endPopup(sameTab);
   }else{
     phase('positive-sampling');
     result.livePopupImages={};
@@ -466,6 +509,46 @@ try{
     assert.equal(await permission(),false);assert.equal((await tracks()).live,0);
     result.explicitStop={nativeToolbarControl:true,trackLive:false,permissionGone:true,noAutoResume:true};
     await stopTab.close();
+    phase('permission-alone-after-stop');
+    // Test-only trusted click in a packaged extension tab. It requests the same
+    // optional permission but does not invoke, message, or modify the product coordinator.
+    await observer.bringToFront();
+    await call(observer,()=>{
+      const panel=document.createElement('section');panel.id='gate-permission-only';
+      panel.style.cssText='position:fixed;inset:20px auto auto 20px;z-index:9999;background:white;color:black';
+      const button=document.createElement('button');button.textContent='Request permission only';
+      button.addEventListener('click',event=>{
+        if(!event.isTrusted||!navigator.userActivation.isActive)return;
+        window.__gatePermissionOnly='pending';
+        chrome.permissions.request({permissions:['tabCapture']}).then(
+          granted=>{window.__gatePermissionOnly=granted?'granted':'denied';},
+          ()=>{window.__gatePermissionOnly='error';});
+      },{once:true});
+      panel.append(button);document.body.append(panel);
+    });
+    await uiClick(observer,'Request permission only','#gate-permission-only');
+    let grantPath='remembered-from-native-consent';
+    const immediate=await until(()=>observer.evaluate('window.__gatePermissionOnly'),
+      x=>['granted','denied','error'].includes(x),'permission-only-prompt-pending',1200).catch(()=>null);
+    assert(!immediate||immediate==='granted','permission-only-request-denied-or-error');
+    if(!immediate){
+      assert.equal(await observer.evaluate('window.__gatePermissionOnly'),'pending','permission-only-request-was-not-pending');
+      const proof=native('grant');
+      assert(proof?.nativeWarningAndTwoActions&&proof.exactPromptActionFocused&&proof.nativeDecisionKey,'permission-only-prompt-not-attested');
+      grantPath='native-prompt';
+    }
+    await until(()=>observer.evaluate('window.__gatePermissionOnly'),x=>x==='granted','permission-only-grant-not-observed');
+    assert.equal(await permission(),true);
+    for(let i=0;i<12;i++){
+      assert.equal((await tracks()).live,0,'permission-alone-started-a-live-track');
+      await wait(475);
+    }
+    stable(beforeExplicit,await vault());
+    assert.equal(await permission(),true);
+    assert.equal(await call(observer,opts=>chrome.permissions.remove(opts),opts),true);
+    await waitOff();stable(beforeExplicit,await vault());
+    result.permissionAlone={grantPath,granted:true,trackLive:false,rowsUnchanged:true,revoked:true};
+    await call(observer,()=>document.querySelector('#gate-permission-only')?.remove());
     phase('worker-watchdog');
     const watched=await launched.browser.newPage(route('article'));
     await begin(watched);

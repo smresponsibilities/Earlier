@@ -1,0 +1,22 @@
+:root {
+  color-scheme: light dark;
+  font: 14px/1.45 system-ui, sans-serif;
+}
+body {
+  box-sizing: border-box;
+  inline-size: min(100vw, 340px);
+  margin: 0;
+  padding: 12px;
+}
+h1 { font-size: 1.15rem; margin: 0 0 8px; }
+h2 { font-size: 1rem; margin: 0 0 6px; }
+p { margin: 6px 0; }
+section + section { margin-block-start: 12px; }
+.manual-save {
+  padding: 10px;
+  border: 1px solid GrayText;
+  border-radius: 8px;
+}
+.manual-save label { display: block; margin-block: 8px; }
+.manual-save button { font: inherit; padding: 4px 10px; }
+.manual-save [role="status"]:empty { margin: 0; }

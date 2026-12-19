@@ -1,6 +1,8 @@
 name: Windows Native History Consent
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
   pull_request:
     paths:
       - '.github/workflows/windows-native-history.yml'
@@ -12,13 +14,14 @@ on:
 permissions:
   contents: read
 jobs:
-  signed-chrome-history:
+  signed-chromium-history:
     runs-on: windows-latest
     timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
-        decision: [deny, grant]
+        browser: [chrome, edge]
+        decision: [deny, grant, revoke]
     env:
       EARLIER_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
@@ -32,15 +35,15 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build:chrome
-      - name: Verify native History consent in signed Chrome
+      - run: pnpm build:${{ matrix.browser }}
+      - name: Verify native History consent in signed browser
         env:
           EARLIER_HISTORY_RECEIPT_DIRECTORY: ${{ runner.temp }}/earlier-history
-        run: node scripts/history-gate/windows-native-history.mjs ${{ matrix.decision }}
+        run: node scripts/history-gate/windows-native-history.mjs ${{ matrix.decision }} ${{ matrix.browser }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: earlier-native-history-${{ matrix.decision }}
+          name: earlier-native-history-${{ matrix.browser }}-${{ matrix.decision }}
           path: ${{ runner.temp }}/earlier-history/*.json
           if-no-files-found: warn
           retention-days: 14

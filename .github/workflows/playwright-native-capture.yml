@@ -1,6 +1,8 @@
 name: Playwright Native Capture
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
   pull_request:
     paths:
       - '.github/workflows/playwright-native-capture.yml'
@@ -12,6 +14,7 @@ on:
       - 'apps/demo-site/**'
       - 'scripts/smoke/windows-fixture-server.mjs'
       - 'scripts/smoke/official-edge.mjs'
+      - 'scripts/smoke/raw-signed-chromium.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
 permissions:
@@ -24,6 +27,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24'
@@ -71,7 +75,7 @@ jobs:
 
           - Compositor PNGs, pixel metrics, and synthetic permission observation: see artifact.
           - Linux: real Chromium toolbar and local fixture only.
-          - Windows: packaged checks are reported separately in Gate 4. This job does not certify Windows-native input, signed Edge, or physical hardware.
+          - Windows: see the separate signed browser jobs in this run. This Linux job does not certify Windows input or physical hardware.
           - Production foreground auto-capture stays off. Grant visibility is not a screenshot target binding.
           EOF
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -88,11 +92,12 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24'
@@ -134,6 +139,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - name: Test an owned synthetic desktop control
         shell: pwsh
         run: pwsh -STA -NoProfile -File scripts/capture-gate/windows-input-probe.ps1 -ArtifactDirectory "$env:RUNNER_TEMP/earlier-input-probe"
@@ -147,13 +153,14 @@ jobs:
   windows-signed-edge-native-capture:
     needs: windows-native-input-feasibility
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 16
     env:
       EARLIER_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ env.EARLIER_EXPECTED_SHA }}
+          persist-credentials: false
       - name: Verify the exact candidate SHA
         shell: pwsh
         run: |
@@ -178,6 +185,12 @@ jobs:
           EARLIER_EDGE_RECEIPT_DIRECTORY: ${{ runner.temp }}/earlier-edge-native
           EARLIER_NATIVE_DENIAL_ONLY: '1'
         run: node scripts/capture-gate/native-chromium.mjs
+      - name: Signed Edge native capture, playback and downloadable WebM decode
+        env:
+          EARLIER_NATIVE_SIGNED_EDGE: '1'
+          EARLIER_EDGE_RECEIPT_DIRECTORY: ${{ runner.temp }}/earlier-edge-native
+          EARLIER_WINDOWS_WEBM: '1'
+        run: node scripts/capture-gate/native-chromium.mjs
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
@@ -189,13 +202,14 @@ jobs:
   windows-signed-chrome-native-capture:
     needs: windows-native-input-feasibility
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 16
     env:
       EARLIER_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ env.EARLIER_EXPECTED_SHA }}
+          persist-credentials: false
       - name: Verify the exact candidate SHA
         shell: pwsh
         run: |
@@ -220,6 +234,12 @@ jobs:
           EARLIER_SIGNED_RECEIPT_DIRECTORY: ${{ runner.temp }}/earlier-chrome-native
           EARLIER_NATIVE_DENIAL_ONLY: '1'
         run: node scripts/capture-gate/native-chromium.mjs
+      - name: Signed Chrome native capture, playback and downloadable WebM decode
+        env:
+          EARLIER_NATIVE_SIGNED_CHROME: '1'
+          EARLIER_SIGNED_RECEIPT_DIRECTORY: ${{ runner.temp }}/earlier-chrome-native
+          EARLIER_WINDOWS_WEBM: '1'
+        run: node scripts/capture-gate/native-chromium.mjs
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
@@ -240,6 +260,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ env.EARLIER_EXPECTED_SHA }}
+          persist-credentials: false
       - name: Verify exact candidate and locate signed Firefox
         shell: pwsh
         run: |
@@ -271,12 +292,13 @@ jobs:
         run: |
           foreach ($scenario in @('query-anchor-save','policy-denial')) {
             $count = if ($scenario -ceq 'query-anchor-save') { 1 } else { 0 }
+            $inline = if ($scenario -ceq 'query-anchor-save') { 'visible-painted-native-popup' } else { 'hidden-after-policy-denial' }
             $record = Get-Content -Raw -LiteralPath (Join-Path $env:EARLIER_FIREFOX_RECEIPT_DIRECTORY "$scenario.json") | ConvertFrom-Json
             if ($record.testedSha -cne $env:EARLIER_EXPECTED_SHA -or $record.engine -cne 'signed-mozilla-firefox' -or
                 $record.scenario -cne $scenario -or $record.nativeInput -cnotin @('os-shortcut-and-mouse','os-shortcut-and-keyboard') -or
                 $record.durableRows -ne $count -or $record.physicalWindows -ne $false -or
                 $record.preClickProtectedPage -ne ($scenario -ceq 'policy-denial') -or
-                $record.inlineThumbnailEvidence -cne 'not-checked' -or
+                $record.inlineThumbnailEvidence -cne $inline -or
                 $record.temporarilyInstalledTestManifest -ne $true) { throw 'Incomplete native Firefox evidence.' }
           }
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

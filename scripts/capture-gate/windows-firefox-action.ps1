@@ -213,5 +213,5 @@ if ($null -ne $selected) {
   $inputMethod = 'keyboard'
 }
 [void](Wait-Condition { @(Find-Visible $ExpectedStatus $false).Count -ge 1 } 'Native Firefox popup did not expose the expected terminal Save status.')
-if ((OwnedForeground) -ne [IntPtr]::Zero) { [Windows.Forms.SendKeys]::SendWait('{ESC}') }
+if ($env:EARLIER_NATIVE_WAIT_INLINE -ne '1' -and (OwnedForeground) -ne [IntPtr]::Zero) { [Windows.Forms.SendKeys]::SendWait('{ESC}') }
 Write-Output ('earlier-native-save-input='+$inputMethod)

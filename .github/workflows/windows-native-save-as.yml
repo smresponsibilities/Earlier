@@ -1,6 +1,8 @@
 name: Windows Native Save As
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
   pull_request:
     paths:
       - '.github/workflows/windows-native-save-as.yml'
@@ -13,7 +15,12 @@ on:
 permissions:
   contents: read
 jobs:
-  signed-edge-native-save-as:
+  signed-native-save-as:
+    name: Native Save As (${{ matrix.browser }})
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [edge, chrome]
     runs-on: windows-latest
     timeout-minutes: 12
     env:
@@ -22,6 +29,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ env.EARLIER_EXPECTED_SHA }}
+          persist-credentials: false
       - name: Verify exact candidate SHA
         shell: pwsh
         run: |
@@ -33,29 +41,18 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build:edge
+      - run: pnpm build:${{ matrix.browser }}
       - name: Verify scoped Edge Hub AX selection contract
+        if: matrix.browser == 'edge'
         run: node --test scripts/backup-gate/edge-hub-ax.test.mjs
-      - name: Hold, accept and round-trip the native Edge Save As dialog
-        id: edge_save_as
+      - name: Hold, accept and round-trip the native Save As dialog
         env:
           EARLIER_SAVE_AS_RECEIPT_DIRECTORY: ${{ runner.temp }}/earlier-native-save-as
-        run: node scripts/backup-gate/raw-native-save-as.mjs edge
-      - name: Signed Chrome control (diagnostic only, cannot satisfy Edge)
-        if: ${{ !cancelled() && (steps.edge_save_as.outcome == 'success' || steps.edge_save_as.outcome == 'failure') }}
-        continue-on-error: true
-        shell: pwsh
-        env:
-          EARLIER_SAVE_AS_RECEIPT_DIRECTORY: ${{ runner.temp }}/earlier-native-save-as
-        run: |
-          pnpm build:chrome
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/backup-gate/raw-native-save-as.mjs chrome
-          exit $LASTEXITCODE
+        run: node scripts/backup-gate/raw-native-save-as.mjs ${{ matrix.browser }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
-          name: earlier-signed-edge-native-save-as
+          name: earlier-signed-native-save-as-${{ matrix.browser }}
           path: ${{ runner.temp }}/earlier-native-save-as/*.json
           if-no-files-found: warn
           retention-days: 14

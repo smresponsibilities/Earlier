@@ -9,20 +9,23 @@ import {fileURLToPath} from 'node:url';
 import {launchRawSignedChromium} from '../smoke/raw-signed-chromium.mjs';
 
 const mode=process.argv[2];
-assert(['deny','grant'].includes(mode),'Select a single permission decision');
+const brand=process.argv[3]??'chrome';
+assert(['deny','grant','revoke'].includes(mode),'Select a single permission scenario');
+assert(['chrome','edge'].includes(brand),'Unsupported signed Chromium browser');
+const grant=mode!=='deny';
 assert.equal(process.platform,'win32','Windows hosted fixture required');
 const sha=process.env.EARLIER_EXPECTED_SHA;
 const dir=process.env.EARLIER_HISTORY_RECEIPT_DIRECTORY;
 assert(/^[0-9a-f]{40}$/.test(sha??'')&&dir,'Missing exact candidate SHA or receipt directory');
 assert.equal(execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),sha);
-const dist=fileURLToPath(new URL('../../apps/extension/.output/chrome-mv3/',import.meta.url));
+const dist=fileURLToPath(new URL('../../apps/extension/.output/'+brand+'-mv3/',import.meta.url));
 const helper=fileURLToPath(new URL('./windows-history-input.ps1',import.meta.url));
 let profile=await mkdtemp(join(tmpdir(),'earlier-history-'));
 const fixture=createServer((_request,response)=>{
   response.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
   response.end('<meta charset=utf-8><title>earlier-synthetic-title</title><h1>Synthetic History fixture</h1>');
 });
-const note={schema:1,sha,mode,browser:'chrome',hostedWindows:true,physicalWindows:false,
+const note={schema:2,sha,mode,browser:brand,hostedWindows:true,physicalWindows:false,
   requestTransport:'target-scoped-cdp-mouse',trustedRequestClicks:0,nativePrompt:false,exactPromptActionFocused:false,nativeDecision:false,
   permissionInitiallyAbsent:false,permissionAfter:null,previewNoPersistence:false,
   captureDisabled:false,zeroFrames:false,storedCount:null,minimized:false,deleted:false,passed:false};
@@ -77,7 +80,7 @@ try{
   phase='signed-browser';
   let launched;
   for(let i=0;i<2;i++){
-    try{launched=await launchRawSignedChromium(profile,dist,'chrome');break;}
+    try{launched=await launchRawSignedChromium(profile,dist,brand);break;}
     catch(error){
       const msg=String(error?.message??'');
       note.launchError=/Raw CDP Extensions\.loadUnpacked rejected/.test(msg)?'unpacked-load-rejected':
@@ -138,23 +141,23 @@ try{
   assert.equal(note.trustedRequestClicks,1);
   assert.equal(note.activeRequestClicks,1);
   phase='native-permission-prompt';
-  const decision=native(launched,mode);
+  const decision=native(launched,grant?'grant':'deny');
   note.nativePrompt=decision.nativeWarningAndTwoActions===true;
   note.exactPromptActionFocused=decision.exactPromptActionFocused===true;
   note.nativeDecision=decision.nativeDecisionKey===true;
   assert(note.nativePrompt&&note.exactPromptActionFocused&&note.nativeDecision);
   phase='decision-readback';
-  const expectedStatus=mode==='grant'?'Preview ready. Nothing has been saved.':'History access was declined. You can continue without it.';
+  const expectedStatus=grant?'Preview ready. Nothing has been saved.':'History access was declined. You can continue without it.';
   await eventually(async()=>await status(welcome)===expectedStatus,'History decision did not reach UI');
   note.permissionAfter=await hasHistory(welcome);
-  assert.equal(note.permissionAfter,mode==='grant');
-  assert.equal(await run(welcome,()=>!!document.querySelector('[aria-label="Seven-day preview"]')),mode==='grant');
+  assert.equal(note.permissionAfter,grant);
+  assert.equal(await run(welcome,()=>!!document.querySelector('[aria-label="Seven-day preview"]')),grant);
   const preview=await state(welcome);
   assert.equal(preview.record,undefined,'History was persisted before the save decision');
   assert.equal(preview.frames,0);
   note.previewNoPersistence=true;
   phase='finish-onboarding';
-  assert(await click(welcome,mode==='grant'?'Use this import':'Skip import'));
+  assert(await click(welcome,grant?'Use this import':'Skip import'));
   assert(await click(welcome,'Next'));
   assert(await click(welcome,'Start Visual Timeline'));
   await eventually(()=>run(welcome,()=>document.querySelector('h1')?.textContent==='Your timeline'),'Timeline did not open');
@@ -166,20 +169,36 @@ try{
   note.captureDisabled=true;note.zeroFrames=true;
   const rows=saved.record.history;
   note.storedCount=rows.length;
-  if(mode==='grant'){
+  if(grant){
     assert.equal(rows.length,1,'Exactly one allowed synthetic visit must survive; login must not');
     assert.deepEqual(Object.keys(rows[0]).sort(),['origin','ts']);
     assert.equal(rows[0].origin,site);
     assert(Number.isFinite(rows[0].ts)&&rows[0].ts>=Date.now()-7*86400000&&rows[0].ts<=Date.now());
     note.minimized=true;
-    phase='delete-and-reload';
-    assert(await click(welcome,'Delete imported history'));
-    await eventually(async()=>(await state(welcome)).record?.history.length===0,'Delete did not persist');
+    phase=mode==='revoke'?'api-revoke-and-reload':'delete-and-reload';
+    if(mode==='revoke'){
+      // Exercise real permission revocation from this disposable extension only.
+      // Not native browser-settings UI: the fixture calls the documented add-on API.
+      assert.equal(await run(welcome,()=>chrome.permissions.remove({permissions:['history']})),true);
+      await eventually(async()=>await hasHistory(welcome)===false,'History permission still present');
+      note.revocationTransport='extension-api';
+      note.permissionAfterRevoke=false;
+    }else{
+      assert(await click(welcome,'Delete imported history'));
+    }
+    await eventually(async()=>(await state(welcome)).record?.history.length===0,'History purge not durable');
     await welcome.send('Page.reload');
     await eventually(()=>run(welcome,()=>document.querySelector('h1')?.textContent==='Your timeline'),'Timeline did not reopen');
     assert.equal((await state(welcome)).record.history.length,0);
     assert.equal(await run(welcome,()=>document.querySelector('main')?.textContent.includes('No imported history.')),true);
-    note.deleted=true;
+    const after=await state(welcome);
+    assert.equal(after.record.captureEnabled,false);
+    assert.equal(after.settings.captureEnabled,false);
+    assert.equal(after.frames,0);
+    if(mode==='revoke'){
+      assert.equal(await hasHistory(welcome),false);
+      note.revocationPurge=true;
+    }else note.deleted=true;
   }else assert.equal(rows.length,0,'Declined History was persisted');
   phase='complete';note.passed=true;
 }catch(error){

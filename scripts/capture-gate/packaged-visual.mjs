@@ -47,7 +47,57 @@ async function check(page, surface, theme, widths) {
     rows.push({surface,theme,width,reducedMotion:true,geometry,a11ySeriousOrCritical:axeResult.length});
   }
 }
+async function checkWindowsPackagedScale(local) {
+  if (process.platform!=='win32') return;
+  for (const theme of ['light','dark']) for (const requestedDpr of [1.25,1.5,2]) {
+    const name = theme+'-dpr'+String(requestedDpr).replace('.','_');
+    const context = await chromium.launchPersistentContext(join(scratch,'windows-'+name),{
+      channel:'chromium',headless:true,colorScheme:theme,reducedMotion:'reduce',
+      viewport:{width:390,height:900},deviceScaleFactor:requestedDpr,
+      args:['--disable-extensions-except='+extension,'--load-extension='+extension],
+    });
+    contexts.push(context);
+    try {
+      await context.route('**/*',route => route.request().url().startsWith(local+'/') ||
+        !/^https?:/i.test(route.request().url()) ? route.continue() : route.abort());
+      const worker = context.serviceWorkers().find(w=>w.url().startsWith('chrome-extension://')) ??
+        await context.waitForEvent('serviceworker',{predicate:w=>w.url().startsWith('chrome-extension://'),timeout:12000});
+      const base = 'chrome-extension://'+new URL(worker.url()).hostname;
+      const page = context.pages().find(p=>p.url().endsWith('/welcome.html')) ?? await context.newPage();
+      for (const surface of [
+        {name:'welcome',path:'/welcome.html',width:390,critical:'input[type=range]'},
+        {name:'overview',path:'/rewind.html',width:390,critical:'main'},
+        {name:'popup',path:'/popup.html',width:360,critical:'#popup-recovery-drawer summary'},
+      ]) {
+        await page.setViewportSize({width:surface.width,height:900});
+        await page.goto(base+surface.path);
+        if (surface.name==='overview') await page.getByText('No saved moments yet.').waitFor();
+        const target=page.locator(surface.critical).first();
+        await target.waitFor({state:'visible',timeout:10000});
+        await page.evaluate(() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+        const geometry=await target.evaluate(node => {
+          const {left,right,width}=node.getBoundingClientRect();
+          const documentWidth=document.documentElement.clientWidth;
+          return {
+            clientWidth:documentWidth,scrollWidth:document.documentElement.scrollWidth,dpr:devicePixelRatio,
+            dark:matchMedia('(prefers-color-scheme: dark)').matches,
+            criticalFits:width>0 && left>=-1 && right<=documentWidth+1,
+          };
+        });
+        const screenshot='windows-packaged-'+surface.name+'-'+name+'.png';
+        await page.screenshot({path:join(folder,screenshot),animations:'disabled'});
+        rows.push({mode:'windows-packaged-emulated-scale',surface:surface.name,theme,requestedDpr,
+          observedDpr:geometry.dpr,geometry,screenshot,physicalWindows:false,nativeToolbar:false});
+        if (geometry.dpr!==requestedDpr || geometry.dark!==(theme==='dark') ||
+            geometry.scrollWidth>geometry.clientWidth || !geometry.criticalFits) {
+          violations.push({rule:'windows-packaged-scale-geometry',surface:surface.name,theme,requestedDpr,geometry});
+        }
+      }
+    } finally { await context.close(); }
+  }
+}
 try {
+  await mkdir(folder,{recursive:true});
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
   const local = 'http://127.0.0.1:'+server.address().port;
   for (const theme of ['light','dark']) {
@@ -101,6 +151,7 @@ try {
     if (contrast.accent < 4.5 || contrast.title < 4.5) violations.push({surface:'demo-stage-svg',theme,rule:'text-contrast',contrast});
     await context.close();
   }
+  await checkWindowsPackagedScale(local);
 } finally {
   await mkdir(folder,{recursive:true});
   await writeFile(join(folder,'packaged-visual-'+process.platform+'.json'),

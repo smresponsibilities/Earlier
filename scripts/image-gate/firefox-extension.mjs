@@ -8,6 +8,31 @@ import { verifyFirefoxReel } from './firefox-reel.mjs';
 import { createFixture } from '../smoke/windows-fixture-server.mjs';
 import { fileURLToPath } from 'node:url';
 const native=process.env.EARLIER_WINDOWS_NATIVE_FIREFOX==='1';
+const evidenceKey = 'earlier-native-fixture-inline-thumbnail';
+const thumbnailProbe = `
+  (() => {
+    const success = 'Screenshot saved in this browser.';
+    const denial = 'Screenshot was not saved. Reopen on a permitted tab and try again.';
+    const check = () => {
+      const section = document.querySelector('.manual-save');
+      const status = section?.querySelector('[role=status]')?.textContent;
+      const canvas = section?.querySelector('canvas[aria-label="Screenshot just saved locally"]');
+      if (canvas && document.visibilityState === 'visible' && document.hasFocus()) {
+        if (status === success && !canvas.hidden && canvas.getClientRects().length &&
+            canvas.getContext('2d')?.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data[3] > 0) {
+          void browser.storage.local.set({${JSON.stringify(evidenceKey)}: 'visible-painted-native-popup'});
+          return;
+        }
+        if (status === denial && canvas.hidden && !canvas.getClientRects().length) {
+          void browser.storage.local.set({${JSON.stringify(evidenceKey)}: 'hidden-after-policy-denial'});
+          return;
+        }
+      }
+      requestAnimationFrame(check);
+    };
+    requestAnimationFrame(check);
+  })();
+`;
 const executable=process.env.EARLIER_FIREFOX_EXECUTABLE;
 const testedSha=process.env.EARLIER_EXPECTED_SHA;
 const receiptDirectory=process.env.EARLIER_FIREFOX_RECEIPT_DIRECTORY;
@@ -49,6 +74,11 @@ if(native){
   manifest.commands._execute_action??={suggested_key:{default:'Ctrl+Shift+Y'}};
   assert.equal(manifest.commands._execute_action.suggested_key?.default,'Ctrl+Shift+Y');
   await writeFile(manifestPath,JSON.stringify(manifest));
+  const popupPath=join(path,'popup.html');
+  const popupHtml=await readFile(popupPath,'utf8');
+  assert(popupHtml.includes('</body>'),'Native test addon popup has no body terminator');
+  await writeFile(join(path,'native-thumbnail-evidence.js'),thumbnailProbe);
+  await writeFile(popupPath,popupHtml.replace('</body>','<script src="/native-thumbnail-evidence.js"></script></body>'));
   await mkdir(receiptDirectory,{recursive:true});
   await writeFile(join(receiptDirectory,'browser.json'),JSON.stringify({testedSha,...signedFile,temporarilyInstalledTestManifest:true},null,2)+'\n');
 }
@@ -149,7 +179,7 @@ try {
     const helper=spawnSync(join(frameworkPowerShell,'powershell.exe'),[
       '-STA','-NoProfile','-NonInteractive','-File',fileURLToPath(new URL('../capture-gate/windows-firefox-action.ps1',import.meta.url)),
       '-BrowserPid',String(child.pid),'-BrowserExecutable',executable,'-ProfileDirectory',profile,'-ExpectedStatus',status,'-Scenario',deny?'denial':'positive',
-    ],{stdio:['ignore','pipe','inherit'],encoding:'utf8',timeout:50_000,env:{...process.env,PSModulePath:join(frameworkPowerShell,'Modules')}});
+    ],{stdio:['ignore','pipe','inherit'],encoding:'utf8',timeout:50_000,env:{...process.env,PSModulePath:join(frameworkPowerShell,'Modules'),EARLIER_NATIVE_WAIT_INLINE:'1'}});
     const nativeOutput=helper.stdout??'';
     for(const line of nativeOutput.split(/\r?\n/)){
       if(/^Firefox native input phase=/.test(line)) console.log(line);
@@ -164,7 +194,14 @@ try {
       assert.equal(rows[0].url,site+'/','Persist only the local fixture origin');
       assert(rows[0].bytes>0,'Positive fixture has no saved pixels');
     }
-    const report={engine:'signed-mozilla-firefox',nativeInput,scenario:deny?'policy-denial':'query-anchor-save',durableRows:rows.length,preClickProtectedPage:deny,inlineThumbnailEvidence:'not-checked',testedSha,temporarilyInstalledTestManifest:true,physicalWindows:false};
+    // The exact fixture tab stays active and the native popup stays open until evidence is read.
+    // Only a categorical observation leaves the test profile; no image data is written to reports.
+    const expectedInline=deny?'hidden-after-policy-denial':'visible-painted-native-popup';
+    const inlineThumbnailEvidence=await poll(()=>evalIn(setup,
+      'browser.storage.local.get('+JSON.stringify(evidenceKey)+').then(record => record['+JSON.stringify(evidenceKey)+'] ?? "")'),
+    'Native Firefox popup did not expose the expected inline thumbnail evidence');
+    assert.equal(inlineThumbnailEvidence,expectedInline);
+    const report={engine:'signed-mozilla-firefox',nativeInput,scenario:deny?'policy-denial':'query-anchor-save',durableRows:rows.length,preClickProtectedPage:deny,inlineThumbnailEvidence,testedSha,temporarilyInstalledTestManifest:true,physicalWindows:false};
     await writeFile(join(receiptDirectory,report.scenario+'.json'),JSON.stringify(report,null,2)+'\n',{flag:'wx'});
     console.log(JSON.stringify(report));
     await command('webExtension.uninstall',{extension:addonId});

@@ -22,10 +22,13 @@ const signedWindows = officialEdge || officialChrome;
 const engine = officialEdge ? 'signed-microsoft-edge' : officialChrome ? 'signed-google-chrome' : 'playwright-chromium';
 assert(!signedWindows || process.platform === 'win32','Signed Edge gate needs Windows');
 let edge;
+let signedDisplay;
 const denialOnly = process.env.EARLIER_NATIVE_DENIAL_ONLY === '1';
 const visuals = denialOnly ? undefined : process.env.EARLIER_VISUAL_DIR;
 const dpr = Number(process.env.EARLIER_NATIVE_DPR ?? '1');
 const dprOnly = process.env.EARLIER_NATIVE_DPR_ONLY === '1';
+const windowsReel = process.env.EARLIER_WINDOWS_WEBM === '1';
+assert(!windowsReel || (signedWindows && !denialOnly && !dprOnly), 'Windows reel coverage requires an isolated positive signed-browser run');
 assert(!(dprOnly && denialOnly),'DPR screenshot checks require the positive fixture');
 assert([1, 2].includes(dpr), 'Native test DPR must be 1 or 2');
 const theme = process.env.EARLIER_VISUAL_THEME === 'dark' ? 'dark' : 'light';
@@ -107,7 +110,17 @@ async function pressNativeSave(session, expression) {
     return document.activeElement === node && document.hasFocus();
   })()`);
   assert.equal(focused,true,'The native popup Save button must own focus before keyboard input');
-  osKey('space');
+  if (signedWindows) {
+    const popupDisplay = await evaluate(session, `({dpr:devicePixelRatio,dark:matchMedia('(prefers-color-scheme: dark)').matches})`);
+    assert(Number.isFinite(popupDisplay?.dpr) && popupDisplay.dpr > 0 && typeof popupDisplay.dark === 'boolean',
+      'Signed native popup display media could not be read');
+    const host = JSON.parse(osKey('space').toString('utf8').trim());
+    assert(Number.isInteger(host.windowDpi) && host.windowDpi >= 48 && host.windowDpi <= 768);
+    assert([null,'light','dark'].includes(host.windowsAppTheme));
+    signedDisplay = {...signedDisplay,...host,popupDpr:popupDisplay.dpr,popupTheme:popupDisplay.dark?'dark':'light'};
+  } else {
+    osKey('space');
+  }
 }
 
 const osKey = key => {
@@ -158,7 +171,16 @@ async function attempt(page, id, url, options = {}) {
     await page.evaluate(() => history.replaceState(null,'','/article?tab=1#section-2'));
     assert.equal(page.url(),url + '?tab=1#section-2');
   }
-  assert.equal(await page.evaluate(() => window.devicePixelRatio), dpr, 'Fixture must actually render at the requested DPR');
+  if (signedWindows) {
+    const display = await page.evaluate(() => ({
+      dpr:window.devicePixelRatio,dark:matchMedia('(prefers-color-scheme: dark)').matches,
+    }));
+    assert(Number.isFinite(display.dpr) && display.dpr > 0,'Signed Windows fixture DPR unavailable');
+    signedDisplay = {fixtureDpr:display.dpr,fixtureTheme:display.dark?'dark':'light',
+      dpiSource:'GetDpiForWindow/hosted-single-window',themeSource:'actual-unemulated-target-media'};
+  } else {
+    assert.equal(await page.evaluate(() => window.devicePixelRatio), dpr, 'Fixture must actually render at the requested DPR');
+  }
   const popup = await openPopup(page, id);
   if (url.endsWith('/login')) {
     try {
@@ -210,6 +232,74 @@ async function attempt(page, id, url, options = {}) {
     return !targetInfos.some(t => t.url === popupUrl(id));
   }, 'Native popup did not close; refusing to reuse its capture context.');
   return s;
+}
+
+async function decodeLocalReel(context, bytes) {
+  const decode = await context.newPage();
+  try {
+    // No external player, codec shim, media server, permission or permanent file.
+    // The blank tab creates an ephemeral object URL from the real download.
+    // The locked-down fixture page does not permit media-src blob:.
+    assert.equal(decode.url(),'about:blank');
+    await decode.bringToFront();
+    return await decode.evaluate(async base64 => {
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.width = 320;
+      video.height = 180;
+      document.body.append(video);
+      const blob = new Blob([Uint8Array.from(atob(base64), ch => ch.charCodeAt(0))],{type:'video/webm'});
+      const url = URL.createObjectURL(blob);
+      let timer;
+      let callback;
+      const probe = document.createElement('canvas');
+      probe.width=32;
+      probe.height=24;
+      const ctx=probe.getContext('2d',{willReadFrequently:true});
+      if (!ctx || typeof video.requestVideoFrameCallback !== 'function') throw new Error('Signed browser has no inspectable video presentation API');
+      try {
+        return await new Promise((resolve,reject) => {
+          let first = null;
+          let previousTime = -1;
+          let uniqueTimes = 0;
+          let visualDelta = false;
+          timer=setTimeout(() => reject(new Error('Timed out waiting for decoded WebM playback')),12000);
+          video.onerror=()=>reject(new Error('Signed browser rejected the exported WebM'));
+          video.onended=()=> {
+            if (uniqueTimes < 2 || !visualDelta || !video.videoWidth || !video.videoHeight) {
+              reject(new Error('Exported WebM did not present two visually distinct frames at different times'));
+              return;
+            }
+            resolve({decodedWidth:video.videoWidth,decodedHeight:video.videoHeight,presentedMultipleFrames:true,distinctFixtureFrames:true});
+          };
+          const onFrame = (_now,info) => {
+            if (info.mediaTime > previousTime) {
+              previousTime = info.mediaTime;
+              uniqueTimes++;
+              ctx.drawImage(video,0,0,32,24);
+              const pixels=ctx.getImageData(0,0,32,24).data;
+              if (first === null) first=pixels;
+              else {
+                let diff=0;
+                for (let i=0;i<pixels.length;i+=4) for(let c=0;c<3;c++) diff+=Math.abs(first[i+c]-pixels[i+c]);
+                visualDelta ||= diff / (32*24*3) >= 2;
+              }
+            }
+            callback=video.requestVideoFrameCallback(onFrame);
+          };
+          callback=video.requestVideoFrameCallback(onFrame);
+          video.src=url;
+          video.play().catch(()=>reject(new Error('Signed browser could not play the exported WebM')));
+        });
+      } finally {
+        clearTimeout(timer);
+        if (callback !== undefined) video.cancelVideoFrameCallback(callback);
+        video.pause(); video.removeAttribute('src'); video.load(); video.remove();
+        URL.revokeObjectURL(url);
+      }
+    },bytes.toString('base64'));
+  } finally { await decode.close(); }
 }
 
 try {
@@ -316,6 +406,31 @@ try {
     await setup.locator('details.storage summary').click();
     await shot(setup,'08-storage');
   }
+  let windowsReelProof;
+  if (windowsReel) {
+    await sleep(1800);
+    const repeated = await attempt(page,id,simpleUrl + '/diagram');
+    assert.equal(repeated,'Screenshot saved in this browser.','Second trusted Windows toolbar save must persist');
+    await setup.bringToFront();
+    await setup.reload();
+    const card = setup.locator('button.card').filter({hasText:'2 moments'});
+    await card.waitFor();
+    assert.equal(await setup.locator('button.card').count(),1,'Two synthetic saves must share one segment');
+    await card.click();
+    const seek = setup.getByRole('slider',{name:'Moment'});
+    assert.equal(await seek.inputValue(),'0','Playback must begin on the first moment');
+    await setup.getByRole('button',{name:'Play saved moments'}).click();
+    await until(async () => await seek.inputValue() === '1','Two real Windows screenshots did not play through');
+    const download = setup.waitForEvent('download',{timeout:20000});
+    await setup.getByRole('button',{name:'Export segment reel (.webm)'}).click();
+    const reel = await download;
+    assert.equal(reel.suggestedFilename(),'earlier-segment.webm');
+    const file = await readFile(await reel.path());
+    assert(file.length > 20 && file.length <= 16*1024*1024 && file.readUInt32BE(0) === 0x1a45dfa3,
+      'Real Windows captures must export a bounded nonempty WebM container');
+    windowsReelProof = {uiPlaybackReachedSecondMoment:true,localWebmDownload:true,
+      webmByteLength:file.length,...await decodeLocalReel(context,file)};
+  }
   if (!denialOnly && !dprOnly && !signedWindows) {
     // Keep the original single-save screenshots stable; subsequent actions still
     // use the real toolbar and an isolated loopback-only fixture.
@@ -384,12 +499,19 @@ try {
   }
   if (denialOnly) {
     assert.equal(saved.length,0,'A genuine trusted Login action must persist zero rows');
-    await report({nativeChromeAction:'keyboard-shortcut',playwright:true,theme,engine,version:edge?.version,hostedWindows:signedWindows,nativeInput:'OS-keyboard',scenario:'policy-denial',durableRows:saved.length,sensitiveDenied:true,fixtureDpr:dpr,physicalWindows:false});
+    await report({nativeChromeAction:'keyboard-shortcut',playwright:true,theme:signedDisplay?.fixtureTheme??theme,engine,version:edge?.version,hostedWindows:signedWindows,nativeInput:'OS-keyboard',scenario:'policy-denial',durableRows:saved.length,sensitiveDenied:true,fixtureDpr:signedDisplay?.fixtureDpr??dpr,hostedDisplay:signedDisplay,physicalWindows:false});
+  } else if (windowsReel) {
+    assert.equal(saved.length,2,'Only two explicit trusted Windows toolbar saves may persist');
+    assert.equal(new Set(saved.map(row=>row.id)).size,2,'Windows fixture moments must be distinct');
+    assert.equal(new Set(saved.map(row=>row.segment)).size,1,'Reel must match the one saved synthetic segment');
+    assert(saved.every(row=>row.url===simpleUrl+'/'&&row.bytes>0),'Only the synthetic origin and encoded pixels may persist');
+    await report({engine,version:edge.version,hostedWindows:true,nativeInput:'OS-keyboard',scenario:'webm-playback-export',
+      durableRows:saved.length,originOnly:true,physicalWindows:false,nativeSaveAs:false,...windowsReelProof});
   } else if (signedWindows) {
     assert.equal(saved.length,1,'Exactly one real Windows Edge action must persist');
     assert.equal(saved[0].url,simpleUrl+'/','Only the fixture origin may persist');
     assert(saved[0].bytes > 0,'Saved Edge fixture frame must have pixels');
-    await report({engine,version:edge.version,hostedWindows:true,nativeInput:'OS-keyboard',scenario:'query-anchor-save',durableRows:saved.length,localPopupThumbnail:true,originOnly:true,physicalWindows:false});
+    await report({engine,version:edge.version,hostedWindows:true,nativeInput:'OS-keyboard',scenario:'query-anchor-save',durableRows:saved.length,localPopupThumbnail:true,originOnly:true,hostedDisplay:signedDisplay,physicalWindows:false});
   } else if (dprOnly) {
     assert.equal(dpr,2,'This lane must render the fixture at exactly 2×');
     assert.equal(saved.length,1,'One real action must write exactly one frame');

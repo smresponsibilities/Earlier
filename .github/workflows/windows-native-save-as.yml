@@ -6,6 +6,7 @@ on:
       - '.github/workflows/windows-native-save-as.yml'
       - 'scripts/backup-gate/**'
       - 'scripts/smoke/official-edge.mjs'
+      - 'scripts/smoke/raw-signed-chromium.mjs'
       - 'apps/extension/**'
       - 'packages/**'
       - 'pnpm-lock.yaml'

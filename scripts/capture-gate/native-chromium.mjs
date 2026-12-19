@@ -165,7 +165,7 @@ async function attempt(page, id, url, options = {}) {
     // No native capture API is intercepted. Initiate a real navigation in a
     // separate inactive tab alongside the trusted click in the action popup.
     await Promise.all([
-      click(popup,save),
+      pressNativeSave(popup,save),
       evaluate(popup,`chrome.tabs.update(${fixtureBackgroundId},{url:${JSON.stringify(options.background)}}).then(() => true)`),
     ]);
     await until(() => evaluate(popup,'self.earlierBackgroundObserved === true'),'No real background navigation observed');

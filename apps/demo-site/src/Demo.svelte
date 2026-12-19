@@ -68,31 +68,31 @@
       </div>
       <div class="sample">
         <svg viewBox="0 0 640 258" role="img" aria-label={sample[0] + ': ' + sample[1]}>
-          <rect width="640" height="258" rx="12" fill="var(--demo-ink)"/>
+          <rect width="640" height="258" rx="12" fill="var(--ink)"/>
           <path d="M0 40H640" stroke="var(--demo-stage-border)"/>
           <g fill={accent}><circle cx="24" cy="21" r="3"/><circle cx="36" cy="21" r="3"/><circle cx="48" cy="21" r="3"/></g>
           <rect x="218" y="11" width="205" height="20" rx="10" fill="var(--demo-stage-panel)"/>
           <text x="320" y="25" text-anchor="middle" fill="var(--demo-stage-muted)" font-family="monospace" font-size="11">{shown.name.toLowerCase()} / synthetic capture</text>
           <text x="26" y="84" fill={accent} font-family="monospace" font-size="15">{sample[1]}</text>
-          <text x="26" y="120" fill="var(--demo-paper)" font-family="Georgia, serif" font-size="28">{sample[0]}</text>
+          <text x="26" y="120" fill="var(--bg)" font-family="Georgia, serif" font-size="28">{sample[0]}</text>
           {#if reel === 0}
             <rect x="24" y="143" width="401" height="86" rx="8" fill="var(--demo-stage-panel)"/>
             <rect x="440" y="143" width="172" height="86" rx="8" fill="var(--demo-stage-panel)"/>
             <rect x="40" y={155+frame*20} width={145+frame*58} height="12" rx="2" fill={accent}/>
             <path d="M461 166h96m-96 16h126m-126 16h73" stroke="var(--demo-stage-muted)" stroke-width="5"/>
           {:else if reel === 1}
-            <rect x="24" y="143" width="592" height="86" rx="8" fill="var(--demo-paper)"/>
+            <rect x="24" y="143" width="592" height="86" rx="8" fill="var(--bg)"/>
             <rect x="43" y="159" width={276-frame*39} height="49" rx="3" fill="var(--demo-rust)"/>
             <path d="M349 165h170m-170 16h216m-216 16h145" stroke="var(--demo-paper-ink)" stroke-width="4"/>
           {:else if reel === 2}
-            <rect x="24" y="143" width="592" height="86" rx="8" fill="var(--demo-paper)"/>
+            <rect x="24" y="143" width="592" height="86" rx="8" fill="var(--bg)"/>
             <ellipse cx={119+frame*19} cy="186" rx="56" ry="31" fill={accent}/>
             <path d="M220 164h241m-241 19h283m-283 19h166" stroke="var(--demo-paper-ink)" stroke-width="5"/>
             <circle cx={473+frame*40} cy="201" r="7" fill="var(--demo-rust)"/>
           {:else}
             <rect x="24" y="143" width="592" height="86" rx="8" fill="var(--demo-stage-panel)"/>
             <path d="M50 192h149l55-29h98l79 31h145" fill="none" stroke={accent} stroke-width="4"/>
-            <circle cx={193+frame*114} cy={frame === 1 ? 163 : 192} r="11" fill="var(--demo-paper)" stroke={accent} stroke-width="3"/>
+            <circle cx={193+frame*114} cy={frame === 1 ? 163 : 192} r="11" fill="var(--bg)" stroke={accent} stroke-width="3"/>
           {/if}
         </svg>
         <p class="caption">{sample[2]} <span aria-hidden="true">·</span> {sample[3]}</p>
@@ -123,18 +123,16 @@
 <style>
   :global(body){
     margin:0;
-    background:var(--demo-paper);
-    color:var(--demo-ink);
+    background:var(--bg);
+    color:var(--ink);
     font:16px/1.5 system-ui,sans-serif;
   }
   main{
-    --demo-paper:#f6efe3;
-    --demo-ink:#252323;
-    --demo-card:#fff9ef;
-    --demo-outline:#8a7e70;
-    --demo-paper-ink:#534940;
+    --demo-card:var(--surface);
+    --demo-outline:var(--border-strong);
+    --demo-paper-ink:var(--ink-muted);
     --demo-signal:#f4ad45;
-    --demo-rust:#98512d;
+    --demo-rust:var(--ink);
     --demo-stage-panel:#3b3633;
     --demo-stage-border:#76695e;
     --demo-stage-muted:#dfcbb2;
@@ -142,7 +140,7 @@
     margin:auto;
     padding:clamp(1rem,4vw,4rem);
   }
-  :global(body){background:#f6efe3;color:#252323}
+
   header{max-width:45rem;margin-bottom:clamp(1.25rem,4vw,2.5rem)}
   .eyebrow{display:flex;align-items:center;gap:.6rem;letter-spacing:.1em;text-transform:uppercase;font-size:.8rem;font-weight:700}
   .mark{display:inline-flex;align-items:center;justify-content:center;width:2rem;height:2rem}
@@ -168,7 +166,7 @@
   aside button{width:100%;text-align:left}
   button{padding:.45em .7em;border:1px solid var(--demo-outline);background:var(--demo-card);border-radius:.35rem}
   button:not(:disabled){cursor:pointer}
-  button[aria-pressed=true]{background:var(--demo-ink);border-color:var(--demo-ink);color:var(--demo-card)}
+  button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--demo-card)}
   button:disabled{opacity:.52}
   button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(--demo-rust);outline-offset:2px}
   .sample svg{display:block;width:100%;height:auto}
@@ -178,7 +176,7 @@
   .segment button{position:relative;min-height:2rem;padding:0;border:0;background:transparent}
   .segment button::before{content:'';position:absolute;inset:.65rem 2px;border-radius:3px;background:var(--demo-stage-muted)}
   .segment:nth-child(even) button::before{background:var(--demo-outline)}
-  .segment button[aria-current]::before{background:var(--demo-signal);box-shadow:0 0 0 2px var(--demo-ink)}
+  .segment button[aria-current]::before{background:var(--demo-signal);box-shadow:0 0 0 2px var(--ink)}
   .scrub-help{margin:0;font-size:.8rem;color:var(--demo-paper-ink)}
   .heading,.controls{display:flex;align-items:center;justify-content:space-between;gap:.5rem;flex-wrap:wrap}
   .heading h2{margin:0}

@@ -1,6 +1,6 @@
 # Earlier: auto-capture feasibility and release gate
 
-Status: design only. This branch does not start automatic screenshots, add host
+Status: live auto-capture is gated off. This branch does not start automatic screenshots, add host
 permissions, store a new capture opt-in, or change the first-run default.
 
 ## Product decision
@@ -22,6 +22,24 @@ popup is not a usable session while the user works on the page.
 References:
 - https://developer.chrome.com/docs/extensions/develop/concepts/activeTab
 - https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabs/captureVisibleTab
+
+## Two independent gates
+
+- **Permission lifetime (AC-01):** Test in a throwaway profile on local synthetic
+  pages. Invoke the actual toolbar popup, close it, establish the fixture tab
+  is still active, and record whether it remains authorized. Also observe
+  same-origin navigation and the documented cross-origin revocation. A browser
+  version and a precise test environment belong in the receipt, not a claim
+  about every Chrome, Edge, or Firefox install.
+- **Acquisition identity (AC-02):** Even if AC-01 succeeds, the screenshot
+  method accepts a window ID, not the selected tab ID. Pre- and post-checks can
+  prevent a durable write, but cannot certify which pixels the browser acquired
+  in between. Neither an optional per-site grant nor a side panel changes that
+  API. Do not add either to work around the issue. Live capture remains off
+  unless the browser can reliably bind acquisition to the selected tab, and the
+  visible state, stop semantics, no-network, and physical checks pass.
+
+Chrome reference: [tabs.captureVisibleTab](https://developer.chrome.com/docs/extensions/reference/api/tabs#method-captureVisibleTab).
 
 ## Prototype gate, not a launch commitment
 

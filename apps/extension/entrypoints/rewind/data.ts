@@ -7,25 +7,28 @@ import { dayKey, safeOrigin, type Moment } from './model';
 export type Edit = { title?: string; pinned?: boolean };
 const id = 'overview-edits-v1';
 export async function groupFrames(ids: readonly string[], group: string) {
-  const db = await openVault();
-  try {
-    await commit(db, ['settings','frames'], tx => {
-      const frames = tx.objectStore('frames');
-      const settings = tx.objectStore('settings');
-      const current = settings.get(id);
-      const valid: string[] = [];
-      for (const frame of ids) {
-        const existing = frames.get(frame);
-        existing.onsuccess = () => { if (existing.result) valid.push(frame); };
-      }
-      const barrier = settings.get(id);
-      barrier.onsuccess = () => {
-        if (valid.length !== ids.length) {tx.abort(); return;}
-        const previous = current.result ?? {};
-        settings.put({ ...previous, id, groups: { ...previous.groups, ...Object.fromEntries(ids.map(frame => [frame, group])) } });
-      };
-    });
-  } finally { db.close(); }
+  if (!navigator.locks) throw new Error('Exclusive storage writer lock unavailable');
+  await navigator.locks.request(DIRECTORY, async () => {
+    const db = await openVault();
+    try {
+      await commit(db, ['settings','frames'], tx => {
+        const frames = tx.objectStore('frames');
+        const settings = tx.objectStore('settings');
+        const current = settings.get(id);
+        const valid: string[] = [];
+        for (const frame of ids) {
+          const existing = frames.get(frame);
+          existing.onsuccess = () => { if (existing.result) valid.push(frame); };
+        }
+        const barrier = settings.get(id);
+        barrier.onsuccess = () => {
+          if (valid.length !== ids.length) {tx.abort(); return;}
+          const previous = current.result ?? {};
+          settings.put({ ...previous, id, groups: { ...previous.groups, ...Object.fromEntries(ids.map(frame => [frame, group])) } });
+        };
+      });
+    } finally { db.close(); }
+  });
 }
 
 function frameDates(db: IDBDatabase): Promise<Set<string>> {
@@ -92,17 +95,20 @@ export async function load(requestedDay?: string) {
   } finally { db.close(); }
 }
 export async function saveEdit(key: string, edit: Edit) {
-  const db = await openVault();
-  try {
-    await commit(db, ['settings'], tx => {
-      const store = tx.objectStore('settings');
-      const request = store.get(id);
-      request.onsuccess = () => {
-        const edits = request.result?.edits ?? {};
-        store.put({ ...request.result, id, edits: { ...edits, [key]: { ...edits[key], ...edit } } });
-      };
-    });
-  } finally { db.close(); }
+  if (!navigator.locks) throw new Error('Exclusive storage writer lock unavailable');
+  await navigator.locks.request(DIRECTORY, async () => {
+    const db = await openVault();
+    try {
+      await commit(db, ['settings'], tx => {
+        const store = tx.objectStore('settings');
+        const request = store.get(id);
+        request.onsuccess = () => {
+          const edits = request.result?.edits ?? {};
+          store.put({ ...request.result, id, edits: { ...edits, [key]: { ...edits[key], ...edit } } });
+        };
+      });
+    } finally { db.close(); }
+  });
 }
 export async function setSegmentPin(segment: string, pinned: boolean): Promise<void> {
   if (!navigator.locks) throw new Error('Exclusive storage writer lock unavailable');

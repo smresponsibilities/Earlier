@@ -12,9 +12,12 @@ const scratch = await mkdtemp(join(tmpdir(), 'earlier-native-capture-'));
 const extension = join(scratch, 'extension');
 const profile = join(scratch, 'profile');
 const server = createFixture();
+const alternate = createFixture();
 const statusSelector = '.manual-save [role="status"]';
 const denialOnly = process.env.EARLIER_NATIVE_DENIAL_ONLY === '1';
 const visuals = denialOnly ? undefined : process.env.EARLIER_VISUAL_DIR;
+const dpr = Number(process.env.EARLIER_NATIVE_DPR ?? '1');
+assert([1, 2].includes(dpr), 'Native test DPR must be 1 or 2');
 const theme = process.env.EARLIER_VISUAL_THEME === 'dark' ? 'dark' : 'light';
 if (visuals) await mkdir(visuals, {recursive:true});
 // Read the compositor itself. Chrome can refuse CDP screenshot requests for
@@ -129,7 +132,12 @@ async function attempt(page, id, url, options = {}) {
     await page.evaluate(() => history.replaceState(null,'','/article?tab=1#section-2'));
     assert.equal(page.url(),url + '?tab=1#section-2');
   }
+  assert.equal(await page.evaluate(() => window.devicePixelRatio), dpr, 'Fixture must actually render at the requested DPR');
   const popup = await openPopup(page, id);
+  if (url.endsWith('/login')) {
+    await until(() => evaluate(popup, 'document.querySelector("#popup-status")?.dataset.mode === "restricted"'),
+      'Login must show protected status before clicking Save.');
+  }
   if (options.article) {
     await popupShot(popup,'01-popup-ready');
     const fixtureBackgroundId = await evaluate(popup, '(async () => (await chrome.tabs.create({active:false,url:"about:blank"})).id)()');
@@ -182,12 +190,14 @@ try {
   await writeFile(manifestPath, JSON.stringify(manifest));
   await new Promise((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); });
   const simpleUrl = 'http://127.0.0.1:' + server.address().port;
+  await new Promise((resolve,reject) => { alternate.once('error',reject); alternate.listen(0,'127.0.0.1',resolve); });
+  const secondUrl = 'http://127.0.0.1:' + alternate.address().port;
   context = await chromium.launchPersistentContext(profile, {
     headless:false,
     colorScheme:theme,
     viewport:null,
     channel:'chromium',
-    args:[...(theme === 'dark' ? ['--force-dark-mode'] : []),'--start-maximized','--remote-debugging-port=0','--disable-extensions-except=' + extension,'--load-extension=' + extension],
+    args:[...(theme === 'dark' ? ['--force-dark-mode'] : []),'--start-maximized','--force-device-scale-factor=' + dpr,'--remote-debugging-port=0','--disable-extensions-except=' + extension,'--load-extension=' + extension],
   });
   const address = await until(async () => {
     try {
@@ -215,7 +225,9 @@ try {
   await setup.goto('chrome-extension://' + id + '/welcome.html');
   await setup.getByRole('heading',{name:'Find the moment you remember.'}).waitFor();
   await shot(setup,'03-welcome-preview');
-  await setup.getByRole('button',{name:'Next',exact:true}).click();
+  const next = setup.getByRole('button',{name:'Next',exact:true});
+  await next.focus();
+  await next.press('Enter');
   await shot(setup,'04-welcome-history');
   await setup.getByRole('button',{name:'Skip import'}).click();
   await shot(setup,'05-welcome-privacy');
@@ -247,6 +259,50 @@ try {
     await shot(setup,'07-overview');
     await setup.locator('details.storage summary').click();
     await shot(setup,'08-storage');
+    // Keep the original single-save screenshots stable; subsequent actions still
+    // use the real toolbar and an isolated loopback-only fixture.
+    await sleep(1600); // Chromium and the extension both rate-limit captures.
+    const repeat = await attempt(page, id, simpleUrl + '/diagram');
+    assert.equal(repeat,'Screenshot saved in this browser.','Second trusted save must persist');
+
+    const firstWindow = await setup.evaluate(async () => (await chrome.windows.getCurrent()).id);
+    assert(Number.isInteger(firstWindow),'Missing first fixture browser window');
+    const newPagePromise = context.waitForEvent('page');
+    const secondWindow = await setup.evaluate(async () => (await chrome.windows.create({url:'about:blank',focused:true})).id);
+    const secondPage = await newPagePromise;
+    assert(Number.isInteger(secondWindow) && firstWindow !== secondWindow,'Fixture must use a second real browser window');
+    await sleep(1600);
+    const separate = await attempt(secondPage, id, secondUrl + '/article');
+    assert.equal(separate,'Screenshot saved in this browser.','Trusted Save in another Chromium window must persist');
+
+    // Only the local extension page is reloaded after switching the browser
+    // context offline. No fixture navigation or real website is attempted.
+    await context.setOffline(true);
+    await setup.emulateMedia({colorScheme:theme,reducedMotion:'reduce'});
+    await setup.reload();
+    assert.equal(await setup.evaluate(() => navigator.onLine),false);
+    assert.equal(await setup.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches),true);
+    await setup.locator('button.card').nth(1).waitFor();
+    assert.equal(await setup.locator('button.card').count(),2,'Two origins must remain separate; first two saves must share a reel');
+    const card = setup.locator('button.card').filter({hasText:'2 moments'});
+    await card.focus();
+    assert.equal(await card.evaluate(node => document.activeElement === node),true);
+    await card.press('Enter');
+    await setup.getByRole('button',{name:'Play saved moments'}).click();
+    const seek = setup.getByRole('slider',{name:'Moment'});
+    await until(async () => await seek.inputValue() === '1','Two real saved screenshots did not play through');
+    await setup.getByRole('button',{name:'Split at selected moment'}).click();
+    await setup.getByText('Split the overview segment.').waitFor();
+    await setup.getByRole('region',{name:'Segment details'}).press('ArrowLeft');
+    await setup.locator('button.card').filter({hasText:'1 moment'}).first().press('Enter');
+    await setup.getByRole('button',{name:'Merge with next'}).click();
+    await setup.getByText('Merged the overview segments.').waitFor();
+    const download = setup.waitForEvent('download',{timeout:20_000});
+    await setup.getByRole('button',{name:'Export segment reel (.webm)'}).click();
+    const reel = await download;
+    assert.equal(reel.suggestedFilename(),'earlier-segment.webm');
+    const file = await readFile(await reel.path());
+    assert(file.length > 20 && file.readUInt32BE(0) === 0x1a45dfa3,'Real captures must export a nonempty WebM container');
   }
   const saved = await setup.evaluate(() => new Promise((resolve,reject) => {
     const request = indexedDB.open('earlier-vault-v1');
@@ -262,13 +318,20 @@ try {
     assert.equal(saved.length,0,'A genuine trusted Login action must persist zero rows');
     console.log(JSON.stringify({nativeChromeAction:'keyboard-shortcut',playwright:true,theme,scenario:'policy-denial',durableRows:saved.length,sensitiveDenied:true,physicalWindows:false}));
   } else {
-    assert.equal(saved.length,1,'One toolbar save and no automatic or background-tab capture');
-    assert.equal(saved[0].url,simpleUrl+'/', 'Only the origin is persisted');
-    console.log(JSON.stringify({nativeChromeAction:'keyboard-shortcut',playwright:true,theme,scenario:'save-and-visuals',durableRows:saved.length,queryAndAnchorAccepted:true,realBackgroundNavigationObserved:true,storedOriginOnly:true,physicalWindows:false}));
+    assert.equal(saved.length,3,'Three trusted actions and no automatic or background-tab capture');
+    assert.equal(new Set(saved.map(row => row.id)).size,3,'Saves must create distinct durable frame IDs');
+    assert.equal(new Set(saved.filter(row => row.url === simpleUrl + '/').map(row => row.segment)).size,1);
+    assert.equal(saved.filter(row => row.url === secondUrl + '/').length,1);
+    for (const row of saved) {
+      assert([simpleUrl+'/',secondUrl+'/'].includes(row.url), 'Only fixture origins are persisted');
+      assert(row.bytes > 0,'Each committed save must have image bytes');
+    }
+    console.log(JSON.stringify({nativeChromeAction:'keyboard-shortcut',playwright:true,theme,scenario:'save-and-visuals',fixtureDpr:dpr,realWindows:2,keyboardOfflineOverview:true,reducedMotionQueryVerified:true,durableRows:saved.length,queryAndAnchorAccepted:true,realBackgroundNavigationObserved:true,storedOriginOnly:true,realSavePlaybackSplitMergeWebm:true,physicalWindows:false}));
   }
 } finally {
   ws?.close();
   await context?.close().catch(() => {});
+  if (alternate.listening) { alternate.closeAllConnections(); await new Promise(resolve => alternate.close(resolve)); }
   if (server.listening) {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

@@ -1,9 +1,10 @@
 import { browser } from 'wxt/browser';
-import { PolicyEngine } from '@earlier/core';
+import { PolicyEngine, canonicalCaptureHost } from '@earlier/core';
 import { decodeJpeg, imageDimensions } from '../../../../packages/media/src/image.ts';
 import { dayKey } from '../rewind/model';
 import { makeVaultClient } from '../../media/vault-client';
 import { CaptureCoordinator, type CaptureSnapshot } from '../../media/capture-coordinator';
+import { manualCaptureThrottle } from './throttle';
 import { resolveActiveTab, type ActiveTab } from './active-tab';
 
 const KEY = 'earlier-privacy-v1';
@@ -35,6 +36,13 @@ export function mountManualCapture(target: HTMLElement) {
   privacy.textContent = 'Saves the visible tab locally on this device. Nothing runs in the background.';
   const status = document.createElement('p');
   status.setAttribute('role','status');
+  const openSaved = document.createElement('a');
+  openSaved.className = 'open-saved';
+  openSaved.href = '../rewind.html';
+  openSaved.target = '_blank';
+  openSaved.rel = 'noopener';
+  openSaved.textContent = 'Open in Overview →';
+  openSaved.hidden = true;
   const preview = document.createElement('canvas');
   preview.width = 304; preview.height = 114; preview.hidden = true;
   preview.setAttribute('aria-label','Screenshot just saved locally');
@@ -151,14 +159,17 @@ export function mountManualCapture(target: HTMLElement) {
             acquire: async (windowId, format) => {
               phase = 'capture';
               const local = browser.storage.session;
-              const now = Date.now();
               const last = (await local.get(LIMIT))[LIMIT];
-              if (typeof last === 'number' && now - last < 1500) {
+              const now = Date.now();
+              const throttle = manualCaptureThrottle(last, now);
+              if (throttle.record) await local.set({[LIMIT]:now});
+              if (!throttle.allowed) {
                 rateLimited = true;
                 throw new Error('Capture rate limited');
               }
-              await local.set({[LIMIT]:now});
-              if (!await snapshot()) throw new Error('Tab changed');
+              const latest = await snapshot();
+              if (!latest || !new PolicyEngine({block:options.excludedDomains,pauseUntil:options.pauseUntil})
+                .shouldCapture(latest)) throw new Error('Tab changed');
               const input = await browser.tabs.captureVisibleTab(windowId,format);
               phase = 'encode';
               return new Uint8Array(await decodeJpeg(input).arrayBuffer());
@@ -188,8 +199,8 @@ export function mountManualCapture(target: HTMLElement) {
               phase = 'storage';
               const ts = Date.now(), id = crypto.randomUUID();
               const origin = new URL(pinned.url);
-              await client.guardedPut({id,segment:id,day:dayKey(ts),ts,
-                domain:origin.hostname,url:origin.origin+'/'},await frame.image.arrayBuffer(),authorize);
+              await client.guardedPut({id,segment:id,day:dayKey(ts),ts,manualBurst:true,
+                domain:canonicalCaptureHost(origin),url:origin.origin+'/'},await frame.image.arrayBuffer(),authorize);
               committed = {scope:pinned,frame};
               return true;
             },
@@ -199,6 +210,8 @@ export function mountManualCapture(target: HTMLElement) {
     })().then(result => {
       if (result === 'stored') {
         status.textContent = 'Screenshot saved in this browser.';
+        status.after(openSaved);
+        openSaved.hidden = false;
         if (committed && alive && clickedEpoch === epoch) {
           lastSaved = {...committed.scope,digest:committed.frame.digest};
           void showPreview(committed.frame.image,previewGeneration).catch(() => {});

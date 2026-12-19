@@ -17,7 +17,7 @@
     "test:unit": "pnpm test:core && pnpm --filter @earlier/extension test:unit",
     "check:manifest": "node scripts/check-build.mjs",
     "check:all": "pnpm lint && pnpm typecheck && pnpm test:unit && pnpm build && pnpm check:manifest && pnpm zip:firefox",
-    "test:core": "node --test packages/core/tests/capture-policy.test.ts packages/core/tests/chaptering-search.test.ts packages/storage/tests/maintenance.test.ts packages/storage/tests/vault-hardening.test.ts",
+    "test:core": "node --test packages/core/tests/capture-policy.test.ts packages/core/tests/foreground-session-dry-run.test.ts packages/core/tests/chaptering-search.test.ts packages/storage/tests/maintenance.test.ts packages/storage/tests/vault-hardening.test.ts",
     "inspect:dhash": "node scripts/inspect-dhash.mjs",
     "inspect:segments": "node scripts/inspect-segments.mjs"
   },

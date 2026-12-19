@@ -18,6 +18,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Initialize exact-checkout evidence
+        shell: bash
+        run: |
+          d=tests/artifacts/supply-chain
+          mkdir -p "$d"
+          candidate="$(git rev-parse HEAD)"
+          printf 'checked_out_sha=%s\nevent_checkout_sha=%s\nrunner_os=%s\n' "$candidate" "$GITHUB_SHA" "$RUNNER_OS" > "$d/checkout.txt"
+          test "$candidate" = "$GITHUB_SHA"
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24'
@@ -28,9 +36,12 @@ jobs:
       - name: Run supply-chain and local fixture regressions
         shell: bash
         run: |
-          export EARLIER_CYCLONEDX_SCHEMA_DIR="$RUNNER_TEMP/earlier-cdx-schema"
-          node scripts/supply-chain/validate-sbom.mjs --prepare-schemas "$EARLIER_CYCLONEDX_SCHEMA_DIR"
-          node --test scripts/supply-chain/check-licenses.test.mjs scripts/supply-chain/validate-sbom.test.mjs scripts/smoke/fixture-server.test.mjs
+          {
+            set -euo pipefail
+            export EARLIER_CYCLONEDX_SCHEMA_DIR="$RUNNER_TEMP/earlier-cdx-schema"
+            node scripts/supply-chain/validate-sbom.mjs --prepare-schemas "$EARLIER_CYCLONEDX_SCHEMA_DIR"
+            node --test scripts/supply-chain/check-licenses.test.mjs scripts/supply-chain/validate-sbom.test.mjs scripts/smoke/fixture-server.test.mjs
+          } 2>&1 | tee tests/artifacts/supply-chain/fixtures.log
       - run: node scripts/assets/generate-icons.mjs --check
       - name: Parse the Windows smoke launcher without opening browsers
         if: runner.os == 'Windows'
@@ -68,28 +79,40 @@ jobs:
       - name: Verify installed licenses and audit production dependencies
         shell: bash
         run: |
-          mkdir -p tests/artifacts/supply-chain
-          node scripts/supply-chain/check-licenses.mjs --check --json-output tests/artifacts/supply-chain/licenses.json
-          pnpm audit --prod --audit-level=moderate --json > tests/artifacts/supply-chain/audit.json
-          # WXT code is rendered into the browser bundles despite its devDependency edge.
-          pnpm audit --audit-level=moderate --json > tests/artifacts/supply-chain/audit-full.json
+          d=tests/artifacts/supply-chain
+          node scripts/supply-chain/check-licenses.mjs --check --json-output "$d/licenses.json" 2>&1 | tee "$d/licenses.log"
+          prod=0
+          full=0
+          pnpm audit --prod --audit-level=moderate --json > "$d/audit.json" 2> "$d/audit.stderr.log" || prod=$?
+          pnpm audit --audit-level=moderate --json > "$d/audit-full.json" 2> "$d/audit-full.stderr.log" || full=$?
+          printf 'production=%s\nfull=%s\n' "$prod" "$full" > "$d/audit-exit.txt"
+          if (( prod != 0 || full != 0 )); then
+            cat "$d/audit.stderr.log" "$d/audit-full.stderr.log"
+            exit 1
+          fi
       - name: Verify dependencies rendered into the four distributable builds
         shell: bash
         run: |
-          d=tests/artifacts/supply-chain
-          export EARLIER_MODULE_REPORT="$(node -p "require('node:path').resolve('tests/artifacts/supply-chain/rendered.jsonl')")"
-          pnpm build
-          node scripts/supply-chain/check-rendered.mjs "$EARLIER_MODULE_REPORT" "$d/licenses.json"
+          {
+            set -euo pipefail
+            d=tests/artifacts/supply-chain
+            export EARLIER_MODULE_REPORT="$(node -p "require('node:path').resolve('tests/artifacts/supply-chain/rendered.jsonl')")"
+            pnpm build
+            node scripts/supply-chain/check-rendered.mjs "$EARLIER_MODULE_REPORT" "$d/licenses.json"
+          } 2>&1 | tee tests/artifacts/supply-chain/build.log
       - name: Generate and validate the CycloneDX 1.6 BOM
         shell: bash
         run: |
-          d=tests/artifacts/supply-chain
-          pnpm sbom --lockfile-only --prod --sbom-format cyclonedx --sbom-spec-version 1.6 --out "$RUNNER_TEMP/earlier-raw.cdx.json"
-          node scripts/supply-chain/validate-sbom.mjs --enrich "$RUNNER_TEMP/earlier-raw.cdx.json" "$d/licenses.json" pnpm-lock.yaml "$d/earlier.cdx.json" "$RUNNER_TEMP/earlier-cdx-schema"
-          node scripts/supply-chain/validate-sbom.mjs "$d/earlier.cdx.json" "$RUNNER_TEMP/earlier-cdx-schema"
-          cat THIRD_PARTY_NOTICES.md >> "$GITHUB_STEP_SUMMARY"
+          {
+            set -euo pipefail
+            d=tests/artifacts/supply-chain
+            pnpm sbom --lockfile-only --prod --sbom-format cyclonedx --sbom-spec-version 1.6 --out "$RUNNER_TEMP/earlier-raw.cdx.json"
+            node scripts/supply-chain/validate-sbom.mjs --enrich "$RUNNER_TEMP/earlier-raw.cdx.json" "$d/licenses.json" pnpm-lock.yaml "$d/earlier.cdx.json" "$RUNNER_TEMP/earlier-cdx-schema"
+            node scripts/supply-chain/validate-sbom.mjs "$d/earlier.cdx.json" "$RUNNER_TEMP/earlier-cdx-schema"
+            cat THIRD_PARTY_NOTICES.md >> "$GITHUB_STEP_SUMMARY"
+          } 2>&1 | tee tests/artifacts/supply-chain/bom.log
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: ${{ !cancelled() && hashFiles('tests/artifacts/supply-chain/audit.json') != '' }}
+        if: ${{ !cancelled() && hashFiles('tests/artifacts/supply-chain/checkout.txt') != '' }}
         with:
           name: gate-8-supply-chain-${{ runner.os }}
           path: tests/artifacts/supply-chain/

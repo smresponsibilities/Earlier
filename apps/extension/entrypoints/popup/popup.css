@@ -40,3 +40,7 @@ body { margin: 0; padding: 14px; }
   .manual-save > button { border-color: ButtonText; }
   .earlier-popup :focus-visible { outline-color: Highlight; }
 }
+
+.popup-status::before { content: ''; display: inline-block; inline-size: .45em; block-size: .45em; margin-inline-end: .55em; border-radius: 50%; background: currentColor; vertical-align: .12em; }
+.popup-status[data-mode="restricted"] { color: var(--danger); }
+.manual-save .open-saved { font-size: .8rem; color: var(--ink); text-underline-offset: .2em; }

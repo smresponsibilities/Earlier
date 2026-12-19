@@ -1,3 +1,4 @@
+import { PolicyEngine, canonicalCaptureHost, parseCaptureUrl } from '@earlier/core';
 import { browser } from 'wxt/browser';
 import { flushSync, mount } from 'svelte';
 import '../../../../packages/ui/src/tokens.css';
@@ -52,14 +53,19 @@ async function update(patch: (prior: Settings) => Settings) {
 }
 async function refresh() {
   const [prior, tab] = await Promise.all([settings(),resolveActiveTab().catch(() => null)]);
-  const host = tab ? new URL(tab.url).hostname : '';
-  const paused = typeof prior.pauseUntil === 'number' && prior.pauseUntil > Date.now();
-  const excluded = !!host && (prior.excludedDomains ?? []).some(rule =>
-    rule === host || (rule.startsWith('*.') && host.endsWith('.'+rule.slice(2))));
-  domain.textContent = host || 'Switch to a web tab to save';
-  state.dataset.mode = paused ? 'paused' : excluded ? 'excluded' : 'ready';
+  const url = tab && parseCaptureUrl(tab.url);
+  const now = Date.now();
+  const paused = typeof prior.pauseUntil === 'number' && Number.isFinite(prior.pauseUntil) && prior.pauseUntil > now;
+  const policy = new PolicyEngine({block:prior.excludedDomains,pauseUntil:prior.pauseUntil});
+  const result = url && tab ? policy.decide({...tab,captureEnabled:true,foregroundGesture:true,
+    focused:true,incognito:false,idleState:'active',navigationGeneration:0,consentGeneration:0,now}) : null;
+  domain.textContent = url ? canonicalCaptureHost(url) : 'Switch to a web tab to save';
+  state.dataset.mode = paused ? 'paused' : result === 'user-block' ? 'excluded'
+    : result === 'allowed' ? 'ready' : result ? 'restricted' : 'unavailable';
   state.textContent = paused ? 'Screenshot saving paused until '+new Date(prior.pauseUntil!).toLocaleTimeString()
-    : excluded ? 'Excluded site' : 'Ready for manual saves';
+    : result === 'user-block' ? 'Excluded site'
+    : result === 'allowed' ? 'Ready for manual saves'
+    : result ? 'Protected page (cannot save)' : 'No eligible web tab';
   for (const b of controls) {
     if (b.textContent?.startsWith('Pause')) b.hidden = paused;
     if (b.textContent === 'Resume manual saving') b.hidden = !paused;
@@ -87,5 +93,5 @@ action('Forget 15m',async () => {
   if (!preview) throw new Error('Missing local recovery control');
   preview.focus();
 });
-void refresh().catch(() => { state.textContent = 'Could not read local capture settings.'; });
+void refresh().catch(() => { state.dataset.mode = 'unavailable'; state.textContent = 'Could not read local capture settings.'; });
 window.addEventListener('focus',() => { void refresh().catch(() => {}); });

@@ -120,6 +120,23 @@ Working codename: `daystrip-dev`. This is a local-first browser extension for re
 - Gate 8: synthetic incompatible/NOASSERTION package failures, SBOM validation, hash readback and clean Firefox rebuild. Store uploads are out of scope until credentials and platform-specific draft semantics are verified; no automatic publishing.
 - [Mozilla MPL FAQ](https://www.mozilla.org/en-US/MPL/2.0/FAQ/) · [AMO source submissions](https://extensionworkshop.com/documentation/publish/source-code-submission/) · [CycloneDX](https://cyclonedx.org/).
 
+## Epic 7 — v0.1 review closure and v0.2 feasibility
+
+The review branch is [draft #34](https://github.com/smresponsibilities/Earlier/pull/34).
+The earlier review baseline `b9cb0bf469866a4bbf27ef548be6f5c7899cd609` passed all ten
+hosted workflows, including [native Chromium one-click save and policy denial](https://github.com/smresponsibilities/Earlier/actions/runs/50495296334).
+That evidence is for the baseline only. Judge subsequent changes against the exact
+review head, not that run, and never infer physical hardware or store sign-off.
+
+| Ticket | Review scope | Exit evidence |
+| --- | --- | --- |
+| T-20 · Capture policy and popup truthfulness | Consistent protected URL decisions; informative state before a click; clock-rollback-safe throttle. | Synthetic policy and throttle tests; native denied attempt leaves zero frames. |
+| T-21 · Real-save continuity and visual craft | Group eligible same-origin saves; keyboard play/scrub; shared light/dark styling. | Independent real toolbar saves can be reviewed as a reel without IDB seeding; separate Split/Merge and WebM receipts. |
+| T-22 · CI acceptance and accessibility | Native and packaged evidence, pixel and layout checks, accessibility and reduced motion, retained failure logs. | Exact-head receipt and visual artifacts; distinguish Linux native, Windows native, Windows packaged, and physical Windows. Mark unexercised scenarios explicitly. |
+| T-23 · Bounded foreground session (v0.2) | Synthetic lifetime probe and offline scheduler; no live timer, extra permissions, or background storage. | Grant observation alone does not prove the browser targets the chosen tab. See [foreground auto-capture](foreground-auto-capture.md). |
+| T-24 · Merge and cleanup | Consolidate this draft after owner review; only then review superseded drafts #31–#33. | Reviewed exact head, main CI, and independent confirmation before closing superseded work. |
+| T-25 · Release readiness | Owner's physical Windows run; reproducible store packages and release artifacts. | Exact-SHA manual receipt and separate authorization before tag, Pages, or store changes. |
+
 ## CI, scripts and sequencing
 
 | Gate | Evidence | Commands |

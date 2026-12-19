@@ -7,6 +7,8 @@ on:
       - 'apps/extension/**'
       - 'packages/**'
       - 'scripts/capture-gate/**'
+      - 'scripts/active-tab-probe/**'
+      - 'apps/demo-site/**'
       - 'scripts/smoke/windows-fixture-server.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
@@ -15,9 +17,11 @@ permissions:
 jobs:
   native-chromium:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24'
@@ -30,18 +34,80 @@ jobs:
       - run: sudo apt-get install -y --no-install-recommends xvfb xdotool openbox python3-pil imagemagick
       - name: Real toolbar capture and light/dark visual acceptance
         run: |
-          set -eu
+          set -euo pipefail
           for theme in light dark; do
             export EARLIER_VISUAL_THEME="$theme"
             export EARLIER_VISUAL_DIR="$RUNNER_TEMP/earlier-visuals/$theme"
-            xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24 -nolisten tcp" bash -c 'openbox > "$RUNNER_TEMP/earlier-openbox.log" 2>&1 & exec node scripts/capture-gate/native-chromium.mjs'
+            mkdir -p "$EARLIER_VISUAL_DIR"
+            xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24 -nolisten tcp" bash -c 'openbox > "$RUNNER_TEMP/earlier-openbox.log" 2>&1 & exec node scripts/capture-gate/native-chromium.mjs' | tee "$EARLIER_VISUAL_DIR/native.log"
             EARLIER_NATIVE_DENIAL_ONLY=1 xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24 -nolisten tcp" bash -c 'openbox > "$RUNNER_TEMP/earlier-openbox.log" 2>&1 & exec node scripts/capture-gate/native-chromium.mjs'
           done
           /usr/bin/python3 scripts/capture-gate/contact-sheet.py "$RUNNER_TEMP/earlier-visuals"
+      - name: Verify pixels and write acceptance JSON
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          /usr/bin/python3 scripts/capture-gate/validate-visuals.py "$RUNNER_TEMP/earlier-visuals" --sha "$(git rev-parse HEAD)"
+      - name: Observe activeTab lifetime using synthetic tabs only
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/earlier-visuals"
+          xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24 -nolisten tcp" bash -c 'openbox > "$RUNNER_TEMP/earlier-probe-openbox.log" 2>&1 & exec node scripts/active-tab-probe/native-chromium.mjs --native' 2>&1 | tee "$RUNNER_TEMP/earlier-visuals/active-tab-probe.log"
+      - name: Verify a separate native 2× DPR profile
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/earlier-visuals"
+          EARLIER_NATIVE_DPR=2 EARLIER_NATIVE_DENIAL_ONLY=1 xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24 -nolisten tcp" bash -c 'openbox > "$RUNNER_TEMP/earlier-dpr-openbox.log" 2>&1 & exec node scripts/capture-gate/native-chromium.mjs' 2>&1 | tee "$RUNNER_TEMP/earlier-visuals/native-dpr2.log"
+      - name: State which acceptance lanes ran
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          ## Earlier native acceptance
+
+          - Compositor PNGs, pixel metrics, and synthetic permission observation: see artifact.
+          - Linux: real Chromium toolbar and local fixture only.
+          - Windows: packaged checks are reported separately in Gate 4. This job does not certify Windows-native input, signed Edge, or physical hardware.
+          - Production foreground auto-capture stays off. Grant visibility is not a screenshot target binding.
+          EOF
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: earlier-native-visual-review
           path: ${{ runner.temp }}/earlier-visuals
+          if-no-files-found: warn
+          retention-days: 14
+
+  packaged-visual-accessibility:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:chrome && pnpm build:demo
+      - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2 axe-core@4.10.3
+      - run: node .test-tools/node_modules/playwright/cli.js install chromium
+      - name: Verify layout, keyboard and offline axe on packaged surfaces
+        run: node scripts/capture-gate/packaged-visual.mjs
+        env:
+          EARLIER_VISUAL_ROOT: ${{ runner.temp }}/earlier-packaged-visual
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: ${{ !cancelled() }}
+        with:
+          name: earlier-packaged-visual-${{ runner.os }}
+          path: ${{ runner.temp }}/earlier-packaged-visual
           if-no-files-found: warn
           retention-days: 14

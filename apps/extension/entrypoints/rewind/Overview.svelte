@@ -21,6 +21,7 @@
   let edits = $state<Record<string, Edit>>({});
   let day = $state('');
   let query = $state('');
+  let searchInput = $state<HTMLInputElement>();
   let organized = $state(false);
   let pinnedOnly = $state(false);
   let count = $state(24);
@@ -202,6 +203,28 @@
       if (step === block.moments.length - 1) stopPlayback();
     }, 1000 / speed);
   }
+  function timelineKeys(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest('input,select,textarea,[contenteditable="true"],dialog,details')) return;
+    if (event.altKey && event.key === '/') {
+      event.preventDefault();
+      searchInput?.focus();
+      return;
+    }
+    if (!active || !detail?.contains(target as Node | null)) return;
+    if (event.altKey && event.key.toLowerCase() === 'p') {
+      event.preventDefault();
+      void togglePin(active);
+    } else if (!event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault();
+      stopPlayback();
+      step = Math.min(active.moments.length - 1,Math.max(0,step + (event.key === 'ArrowLeft' ? -1 : 1)));
+    } else if (!event.altKey && event.key === ' ' && target === detail && active.moments.length > 1) {
+      event.preventDefault();
+      play(active);
+    }
+  }
   function canEditGroups(b: Block) { return b.moments.every(m => m.frame && m.segment === b.segment); }
   function mergeNeighbor(b: Block) {
     const next = blocks[blocks.findIndex(x => x.id === b.id) + 1];
@@ -356,6 +379,7 @@
   };
   const width = (b: Block) => Math.max(0.4, position(b.end) - position(b.start));
 </script>
+<svelte:window onkeydown={timelineKeys} />
 <main data-startup-maintenance={startupState}>
   <header class="page-header">
     <div class="identity">
@@ -387,12 +411,13 @@
       <label>Day <select aria-label="Day" value={day} onchange={e => selectDay(e.currentTarget.value)}>{#each days as date}<option value={date}>{date}</option>{/each}</select></label>
       <button aria-pressed={!organized} onclick={() => {organized = false;}}>Timeline</button>
       <button aria-pressed={organized} onclick={() => {organized = true;}}>Organized</button>
-      <label>Filter by site or label <input type="search" bind:value={query} oninput={() => {count = 24;}}></label>
+      <label>Filter by site or label <input type="search" bind:this={searchInput} bind:value={query} oninput={() => {count = 24;}}></label>
       <label><input type="checkbox" bind:checked={pinnedOnly}> Pinned</label>
     </div>
     <div class="ribbon" role="group" aria-label="Day ribbon">
       {#each blocks as b (b.id)}<button aria-label={time(b.start) + ' · ' + title(b)} style:left={Math.min(position(b.start), 99.6) + '%'} style:width={Math.min(width(b), 100-position(b.start)) + '%'} onclick={() => select(b, true)}></button>{/each}
     </div>
+    <p class="keyboard-guide">← / → Step · Space Play · Alt + / Search · Alt + P Pin (in segment details)</p>
     <p class="clock"><span>00:00</span><span>12:00</span><span>24:00</span></p>
     <div class="grid">
       <div>
@@ -460,7 +485,7 @@
 </main>
 <style>
   :global(body){margin:0;font:16px var(--ui)}
-  main{--paper:var(--bg);--line:var(--border-strong);--focus:var(--accent);--dark:var(--darkroom-bg,#141413);--dark-ink:var(--darkroom-fg,#f7f5f0);max-width:1200px;margin:auto;padding:0 clamp(1rem,3vw,2rem) 2rem}
+  main{--paper:var(--bg);--line:var(--border-strong);--focus:var(--accent);--dark:var(--darkroom-bg);--dark-ink:var(--darkroom-fg);max-width:1200px;margin:auto;padding:0 clamp(1rem,3vw,2rem) 2rem}
   .page-header{display:flex;justify-content:space-between;align-items:center;gap:1rem;position:sticky;top:0;z-index:3;background:var(--paper);min-height:4.3rem;border-bottom:1px solid var(--line)}
   .identity{display:flex;gap:.65rem;align-items:center;min-width:0}
   .identity h1{font-size:1.3rem;line-height:1.1;margin:.2rem 0 0}
@@ -485,7 +510,7 @@
   .ribbon{position:relative;height:1.15rem;background:var(--line);border-radius:.4rem;overflow:hidden}
   .ribbon button{position:absolute;height:100%;background:var(--ok);border:0;padding:0;border-radius:2px}
   .ribbon button:focus-visible{outline:2px solid var(--dark-ink);outline-offset:-2px;z-index:1}
-  .clock{display:flex;justify-content:space-between;font-size:.75rem;margin:.3rem 0 .8rem}
+  .keyboard-guide{font-size:.78rem;color:var(--ink-muted);margin:.35rem 0}.clock{display:flex;justify-content:space-between;font-size:.75rem;margin:.3rem 0 .8rem}
   .grid{display:grid;grid-template-columns:minmax(12rem,1fr) minmax(0,2fr);gap:1rem;align-items:start}
   .grid h2{overflow-wrap:anywhere}
   .detail{position:sticky;top:5.05rem;scroll-margin-top:5.05rem;border:1px solid var(--line);border-radius:.75rem;padding:1rem;background:var(--surface);min-width:0}

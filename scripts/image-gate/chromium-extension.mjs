@@ -61,7 +61,7 @@ try {
   await page.reload();
   await page.getByText('Screenshot saving paused until', {exact:false}).waitFor({state:'visible'});
   await page.getByRole('button',{name:'Resume manual saving',exact:true}).click();
-  await page.getByText('Ready for manual saves',{exact:true}).waitFor({state:'visible'});
+  await page.getByText('No eligible web tab',{exact:true}).waitFor({state:'visible'});
   const quickSettings = await page.evaluate(async () => (await chrome.storage.local.get('earlier-privacy-v1'))['earlier-privacy-v1']);
   assert.equal(quickSettings.pauseUntil,0);
   assert.deepEqual(quickSettings.excludedDomains,['private.example']);

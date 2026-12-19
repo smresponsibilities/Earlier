@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { launchRawSignedChromium } from '../smoke/raw-signed-chromium.mjs';
-import { inspectAxSaveActions } from './edge-hub-ax.mjs';
+import { attestHubAxButton, inspectAxSaveActions } from './edge-hub-ax.mjs';
 
 const brand=process.argv[2]??'edge';
 assert(['edge','chrome'].includes(brand),'Native backup gate accepts edge or chrome only');
@@ -240,65 +240,57 @@ function locateHubControl(filename,arm) {
   r.state=r.focused?'exact-control-focused':'save-as-focus-not-verified';
   return r;
 }
-function attestHubAxButton(phase) {
-  const r={eligible:false,focused:false};
-  const row=globalThis.earlierVerifiedEdgeHubRow;
-  if(!row||!this.isConnected||window!==window.top||this.ownerDocument!==document||
-    !['edge://downloads/hub','edge://downloads/hub/','edge://downloads-hub','edge://downloads-hub/'].includes(location.href)||
-    document.visibilityState!=='visible')return r;
-  const parent=el=>el.assignedSlot??el.parentElement??el.getRootNode()?.host??null;
-  let matched=false;
-  for(let e=this,n=0;e&&n<16;e=parent(e),n++){
-    if(e===row){matched=true;break;}
-    if(e.inert||e.disabled||e.getAttribute('aria-disabled')==='true'||e.getAttribute('aria-hidden')==='true')return r;
-  }
-  if(!matched||!this.matches('button,[role=button],[role=menuitem],cr-button,fluent-button')||
-     !this.getClientRects().length||!this.checkVisibility({visibilityProperty:true,opacityProperty:true}))return r;
-  r.eligible=true;
-  if(phase==='arm'){
-    globalThis.earlierVerifiedEdgeHubAxAction={button:this,row};
-    this.focus({preventScroll:true});
-  }
-  let node=this;
-  for(let depth=0;node&&depth<8;depth++){
-    const root=node.getRootNode();
-    if(root.activeElement!==node)return r;
-    if(root===document){
-      const prior=globalThis.earlierVerifiedEdgeHubAxAction;
-      r.focused=prior?.button===this&&prior.row===row&&document.hasFocus()&&document.visibilityState==='visible';
-      return r;
-    }
-    node=root.host;
-  }
-  return r;
-}
 async function readHubAxAction(sessionId,phase,expectedBackend) {
   const group='earlier-edge-hub-ax';
   const send=(method,params)=>browser.send(method,params,sessionId);
+  const resolveKinds={node:0,missing:0,other:0,rejected:0};
+  const reasons=new Set(), shapes=new Set();
+  const evidence={axResolveKinds:resolveKinds,axDomReasons:[],axDomShapes:[],axFixtureAncestor:false,
+    axPositiveRect:false,axCssVisible:false,axFocusable:false,axAncestorControl:false};
+  const safeReasons=new Set(['wrong-document','document-not-visible','fixture-row-unavailable','disabled-or-hidden-ancestor',
+    'outside-exact-fixture-row','ambiguous-focusable-ancestor','no-positive-control-rectangle','control-css-hidden',
+    'control-not-focusable','eligible','in-page-attestation-rejected']);
+  const safeShapes=new Set(['native-button','native-link','explicit-role','custom','tabindex','generic','unavailable']);
+  function observe(proof) {
+    reasons.add(safeReasons.has(proof?.reason)?proof.reason:'in-page-attestation-rejected');
+    shapes.add(safeShapes.has(proof?.shape)?proof.shape:'unavailable');
+    for(const [key,flag] of [['axFixtureAncestor','fixtureAncestor'],['axPositiveRect','rect'],['axCssVisible','cssVisible'],
+      ['axFocusable','focusable'],['axAncestorControl','ancestorControl']]) evidence[key]||=proof?.[flag]===true;
+    evidence.axDomReasons=[...reasons];
+    evidence.axDomShapes=[...shapes];
+    return proof;
+  }
   try{
     const {result:row}=await send('Runtime.evaluate',{expression:'globalThis.earlierVerifiedEdgeHubRow',objectGroup:group});
-    if(!row?.objectId||row.subtype!=='node')return {axState:'row-object-not-available'};
-    const {nodes}=await send('Accessibility.queryAXTree',{objectId:row.objectId});
+    if(!row?.objectId||row.subtype!=='node')return {...evidence,axState:'row-object-not-available'};
+    let nodes;
+    try{({nodes}=await send('Accessibility.queryAXTree',{objectId:row.objectId}));}
+    catch{return {...evidence,axState:'query-unsupported'};}
     const {counts,candidates,state}=inspectAxSaveActions(nodes);
-    const evidence={...counts,axState:state};
+    Object.assign(evidence,counts,{axState:state});
     if(!candidates.length)return evidence;
     const eligible=[];
     for(const backendNodeId of candidates){
-      const {object}=await send('DOM.resolveNode',{backendNodeId,objectGroup:group});
-      if(!object?.objectId||object.subtype!=='node')continue;
-      const call=invokeAx(object.objectId,'inspect');
-      if((await call)?.eligible)eligible.push({backendNodeId,objectId:object.objectId});
+      let object;
+      try{({object}=await send('DOM.resolveNode',{backendNodeId,objectGroup:group}));}
+      catch{resolveKinds.rejected++;continue;}
+      if(!object?.objectId){resolveKinds.missing++;continue;}
+      if(object.subtype!=='node'){resolveKinds.other++;continue;}
+      resolveKinds.node++;
+      const proof=observe(await invokeAx(object.objectId,'inspect').catch(()=>null));
+      if(proof?.eligible)eligible.push({backendNodeId,objectId:object.objectId});
     }
     evidence.axEligible=eligible.length;
     if(eligible.length!==1)return {...evidence,axState:eligible.length?'duplicate-composed-controls':'composed-control-not-eligible'};
     const exact=eligible[0];
     if(expectedBackend!==undefined&&expectedBackend!==exact.backendNodeId)return {...evidence,axState:'ax-control-changed'};
-    const proof=await invokeAx(exact.objectId,phase);
+    const proof=observe(await invokeAx(exact.objectId,phase).catch(()=>null));
     if(!proof?.eligible)return {...evidence,axState:'composed-control-not-eligible'};
     return {...evidence,backendNodeId:exact.backendNodeId,axState:proof.focused?'focused':'focus-not-verified',axFocused:proof.focused===true};
-  }catch{return {axState:'query-unsupported'};}
+  }catch{return {...evidence,axState:'ax-transport-rejected'};}
   finally{await send('Runtime.releaseObjectGroup',{objectGroup:group}).catch(()=>{});}
   async function invokeAx(objectId,phase) {
+    // Runtime.callFunctionOn requires a function declaration, not ES export syntax.
     const result=await send('Runtime.callFunctionOn',{objectId,functionDeclaration:attestHubAxButton.toString(),
       arguments:[{value:phase}],returnByValue:true});
     if(result.exceptionDetails)throw new Error('Verified AX object call failed');

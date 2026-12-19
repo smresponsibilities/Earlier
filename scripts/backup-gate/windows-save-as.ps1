@@ -92,6 +92,95 @@ function Test-OwnerChain([IntPtr]$Handle,[uint32]$BrowserPid) {
   }
   return $false
 }
+function Test-ExactRootOwner([IntPtr]$Handle,[IntPtr]$RootWindow,[uint32]$RootPid) {
+  $visited=[Collections.Generic.HashSet[IntPtr]]::new()
+  for($i=0;$i -lt 16;$i++){
+    $Handle=[EarlierSaveDialog]::GetWindow($Handle,4)
+    if($Handle -eq [IntPtr]::Zero -or -not $visited.Add($Handle)){return $false}
+    if($Handle -eq $RootWindow){return (Get-WindowProcess $Handle) -eq $RootPid}
+  }
+  return $false
+}
+function Test-SaveDialogShape([IntPtr]$Handle) {
+  if($Handle -eq [IntPtr]::Zero -or -not [EarlierSaveDialog]::IsWindowVisible($Handle)){return $false}
+  $title=[Text.StringBuilder]::new(256)
+  $class=[Text.StringBuilder]::new(128)
+  [void][EarlierSaveDialog]::GetWindowText($Handle,$title,$title.Capacity)
+  [void][EarlierSaveDialog]::GetClassName($Handle,$class,$class.Capacity)
+  return $class.ToString() -ceq '#32770' -and $title.ToString().Trim() -ieq 'Save As'
+}
+function Test-FixtureFilename([IntPtr]$Window) {
+  try {
+    $element=[Windows.Automation.AutomationElement]::FromHandle($Window)
+    $editCondition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Edit)
+    $matches=0
+    foreach($edit in ($element.FindAll([Windows.Automation.TreeScope]::Descendants,$editCondition) | Select-Object -First 16)){
+      if($edit.Current.IsOffscreen){continue}
+      $value=$null
+      if($edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value)){
+        $actual=$value.Current.Value
+        $name=[IO.Path]::GetFileName($ExpectedFile)
+        if($actual -ieq $name -or $actual -ieq [IO.Path]::GetFileNameWithoutExtension($name) -or $actual -ieq $ExpectedFile){$matches++}
+      }
+    }
+    return $matches -eq 1
+  } catch {return $false}
+}
+function Get-VerifiedBroker([IntPtr]$Window,[uint32]$RootPid,[IntPtr]$RootWindow,[datetime]$RootStart) {
+  $script:brokerProof.attempted=$true
+  try {
+    $brokerPid=Get-WindowProcess $Window
+    if($brokerPid -eq 0 -or $brokerPid -eq $RootPid -or -not (Test-ExactRootOwner $Window $RootWindow $RootPid)){return $null}
+    $script:brokerProof.exactRootOwner=$true
+    $broker=Get-Process -Id $brokerPid -ErrorAction Stop
+    $script:brokerProof.sameSession=($broker.SessionId -eq (Get-Process -Id $RootPid).SessionId)
+    $script:brokerProof.sameExecutablePath=($broker.Path -ieq $ExpectedBinary)
+    if(-not $script:brokerProof.sameSession -or -not $script:brokerProof.sameExecutablePath){return $null}
+    $born=$broker.StartTime.ToUniversalTime()
+    if($born -le $RootStart){return $null}
+    $signature=Get-AuthenticodeSignature -LiteralPath $broker.Path
+    $publisher=if($Browser -eq 'Edge'){'Microsoft Corporation'}else{'Google LLC'}
+    if($signature.Status -ne 'Valid' -or -not $signature.SignerCertificate -or
+       $signature.SignerCertificate.Subject -notmatch ('(?:^|,\s*)O='+[regex]::Escape($publisher)+'(?:,|$)')){return $null}
+    $script:brokerProof.expectedPublisherSignature=$true
+    $walkPid=$brokerPid
+    $childBorn=[datetime]::MaxValue
+    $visited=[Collections.Generic.HashSet[uint32]]::new()
+    for($depth=0;$depth -lt 8;$depth++){
+      if($walkPid -eq 0 -or -not $visited.Add($walkPid)){return $null}
+      $record=Get-CimInstance Win32_Process -Filter "ProcessId = $walkPid" -ErrorAction Stop
+      if(-not $record -or -not $record.CreationDate -or $record.ExecutablePath -ine $ExpectedBinary -or $record.SessionId -ne $broker.SessionId){return $null}
+      $creation=$record.CreationDate.ToUniversalTime()
+      if($creation -ge $childBorn){return $null}
+      if($depth -eq 0){
+        if([math]::Abs(($creation - $born).TotalMilliseconds) -gt 500){return $null}
+        # This exact Chromium service is allowlisted; unknown Edge subtypes fail closed.
+        $command=$record.CommandLine
+        if(-not $command -or [regex]::Matches($command,'(?:^|\s)--type=utility(?:\s|$)').Count -ne 1 -or
+           [regex]::Matches($command,'(?:^|\s)--utility-sub-type=chrome\.mojom\.UtilWin(?:\s|$)').Count -ne 1){return $null}
+        $script:brokerProof.expectedServiceRole=$true
+      }
+      if($walkPid -eq $RootPid){
+        if([math]::Abs(($creation - $RootStart).TotalMilliseconds) -gt 500){return $null}
+        if(-not (Test-ExactRootOwner $Window $RootWindow $RootPid) -or (Get-WindowProcess $Window) -ne $brokerPid){return $null}
+        $script:brokerProof.exactTimestampedLineage=$true
+        return @{handle=$Window;pid=$brokerPid;born=$born}
+      }
+      $childBorn=$creation
+      $walkPid=[uint32]$record.ParentProcessId
+    }
+  } catch {}
+  return $null
+}
+function Test-BrokerIdentity($Attestation,[IntPtr]$Handle,[IntPtr]$RootWindow,[uint32]$RootPid,[datetime]$RootStart) {
+  if(-not $Attestation -or $Attestation.handle -ne $Handle -or (Get-WindowProcess $Handle) -ne $Attestation.pid -or
+     -not (Test-SaveDialogShape $Handle) -or -not (Test-ExactRootOwner $Handle $RootWindow $RootPid)){return $false}
+  try {
+    $process=Get-Process -Id $Attestation.pid -ErrorAction Stop
+    $root=Get-Process -Id $RootPid -ErrorAction Stop
+    return $process.StartTime.ToUniversalTime() -eq $Attestation.born -and $root.StartTime.ToUniversalTime() -eq $RootStart
+  } catch {return $false}
+}
 function Get-NativeWindowFacts([uint32]$BrowserPid) {
   $dialogCount=0
   $sameProcessDialogCount=0
@@ -122,12 +211,102 @@ function Get-NativeWindowFacts([uint32]$BrowserPid) {
   }
   return @{anySessionDialogCount=$dialogCount;sameProcessDialogCount=$sameProcessDialogCount;sameProcessWindowClasses=@($classes.ToArray());nativeDialogs=@($nativeDialogs.ToArray())}
 }
+$script:brokerProof=@{candidateShape=$false;exactRootOwner=$false;fixtureFilename=$false;attempted=$false;sameSession=$false;sameExecutablePath=$false;expectedPublisherSignature=$false;expectedServiceRole=$false;exactTimestampedLineage=$false}
+function Get-EdgeSecondaryWindowFacts([int]$BrowserPid,[IntPtr]$Primary,[string]$FixtureFile) {
+  if ($Primary -eq [IntPtr]::Zero -or (Get-WindowProcess $Primary) -ne $BrowserPid) {
+    return @{probeAvailable=$false;windowScanCapped=$false;windows=@()}
+  }
+  $windows=@([EarlierSaveDialog]::VisibleWindows() | Where-Object {
+    $_ -ne $Primary -and (Get-WindowProcess $_) -eq $BrowserPid
+  })
+  $filename=[IO.Path]::GetFileName($FixtureFile)
+  $stem=[IO.Path]::GetFileNameWithoutExtension($FixtureFile)
+  $facts=[Collections.Generic.List[object]]::new()
+  $budget=[Diagnostics.Stopwatch]::StartNew()
+  $limit=128
+  $walker=[Windows.Automation.TreeWalker]::RawViewWalker
+  foreach($hwnd in ($windows | Select-Object -First 8)){
+    if ($budget.ElapsedMilliseconds -ge 650) { break }
+    $fact=@{
+      rootAvailable=$false;scanCapped=$false;fixturePrefixSeen=$false;fixturePrefixVisible=$false
+      fixtureVisibleWithoutHwnd=$false;saveAsPrefixVisible=$false;saveAsVisibleEnabled=$false
+      saveAsVisibleWithoutHwnd=$false;relevantDepth='not-seen'
+    }
+    $buttons=[Collections.Generic.HashSet[string]]::new()
+    $queue=[Collections.Generic.Queue[object]]::new()
+    $visited=0
+    try {
+      $root=[Windows.Automation.AutomationElement]::FromHandle($hwnd)
+      if($root){$fact.rootAvailable=$true;$queue.Enqueue(@{node=$root;depth=0})}
+      while($queue.Count -gt 0 -and $visited -lt $limit -and $budget.ElapsedMilliseconds -lt 650){
+        $item=$queue.Dequeue()
+        $visited++
+        try{
+          $attributes=$item.node.Current
+          if($attributes.ProcessId -ne $BrowserPid){continue}
+          $name=([string]$attributes.Name).Trim()
+          $visible=-not $attributes.IsOffscreen
+          $zeroHandle=$attributes.NativeWindowHandle -eq 0
+          $fileMatch=$stem.Length -gt 0 -and ($name.StartsWith($stem,[StringComparison]::OrdinalIgnoreCase) -or
+            $name.IndexOf($filename,[StringComparison]::OrdinalIgnoreCase) -ge 0)
+          $isButton=$attributes.ControlType -in @([Windows.Automation.ControlType]::Button,[Windows.Automation.ControlType]::MenuItem,[Windows.Automation.ControlType]::SplitButton)
+          $isSaveAs=$isButton -and $name -match '^Save as(?:\b|…)'
+          if($fileMatch){
+            $fact.fixturePrefixSeen=$true
+            if($visible){$fact.fixturePrefixVisible=$true;if($zeroHandle){$fact.fixtureVisibleWithoutHwnd=$true}}
+          }
+          if($visible -and $isButton){
+            $tag=switch -Regex ($name) {
+              '^Save as(?:\b|…)' {'save-as';break}
+              '^Save$' {'save';break}
+              '^Open(?: file)?$' {'open';break}
+              '^Keep$' {'keep';break}
+              '^Discard$' {'discard';break}
+              '^Cancel$' {'cancel';break}
+              '^Show in folder$' {'show-in-folder';break}
+              default {'other'}
+            }
+            [void]$buttons.Add($tag)
+          }
+          if($visible -and $isSaveAs) {
+            $fact.saveAsPrefixVisible=$true
+            $fact.saveAsVisibleEnabled=$fact.saveAsVisibleEnabled -or $attributes.IsEnabled
+            if($zeroHandle){$fact.saveAsVisibleWithoutHwnd=$true}
+          }
+          if($visible -and ($fileMatch -or $isSaveAs) -and $fact.relevantDepth -ceq 'not-seen'){
+            $fact.relevantDepth=if($item.depth -le 2){'near-root'}elseif($item.depth -le 6){'nested'}else{'deep'}
+          }
+          if($item.depth -ge 10){$fact.scanCapped=$true;continue}
+          $child=$walker.GetFirstChild($item.node)
+          while($child -and $visited+$queue.Count -lt $limit -and $budget.ElapsedMilliseconds -lt 650){
+            $queue.Enqueue(@{node=$child;depth=$item.depth+1})
+            $child=$walker.GetNextSibling($child)
+          }
+          if($child){$fact.scanCapped=$true}
+        }catch [Windows.Automation.ElementNotAvailableException]{continue}
+      }
+    }catch [Windows.Automation.ElementNotAvailableException]{}
+    if($queue.Count -gt 0){$fact.scanCapped=$true}
+    $fact.buttonKinds=@($buttons | Sort-Object)
+    $facts.Add($fact)
+  }
+  return @{probeAvailable=$true;windowScanCapped=$facts.Count -lt $windows.Count;windows=@($facts.ToArray())}
+}
+
 function Write-NativeResult([hashtable]$Result) {
+  $Result.brokerProof=$script:brokerProof
   $Result.browser=$Browser
   foreach($entry in (Get-NativeWindowFacts $ExpectedPid).GetEnumerator()){
     $Result[$entry.Key]=$entry.Value
   }
-  $Result | ConvertTo-Json -Compress
+  if($Browser -ceq 'Edge'){
+    try {
+      $Result.edgeSecondaryUia=Get-EdgeSecondaryWindowFacts $ExpectedPid ([IntPtr]$parent) $ExpectedFile
+    }catch{
+      $Result.edgeSecondaryUia=@{probeAvailable=$false;windowScanCapped=$false;windows=@()}
+    }
+  }
+  $Result | ConvertTo-Json -Compress -Depth 6
 }
 function Test-ExactExportFocus([IntPtr]$Window) {
   if (-not [EarlierSaveDialog]::HasGuiFocus($Window)) { return $false }
@@ -201,6 +380,9 @@ if(-not [EarlierSaveDialog]::SendEnter($parent)){
 }
 $deadline=[DateTime]::UtcNow.AddSeconds(12)
 $usedBrowserFlyout=$false
+$rootStart=$owner.StartTime.ToUniversalTime()
+$verifiedBroker=$null
+$brokerAttestationAttempted=$false
 $filenameSeen=$false
 $saveAsButtonSeen=$false
 $ownedNativeDialogSeen=$false
@@ -209,6 +391,23 @@ do {
   $ownedDialogs=@([EarlierSaveDialog]::VisibleWindows() | Where-Object { Is-ExpectedSaveDialog $_ $ownerPid })
   $ownedNativeDialogSeen=$ownedNativeDialogSeen -or $ownedDialogs.Count -gt 0
   if ($ownedDialogs.Count -eq 1 -and $dialog -eq $ownedDialogs[0] -and (Is-ExpectedSaveDialog $dialog $ownerPid)) { break }
+  $brokerCandidate=$false
+  if ($ownedDialogs.Count -eq 0 -and -not $brokerAttestationAttempted -and (Get-WindowProcess $dialog) -ne $ownerPid -and (Test-SaveDialogShape $dialog)) {
+    $script:brokerProof.candidateShape=$true
+    if(Test-ExactRootOwner $dialog $parent $ownerPid){
+      $script:brokerProof.exactRootOwner=$true
+      if(Test-FixtureFilename $dialog){
+        $script:brokerProof.fixtureFilename=$true
+        $brokerCandidate=$true
+      }
+    }
+  }
+  if ($brokerCandidate) {
+    $brokerAttestationAttempted=$true
+    $verifiedBroker=Get-VerifiedBroker $dialog $ownerPid $parent $rootStart
+    if ($verifiedBroker -and [EarlierSaveDialog]::GetForegroundWindow() -eq $dialog) { break }
+    $verifiedBroker=$null
+  }
   if (Test-Path -LiteralPath $ExpectedFile) {
     Write-NativeResult @{nativeSaveAs=$false;code='auto-saved';flyoutFilename=$filenameSeen;flyoutSaveAs=$saveAsButtonSeen;signedForeground=((Get-WindowProcess $dialog) -eq $ownerPid)}
     exit 1
@@ -245,27 +444,34 @@ do {
   }
   Start-Sleep -Milliseconds 80
 } while ([DateTime]::UtcNow -lt $deadline)
-if ($ownedDialogs.Count -ne 1 -or $dialog -ne $ownedDialogs[0] -or -not (Is-ExpectedSaveDialog $dialog $ownerPid)) {
+if (-not $verifiedBroker -and ($ownedDialogs.Count -ne 1 -or $dialog -ne $ownedDialogs[0] -or -not (Is-ExpectedSaveDialog $dialog $ownerPid))) {
   $foreground=[EarlierSaveDialog]::GetForegroundWindow()
   $current=Get-WindowProcess $foreground
   $foregroundClass=[Text.StringBuilder]::new(128)
   [void][EarlierSaveDialog]::GetClassName($foreground,$foregroundClass,$foregroundClass.Capacity)
   $foregroundKind=if($foreground -eq [IntPtr]::Zero){'none'}elseif(Is-ExpectedSaveDialog $foreground $ownerPid){'dialog-save-as'}elseif($foregroundClass.ToString() -ceq '#32770'){'dialog-other'}elseif($current -eq $ownerPid){'browser-window'}else{'other'}
-  Write-NativeResult @{nativeSaveAs=$false;code='dialog-not-observed';foregroundKind=$foregroundKind;flyoutFilename=$filenameSeen;flyoutSaveAs=$saveAsButtonSeen;usedBrowserFlyout=$usedBrowserFlyout;ownedNativeDialogSeen=$ownedNativeDialogSeen;signedForeground=($current -eq $ownerPid)}
+  Write-NativeResult @{nativeSaveAs=$false;code='dialog-not-observed';brokerAttestationAttempted=$brokerAttestationAttempted;foregroundKind=$foregroundKind;flyoutFilename=$filenameSeen;flyoutSaveAs=$saveAsButtonSeen;usedBrowserFlyout=$usedBrowserFlyout;ownedNativeDialogSeen=$ownedNativeDialogSeen;signedForeground=($current -eq $ownerPid)}
   exit 1
+}
+function Test-UniqueHeldDialog {
+  if([EarlierSaveDialog]::GetForegroundWindow() -ne $dialog){return $false}
+  $visibleOwned=@([EarlierSaveDialog]::VisibleWindows() | Where-Object {
+    (Is-ExpectedSaveDialog $_ $ownerPid) -or ($verifiedBroker -and (Test-SaveDialogShape $_) -and (Test-ExactRootOwner $_ $parent $ownerPid))
+  })
+  if($visibleOwned.Count -ne 1 -or $visibleOwned[0] -ne $dialog){return $false}
+  if($verifiedBroker){return (Test-BrokerIdentity $verifiedBroker $dialog $parent $ownerPid $rootStart)}
+  return $true
 }
 $clock=[Diagnostics.Stopwatch]::StartNew()
 do {
-  $visibleOwned=@([EarlierSaveDialog]::VisibleWindows() | Where-Object { Is-ExpectedSaveDialog $_ $ownerPid })
-  if ($visibleOwned.Count -ne 1 -or $visibleOwned[0] -ne $dialog -or [EarlierSaveDialog]::GetForegroundWindow() -ne $dialog) {
+  if (-not (Test-UniqueHeldDialog)) {
     Write-NativeResult @{nativeSaveAs=$false;code='native-dialog-changed-during-hold'}
     exit 1
   }
   if (Test-Path -LiteralPath $ExpectedFile) { Write-NativeResult @{nativeSaveAs=$false;code='auto-saved-during-hold'}; exit 1 }
   Start-Sleep -Milliseconds 60
 } while ($clock.ElapsedMilliseconds -lt 2350)
-$visibleOwned=@([EarlierSaveDialog]::VisibleWindows() | Where-Object { Is-ExpectedSaveDialog $_ $ownerPid })
-if ($visibleOwned.Count -ne 1 -or $visibleOwned[0] -ne $dialog -or [EarlierSaveDialog]::GetForegroundWindow() -ne $dialog) {
+if (-not (Test-UniqueHeldDialog) -or ($verifiedBroker -and -not (Test-FixtureFilename $dialog))) {
   Write-NativeResult @{nativeSaveAs=$false;code='native-dialog-changed-before-confirm'}
   exit 1
 }
@@ -274,4 +480,7 @@ if(-not [EarlierSaveDialog]::SendEnter($dialog)){
   Write-NativeResult @{nativeSaveAs=$false;code='dialog-scancode-not-sent'}
   exit 1
 }
-Write-NativeResult @{nativeSaveAs=$true; heldMs=$clock.ElapsedMilliseconds; browserFlyout=$usedBrowserFlyout}
+$ownership=if($verifiedBroker){'verified-broker'}else{'same-process'}
+$role=if($verifiedBroker){'browser-utility'}else{'browser-root'}
+$subtype=if($verifiedBroker){'util-win'}else{'none'}
+Write-NativeResult @{nativeSaveAs=$true;heldMs=$clock.ElapsedMilliseconds;browserFlyout=$usedBrowserFlyout;dialogOwnership=$ownership;dialogPidRole=$role;dialogSubType=$subtype;brokerValidated=[bool]$verifiedBroker}

@@ -40,7 +40,7 @@ jobs:
           EARLIER_SAVE_AS_RECEIPT_DIRECTORY: ${{ runner.temp }}/earlier-native-save-as
         run: node scripts/backup-gate/raw-native-save-as.mjs edge
       - name: Signed Chrome control (diagnostic only, cannot satisfy Edge)
-        if: ${{ failure() && steps.edge_save_as.outcome == 'failure' }}
+        if: ${{ !cancelled() && (steps.edge_save_as.outcome == 'success' || steps.edge_save_as.outcome == 'failure') }}
         continue-on-error: true
         shell: pwsh
         env:

@@ -28,7 +28,8 @@ const expected={version:1,exclusions:['https://example.com','https://existing.te
 const importInput='details.storage input[type=file]';
 const encode=value=>JSON.stringify(value);
 let browser,page,phase='profile',version;
-let settings={promptPref:null,settingsPageReached:false};
+const noSettings=()=>({promptPref:null,settingsPageReached:false,settingsPrivateAvailable:false,allowlistedPrefs:{}});
+let settings=noSettings();
 let inputProof=null,exportEvidence=null,exportStatus='other';
 let code='fixture-failed';
 
@@ -54,8 +55,30 @@ function sanitizedInput(raw) {
   const classes=new Set(['chromium-window','dialog','other']);
   const kinds=new Set(['edge-window','chrome-window','browser-window','chromium-window','dialog-save-as','dialog-other','other','none']);
   const safeCount=value=>Number.isInteger(value)&&value>=0?Math.min(value,20):0;
+  const depths=new Set(['not-seen','near-root','nested','deep']);
+  const buttonKinds=new Set(['save-as','save','open','keep','discard','cancel','show-in-folder','other']);
+  const secondary=raw.edgeSecondaryUia;
+  const windows=Array.isArray(secondary?.windows)?secondary.windows.filter(w=>w&&typeof w==='object').slice(0,8).map(w=>({
+    ...Object.fromEntries(['rootAvailable','scanCapped','fixturePrefixSeen','fixturePrefixVisible','fixtureVisibleWithoutHwnd','saveAsPrefixVisible','saveAsVisibleEnabled','saveAsVisibleWithoutHwnd'].map(k=>[k,w[k]===true])),
+    relevantDepth:depths.has(w.relevantDepth)?w.relevantDepth:'not-seen',
+    buttonKinds:Array.isArray(w.buttonKinds)?[...new Set(w.buttonKinds.filter(k=>buttonKinds.has(k)))].slice(0,8):[],
+  })):[];
   return {
+    edgeSecondaryUia:{probeAvailable:secondary?.probeAvailable===true,windowScanCapped:secondary?.windowScanCapped===true,windows},
+    secondaryWindowCount:windows.length,
+    secondaryWindowHasFilenamePrefix:windows.some(w=>w.fixturePrefixSeen),
+    secondaryWindowButtonBuckets:[...new Set(windows.flatMap(w=>w.buttonKinds))],
+    browserChromeDepthHit:windows.some(w=>w.relevantDepth!=='not-seen'),
     nativeSaveAs:raw.nativeSaveAs===true,
+    dialogOwnership:['same-process','verified-broker'].includes(raw.dialogOwnership)?raw.dialogOwnership:null,
+    dialogPidRole:['browser-root','browser-utility'].includes(raw.dialogPidRole)?raw.dialogPidRole:null,
+    dialogSubType:['none','util-win'].includes(raw.dialogSubType)?raw.dialogSubType:null,
+    brokerValidated:raw.brokerValidated===true,
+    brokerAttestationAttempted:raw.brokerAttestationAttempted===true,
+    brokerProof:Object.fromEntries(['candidateShape','exactRootOwner','fixtureFilename','attempted','sameSession','sameExecutablePath','expectedPublisherSignature','expectedServiceRole','exactTimestampedLineage'].map(k=>[k,raw.brokerProof?.[k]===true])),
+    verifiedBrokerDialogCount:safeCount(raw.verifiedBrokerDialogCount),
+    secondaryDialogSeen:raw.secondaryDialogSeen===true,
+    secondaryFlyoutSeen:raw.secondaryFlyoutSeen===true,
     heldMs:Number.isFinite(raw.heldMs)&&raw.heldMs>=0?Math.min(raw.heldMs,60000):null,
     browserFlyout:raw.browserFlyout===true,flyoutFilename:raw.flyoutFilename===true,flyoutSaveAs:raw.flyoutSaveAs===true,
     signedForeground:raw.signedForeground===true,ownedNativeDialogSeen:raw.ownedNativeDialogSeen===true,
@@ -66,11 +89,14 @@ function sanitizedInput(raw) {
     nativeDialogs:Array.isArray(raw.nativeDialogs)?raw.nativeDialogs.filter(x=>x&&typeof x==='object').slice(0,8).map(x=>({
       titleClass:x.titleClass==='save-as'?'save-as':'other',
       ownerChainReachesExpectedBrowser:x.ownerChainReachesExpectedBrowser===true,
-      processClass:['expected-browser','other-browser','explorer','other'].includes(x.processClass)?x.processClass:'other',
+      processClass:['expected-browser','other-browser','explorer','other','verified-broker'].includes(x.processClass)?x.processClass:'other',
+      brokerValidated:x.brokerValidated===true,
+      dialogPidRole:['browser-root','browser-utility'].includes(x.dialogPidRole)?x.dialogPidRole:null,
+      dialogSubType:['none','util-win'].includes(x.dialogSubType)?x.dialogSubType:null,
     })):[],
   };
 }
-const readInputCode=raw=>new Set(['auto-saved','dialog-not-observed','native-window-unavailable','native-input-failed','native-helper-error','invalid-native-arm-signal','export-gui-focus-not-verified','export-scancode-not-sent','foreground-owner-mismatch','foreground-changed-before-export','native-dialog-already-present','native-dialog-changed-during-hold','native-dialog-changed-before-confirm','auto-saved-during-hold','auto-saved-before-confirm','flyout-scancode-not-sent','dialog-scancode-not-sent']).has(raw?.code)
+const readInputCode=raw=>new Set(['auto-saved','dialog-not-observed','native-window-unavailable','native-input-failed','native-helper-error','invalid-native-arm-signal','export-gui-focus-not-verified','export-scancode-not-sent','foreground-owner-mismatch','foreground-changed-before-export','native-dialog-already-present','native-dialog-changed-during-hold','native-dialog-changed-before-confirm','auto-saved-during-hold','auto-saved-before-confirm','flyout-scancode-not-sent','dialog-scancode-not-sent','broker-attestation-failed','secondary-native-dialog-not-observed']).has(raw?.code)
   ?raw.code:'native-input-failed';
 
 async function observeSettings() {
@@ -84,35 +110,118 @@ async function observeSettings() {
         new Promise(resolve=>chrome.settingsPrivate.getPref('download.prompt_for_download',p=>resolve(typeof p?.value==='boolean'?p.value:null))),
         new Promise(resolve=>setTimeout(()=>resolve(null),500)),
       ]):null;
-      return {promptPref,settingsPageReached:/^(edge|chrome):\/\/settings\/downloads/.test(location.href)};
+      const getAll=globalThis.chrome?.settingsPrivate?.getAllPrefs;
+      const settingsPageReached=/^(edge|chrome):\/\/settings\/downloads(?:[/?#]|$)/.test(location.href);
+      const observed={};
+      if(settingsPageReached&&typeof getAll==='function'){
+        const prefs=await Promise.race([
+          new Promise(resolve=>chrome.settingsPrivate.getAllPrefs(resolve)),
+          new Promise(resolve=>setTimeout(()=>resolve([]),550)),
+        ]);
+        const allowedBooleans=new Set([
+          'download.prompt_for_download','download.directory_upgrade','download.open_pdf_in_system_reader',
+          'download_bubble.partial_view_enabled','download_bubble.enabled','download.show_downloads_menu',
+          'download.ask_what_to_do_with_each_download','msEdgeDownloads.ask_what_to_do_with_each_download',
+        ]);
+        const allowedEnums={'download.prompt_status':[0,1,2],'download_bubble.detail_mode':[0,1,2]};
+        if(Array.isArray(prefs))for(const item of prefs.slice(0,1500)){
+          if(allowedBooleans.has(item?.key)&&typeof item.value==='boolean') observed[item.key]=item.value;
+          const values=Object.hasOwn(allowedEnums,item?.key)?allowedEnums[item.key]:null;
+          if(values?.includes(item.value))observed[item.key]=item.value;
+        }
+      }
+      return {promptPref,settingsPageReached,settingsPrivateAvailable:typeof getAll==='function',allowlistedPrefs:observed};
     });
-  }catch{return {promptPref:null,settingsPageReached:false};}
+  }catch{return noSettings();}
   finally{await p?.close().catch(()=>{});}
 }
 async function observeDownload() {
   let p;
-  const missing={downloadManagerPresent:false,expectedDownloadPresent:false,expectedDownloadState:'unavailable'};
+  const missing={downloadsPageReached:false,downloadManagerPresent:false,expectedDownloadPresent:false,expectedDownloadState:'unavailable',
+    expectedDownloadVisible:false,expectedSaveAsVisible:false,shadowTreeObserved:false,downloadsPageHasExpectedFilename:false,
+    downloadsPageHasSaveAs:false,downloadsPageHasKeepAllow:false,downloadsPageShowsComplete:false,downloadsPageShowsPending:false};
   try {
     p=await browser.newPage();
     await p.navigate(brand==='edge'?'edge://downloads/all':'chrome://downloads/');
     await delay(350);
     return await invoke(p,name=>{
-      let manager=false,found=false,state='not-observed',seen=0;
-      const pending=[document];
-      while(pending.length&&seen<3000) {
-        for(const el of pending.shift().querySelectorAll('*')) {
-          if(++seen>=3000)break;
-          if(el.shadowRoot)pending.push(el.shadowRoot);
-          if(el.localName==='downloads-manager')manager=true;
-          if(el.localName!=='downloads-item')continue;
-          const data=el.data??el.item??{};
-          if(![data.fileName,data.filePath,el.shadowRoot?.textContent].some(v=>typeof v==='string'&&v.includes(name)))continue;
-          found=true;
-          const value=String(data.state??'').toUpperCase();
-          state=['COMPLETE','IN_PROGRESS','INTERRUPTED','CANCELLED','PAUSED'].includes(value)?value:'other';
+      const downloadsPageReached=/^(edge|chrome):\/\/downloads\//.test(location.href);
+      const filenamePattern=new RegExp('(?:^|[^\\p{L}\\p{N}_.-])'+name.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g,'\\$&')+'(?:$|[^\\p{L}\\p{N}_.-])','u');
+      const matches=v=>typeof v==='string'&&filenamePattern.test(v.slice(0,512));
+      const rowTag=el=>['downloads-item','edge-downloads-item','download-item','downloads-history-item'].includes(el.localName)||/^edge-.*download.*item$/.test(el.localName);
+      const managerTag=el=>['downloads-manager','edge-downloads-manager','download-manager'].includes(el.localName);
+      const parent=el=>el.parentElement??el.getRootNode()?.host??null;
+      const elementVisible=el=>!!(el?.getClientRects().length&&el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
+      const selector='button,[role=button],[role=menuitem],cr-button,fluent-button';
+      const validStates=new Set(['COMPLETE','IN_PROGRESS','INTERRUPTED','CANCELLED','PAUSED','PENDING']);
+      const statusValue=el=>String((el.data??el.item??{}).state??'').toUpperCase();
+      const attrs=el=>[el.getAttribute('aria-label'),el.getAttribute('title')];
+      let manager=false,seen=0,shadows=false,saveAs=false,keepAllow=false,complete=false,waiting=false,state='not-observed';
+      const anchors=[], queue=[document];
+      // TreeWalker avoids materializing an unbounded querySelectorAll; shadow roots are separately capped.
+      while(queue.length&&seen<3000) {
+        const walker=document.createTreeWalker(queue.shift(),NodeFilter.SHOW_ELEMENT);
+        let el;
+        while(seen<3000&&(el=walker.nextNode())) {
+          seen++;
+          if(el.shadowRoot){shadows=true;if(queue.length<64)queue.push(el.shadowRoot);}
+          if(managerTag(el))manager=true;
+          if(anchors.length>=16||!elementVisible(el))continue;
+          if(attrs(el).some(matches)||Array.prototype.slice.call(el.childNodes,0,24).some(n=>n.nodeType===Node.TEXT_NODE&&matches(n.nodeValue)))anchors.push(el);
         }
       }
-      return {downloadManagerPresent:manager,expectedDownloadPresent:found,expectedDownloadState:state};
+      const inspected=new Set();
+      for(const anchor of anchors){
+        // Prefer a semantic item; for stranger layouts use only bounded local ancestors.
+        const candidates=[];
+        for(let el=anchor;el&&candidates.length<5;el=parent(el)){
+          if(managerTag(el)||['body','html','main','section','ul','ol'].includes(el.localName)||['list','grid','table','tree'].includes(el.getAttribute('role')))break;
+          candidates.push(el);
+          if(rowTag(el)||['row','listitem'].includes(el.getAttribute('role'))||['li','tr'].includes(el.localName))break;
+        }
+        for(const row of candidates.reverse()){
+          if(inspected.has(row))break;
+          const flags={saveAs:false,keepAllow:false,complete:false,waiting:false};
+          const roots=[row];let rowSeen=0,otherFile=false;
+          while(roots.length&&rowSeen<96){
+            const top=roots.shift();
+            const walk=document.createTreeWalker(top,NodeFilter.SHOW_ELEMENT);
+            let el=top.nodeType===Node.ELEMENT_NODE?top:walk.nextNode();
+            for(;el&&rowSeen<96;el=walk.nextNode()){
+              rowSeen++;
+              if(el.shadowRoot&&roots.length<12)roots.push(el.shadowRoot);
+              if(!elementVisible(el))continue;
+              const own=Array.prototype.slice.call(el.childNodes,0,12).filter(n=>n.nodeType===Node.TEXT_NODE).map(n=>n.nodeValue).join(' ').slice(0,256).trim();
+              const labels=attrs(el).concat(own).filter(v=>typeof v==='string').map(v=>v.slice(0,256).trim());
+              if(labels.some(v=>/^[^\\/:*?"<>|\r\n]{1,180}\.[a-z0-9]{1,8}$/i.test(v)&&!matches(v)))otherFile=true;
+              if(el.matches(selector)){
+                flags.saveAs||=labels.some(v=>/^save as(?:[.…]+)?$/i.test(v));
+                flags.keepAllow||=labels.some(v=>/^(?:keep(?: anyway)?|allow(?: download)?)(?:[.…]+)?$/i.test(v));
+                for(const nested of Array.prototype.slice.call(el.children,0,6)){
+                  const label=(nested.textContent??'').slice(0,64).trim();
+                  if(elementVisible(nested)){flags.saveAs||=/^save as(?:[.…]+)?$/i.test(label);flags.keepAllow||=/^(?:keep(?: anyway)?|allow(?: download)?)(?:[.…]+)?$/i.test(label);}
+                }
+              }
+              flags.complete||=labels.some(v=>/^(?:complete|completed|download complete)$/i.test(v));
+              flags.waiting||=labels.some(v=>/^(?:pending|in progress|downloading(?:[.…]+)?|awaiting confirmation|waiting(?: for confirmation)?)$/i.test(v));
+            }
+          }
+          if(otherFile||rowSeen>=96)continue;
+          inspected.add(row);
+          const value=statusValue(row);
+          if(validStates.has(value)&&state==='not-observed')state=value;
+          saveAs||=flags.saveAs;keepAllow||=flags.keepAllow;
+          complete||=flags.complete||value==='COMPLETE';
+          waiting||=flags.waiting||['IN_PROGRESS','PENDING','PAUSED'].includes(value);
+          if(rowTag(row)||flags.saveAs||flags.keepAllow||flags.complete||flags.waiting||validStates.has(value))break;
+        }
+      }
+      const found=anchors.length>0;
+      if(found&&state==='not-observed')state=complete?'COMPLETE':waiting?'PENDING':'other';
+      return {downloadsPageReached,downloadManagerPresent:manager,expectedDownloadPresent:found,expectedDownloadState:state,
+        expectedDownloadVisible:found,expectedSaveAsVisible:saveAs,shadowTreeObserved:shadows,
+        downloadsPageHasExpectedFilename:found,downloadsPageHasSaveAs:saveAs,downloadsPageHasKeepAllow:keepAllow,
+        downloadsPageShowsComplete:complete,downloadsPageShowsPending:waiting};
     },filename);
   }catch{return missing;}
   finally{await p?.close().catch(()=>{});}
@@ -309,6 +418,9 @@ try{
   code=readInputCode(raw);
   assert(exportEvidence.one&&exportEvidence.trusted&&exportEvidence.active,'Expected one OS-triggered trusted Export activation');
   assert(!child.error&&child.status===0&&inputProof?.nativeSaveAs&&inputProof.heldMs>=2350,'Native signed Save As dialog hold and confirmation did not verify');
+  const same=inputProof.dialogOwnership==='same-process'&&inputProof.dialogPidRole==='browser-root'&&inputProof.dialogSubType==='none';
+  const broker=inputProof.dialogOwnership==='verified-broker'&&inputProof.dialogPidRole==='browser-utility'&&inputProof.dialogSubType==='util-win'&&inputProof.brokerValidated;
+  assert(same||broker,'Native dialog SHA receipt lacks signed browser ownership attestation');
   assert.equal(exportStatus,'prepared','Native Export did not report a prepared backup');
   phase='download-bytes';
   await until(async()=>await stat(nativeFile).then(s=>s.isFile()&&s.size>0&&s.size<65536).catch(()=>false),'Native Save As did not produce the bounded fixture file');
@@ -330,7 +442,9 @@ try{
   assert.equal(final.labels,1);
   assert.equal(final.options.pauseUntil,1234);
   const receipt={status:'PASS',mode:'native-'+brand+'-save-as',transport:'raw-cdp',testedSha,version,build,browser:brand,
-    negativePolicy:true,cancelUnchanged:true,exportStatus,keyboardExport:true,backupRoundtrip:true,delayedMs:inputProof.heldMs,nativeSaveAs:true,physicalWindows:false};
+    negativePolicy:true,cancelUnchanged:true,exportStatus,keyboardExport:true,backupRoundtrip:true,delayedMs:inputProof.heldMs,nativeSaveAs:true,
+    dialogOwnership:inputProof.dialogOwnership,dialogPidRole:inputProof.dialogPidRole,dialogSubType:inputProof.dialogSubType,
+    brokerValidated:inputProof.brokerValidated,physicalWindows:false};
   phase='receipt';
   await writeReceipt('',receipt);
   console.log(JSON.stringify(receipt));

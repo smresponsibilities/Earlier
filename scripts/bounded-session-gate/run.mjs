@@ -38,10 +38,10 @@ function fixtureRequest(req,res){
     res.writeHead(404).end();return;
   }
   const protectedRoute=['/login','/checkout'].includes(request.pathname)||req.headers.host.startsWith('localhost:');
-  const style=protectedRoute?'background:#ff00ff':'background:#007b86;animation:pattern 8s steps(1,end) infinite';
+  const pattern=protectedRoute?'body{background:#ff00ff}':
+    'body{background:linear-gradient(90deg,#111,#eee)}.variant-b body{background:linear-gradient(90deg,#eee,#111)}';
   res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'"});
-  res.end('<!doctype html><title>Earlier isolated session fixture</title><style>body,html{height:100%;margin:0}body{'+style+'}'+
-     '@keyframes pattern{0%{background:repeating-linear-gradient(90deg,#00444c 0 6%,#3abfa9 6% 12%)}50%{background:repeating-linear-gradient(135deg,#caefd6 0 9%,#004459 9% 18%)}}</style>');
+  res.end('<!doctype html><title>Earlier isolated session fixture</title><style>body,html{height:100%;margin:0}'+pattern+'</style>');
 }
 const fixture=createServer(fixtureRequest), crossFixture=createServer(fixtureRequest);
 crossFixture.on('clientError',(_error,socket)=>socket.destroy());
@@ -347,6 +347,17 @@ async function tracks(){
       audio:clips.flatMap(x=>x.getAudioTracks()).length,absent:false};
   });
 }
+async function videoHealth(){
+  const list=(await targets()).filter(t=>t.url===launched.origin+'/image-offscreen.html');
+  if(list.length!==1)return {documentPresent:false};
+  const page=await attach(list[0].targetId);
+  return call(page,()=>{
+    const v=document.querySelector('video');
+    const track=v?.srcObject instanceof MediaStream?v.srcObject.getVideoTracks()[0]:null;
+    return {documentPresent:true,videoPresent:!!v,readyState:v?.readyState??null,width:v?.videoWidth??null,
+      height:v?.videoHeight??null,paused:v?.paused??null,trackState:track?.readyState??null,muted:track?.muted??null};
+  });
+}
 async function monitorTargets(){
   for(const t of await targets()){
     if(!t.url.startsWith(launched.origin+'/')||monitored.has(t.targetId)||!['page','service_worker','background_page','other'].includes(t.type))continue;
@@ -596,7 +607,36 @@ try{
         visual.liveTextContrast>=4.5&&visual.stopTextContrast>=4.5,'live-popup-layout-or-contrast-'+scheme);
     }
     await endPopup(sameTab);
-    const positive=await until(vault,x=>x?.rows?.length>=2,'expected-at-least-two-real-app-frames',24000);
+    let positive;
+    try {
+      await until(()=>info(sameTab),x=>x?.focused&&x.visible,'benign-target-did-not-regain-focus');
+      const first=await until(vault,x=>x?.rows?.length===1,'no-initial-real-app-frame',15000);
+      verifyRows(first);
+      // The forced inverse luminance ramp is a deterministic nonduplicate;
+      // no CSS animation or compositor timing controls the change.
+      assert.equal(await call(sameTab,()=>{
+        const before=getComputedStyle(document.body).backgroundImage;
+        document.documentElement.classList.add('variant-b');
+        return getComputedStyle(document.body).backgroundImage!==before;
+      }),true,'benign-fixture-did-not-change');
+      positive=await until(vault,x=>x?.rows?.length>=2,'no-distinct-second-real-app-frame',15000);
+    } catch(error) {
+      result.positiveDiagnostic={
+        persistedRows:(await vault().catch(()=>null))?.rows.length??null,
+        targetFocus:await info(sameTab).catch(()=>null),
+        video:await videoHealth().catch(()=>null),
+      };
+      if(await info(sameTab).then(x=>x.focused&&x.visible).catch(()=>false)){
+        try{
+          const debugPopup=await openPopup(sameTab);
+          const s=await sessionStatus(debugPopup);
+          result.positiveDiagnostic.session={status:s?.status??null,reason:s?.reason??null,
+            frames:s?.frames??null,sampled:s?.sampled??null};
+          await endPopup(sameTab);
+        }catch{/* original failure stays authoritative */}
+      }
+      throw error;
+    }
     verifyRows(positive);
     await monitorTargets();
     assert(sawOffscreen,'no-offscreen-network-attribution');
@@ -619,13 +659,16 @@ try{
         await target.bringToFront();
       }
       const popup=await begin(target);
-      const before=sampledStatus(await sessionStatus(popup)), observedAt=performance.now();
+      const state=await sessionStatus(popup);
+      const before=sampledStatus(state);
+      assert(Number.isSafeInteger(state?.expiresAt),'actual-session-start-clock-unavailable');
+      const sessionStartedAt=state.expiresAt-600000;
       await endPopup(target);
       const persistedBefore=await vault();verifyRows(persistedBefore);
       // Deliberately change the target just before the first eligible sampling
       // boundary. Vary offsets; this tests the app, not browser internal buffers.
-      await wait(Math.max(0,4050+(i%5)*120-(performance.now()-observedAt)));
-      assert(performance.now()-observedAt<4780,'protected-transition-missed-pre-sample-window');
+      await wait(Math.max(0,4050+(i%5)*120-(Date.now()-sessionStartedAt)));
+      assert(Date.now()-sessionStartedAt<4780,'protected-transition-missed-pre-sample-window');
       if(kind==='tab-switch-login')await protectedTab.bringToFront();
       else await target.navigate(route(kind==='same-tab-login'?'login':kind==='same-tab-checkout'?'checkout':'article',
         kind==='excluded-host'?alternate:kind==='cross-origin'?crossOrigin:origin));

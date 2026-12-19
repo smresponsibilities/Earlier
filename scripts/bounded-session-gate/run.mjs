@@ -142,7 +142,12 @@ async function endPopup(parent){
   await until(popupTargets,x=>Array.isArray(x)&&x.length===0,'native-popup-did-not-close');
 }
 async function uiClick(page,label,region,requireNativePopup=false){
-  const point=await until(()=>call(page,(label,region,requireNativePopup)=>{
+  const binding='earlierGateClick_'+randomUUID().replaceAll('-','');
+  if(requireNativePopup){
+    await page.send('Runtime.enable');
+    await page.send('Runtime.addBinding',{name:binding});
+  }
+  const point=await until(()=>call(page,(label,region,requireNativePopup,binding)=>{
     const root=document.querySelector(region);
     if(!root||!document.hasFocus()||document.visibilityState!=='visible')return false;
     if(requireNativePopup&&
@@ -178,17 +183,28 @@ async function uiClick(page,label,region,requireNativePopup=false){
       if(!e.isTrusted||!node.contains(e.target))return;
       window.__boundedGateTrusted.trusted++;
       if(navigator.userActivation.isActive)window.__boundedGateTrusted.active++;
+      // Emit scalar evidence before production opens browser chrome, which can
+      // destroy or suspend the action popup and its JS fields immediately.
+      if(requireNativePopup)window[binding](JSON.stringify({
+        click:{...window.__boundedGateTrusted},keys:{...window.__boundedGateNativeKeys},
+        hasFocus:document.hasFocus(),visible:document.visibilityState==='visible',
+        armedStillFocused:document.activeElement===node,
+      }));
     }
     if(requireNativePopup)window.addEventListener('click',observeClick,{capture:true,signal:window.__boundedGateListeners.signal});
     else node.addEventListener('click',observeClick,{capture:true,once:true});
     return {x,y};
-  },label,region,requireNativePopup),Boolean,'verified-visible-control-missing-'+label);
+  },label,region,requireNativePopup,binding),Boolean,'verified-visible-control-missing-'+label);
+  let activationEvent;
   if(requireNativePopup){
     assert.equal(await call(page,()=>{
       const node=window.__boundedGateArmedNode;
       return document.hasFocus()&&document.visibilityState==='visible'&&document.activeElement===node&&
         node?.isConnected&&!node.disabled&&window.__boundedGateTrusted?.trusted===0;
     }),true,'native-control-focus-lost-before-os-key');
+    activationEvent=page.waitForEvent('Runtime.bindingCalled',{
+      predicate:event=>event.name===binding,timeout:9000,
+    }).then(event=>JSON.parse(event.payload)).catch(()=>null);
     const token=native('popup-enter');
     assert(token?.verifiedForegroundNativeEnter&&token.nativeInputEvents===2,'os-popup-control-input-not-attested');
   }else{
@@ -202,11 +218,20 @@ async function uiClick(page,label,region,requireNativePopup=false){
   }));
   let evidence;
   try {
-    evidence=await until(observed,v=>v?.click?.trusted===1&&v.click.active===1,'one-trusted-activated-click-not-seen');
-    if(requireNativePopup)assert(evidence.keys?.down===1&&evidence.keys.onControl===1&&evidence.keys.up<=1,'verified-native-popup-key-count');
+    evidence=requireNativePopup?await activationEvent:
+      await until(observed,v=>v?.click?.trusted===1&&v.click.active===1,'one-trusted-activated-click-not-seen');
+    assert(evidence?.click?.trusted===1&&evidence.click.active===1,'one-trusted-activated-click-not-seen');
+    if(requireNativePopup)assert(evidence.keys?.down===1&&evidence.keys.onControl===1&&evidence.keys.up<=1&&
+      evidence.hasFocus&&evidence.visible&&evidence.armedStillFocused,'verified-native-popup-key-count');
+    result.controlActivation={kind:requireNativePopup?'os-enter-scancode':'scoped-cdp-mouse',bindingEvidence:evidence};
   } catch(error){
-    result.controlActivation={kind:requireNativePopup?'os-enter-scancode':'scoped-cdp-mouse',observed:await observed().catch(()=>null)};
+    result.controlActivation={kind:requireNativePopup?'os-enter-scancode':'scoped-cdp-mouse',
+      bindingEvidence:evidence??null,observed:await observed().catch(()=>null),
+      originalPopupPresent:requireNativePopup?(await popupTargets().catch(()=>[])).some(t=>t.targetId===page.targetId):null,
+      optionalPermissionPresent:await permission().catch(()=>null)};
     throw error;
+  } finally {
+    if(requireNativePopup)await page.send('Runtime.removeBinding',{name:binding}).catch(()=>{});
   }
 
 }
@@ -229,6 +254,7 @@ async function begin(parent,{decision='grant',requirePrompt=false}={}){
     assert(proof?.nativeWarningAndTwoActions&&proof.exactPromptActionFocused&&proof.nativeDecisionKey,'browser-prompt-not-attested');
   }
   if(requirePrompt)result.nativeConsent=proof;
+  result.originalPopupSurvivedNativeDecision=(await popupTargets()).some(t=>t.targetId===popup.targetId);
   if(decision==='deny'){
     await until(()=>sessionText(popup),s=>typeof s==='string'&&s.includes('Permission not granted'),'denial-not-visible');
     assert.equal(await permission(),false);

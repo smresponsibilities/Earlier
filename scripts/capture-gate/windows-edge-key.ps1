@@ -18,6 +18,6 @@ $hwnd = [EarlierEdgeInput]::GetForegroundWindow()
 [void][EarlierEdgeInput]::GetWindowThreadProcessId($hwnd,[ref]$foregroundId)
 if ($hwnd -eq [IntPtr]::Zero -or $foregroundId -eq 0) { throw 'No foreground browser on the Windows test desktop.' }
 $foreground = Get-Process -Id $foregroundId
-if ($foreground.Path -ne $ExpectedBinary) { throw 'Foreground does not match the verified Edge executable.' }
+if ($foreground.Path -ne $ExpectedBinary) { throw 'Foreground does not match the verified browser executable.' }
 $sequence = switch ($Action) { open {'^+y'} save {' '} close {'{ESC}'} }
 [Windows.Forms.SendKeys]::SendWait($sequence)

@@ -165,16 +165,53 @@ foreach ($point in $candidates) {
 }
 Write-Host ("Firefox native input phase=save-target providerPoint={0} pointsExamined={1} ownedExactHit={2}" -f
   $providerPointAvailable,$tried.Count,($null -ne $selected))
-if ($null -eq $selected) { throw 'No on-screen point matched the exact Save control in the owned Firefox popup.' }
-$x = [int]$selected.X
-$y = [int]$selected.Y
-if (-not [EarlierFirefoxInput]::SetCursorPos($x,$y) -or
-    -not [EarlierFirefoxInput]::CursorMatches($x,$y) -or
-    -not (Test-SavePoint $x $y $save) -or
-    (OwnedForeground) -eq [IntPtr]::Zero) {
-  throw 'Firefox popup focus or the exact Save hit changed after cursor placement; no mouse input sent.'
+$inputMethod = $null
+if ($null -ne $selected) {
+  $x = [int]$selected.X
+  $y = [int]$selected.Y
+  if (-not [EarlierFirefoxInput]::SetCursorPos($x,$y) -or
+      -not [EarlierFirefoxInput]::CursorMatches($x,$y) -or
+      -not (Test-SavePoint $x $y $save) -or
+      (OwnedForeground) -eq [IntPtr]::Zero) {
+    throw 'Firefox popup focus or the exact Save hit changed after cursor placement; no mouse input sent.'
+  }
+  [EarlierFirefoxInput]::mouse_event(0x0002,0,0,0,[UIntPtr]::Zero)
+  [EarlierFirefoxInput]::mouse_event(0x0004,0,0,0,[UIntPtr]::Zero)
+  $inputMethod = 'mouse'
+} else {
+  # Provider focus is setup only. Do not invoke the accessibility action, do
+  # not Tab blindly, and never send a key unless this exact control owns it.
+  function Test-ExactSaveFocus($Control) {
+    if ((OwnedForeground) -eq [IntPtr]::Zero) { return $false }
+    try {
+      $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+      if (-not $focused -or -not $focused.Equals($Control)) { return $false }
+      $state = $Control.Current
+      return $state.HasKeyboardFocus -and $state.IsKeyboardFocusable -and
+        $state.IsEnabled -and -not $state.IsOffscreen -and
+        $state.Name -ceq 'Save current tab' -and
+        $state.ControlType -eq [System.Windows.Automation.ControlType]::Button
+    } catch [System.Windows.Automation.ElementNotAvailableException] { return $false }
+  }
+  if ((OwnedForeground) -eq [IntPtr]::Zero -or -not $save.Current.IsKeyboardFocusable -or
+      -not $save.Current.IsEnabled -or $save.Current.IsOffscreen) {
+    Write-Host 'Firefox native input phase=keyboard-focus eligible=False'
+    throw 'Owned Save control was not eligible for keyboard focus; no input sent.'
+  }
+  try {
+    $save.SetFocus()
+  } catch {
+    Write-Host 'Firefox native input phase=keyboard-focus providerFocusAccepted=False'
+    throw 'Firefox accessibility provider could not focus the exact Save control; no input sent.'
+  }
+  Write-Host 'Firefox native input phase=keyboard-focus providerFocusAccepted=True'
+  [void](Wait-Condition { Test-ExactSaveFocus $save } 'Exact Firefox Save control never acquired keyboard focus; no input sent.')
+  if (-not (Test-ExactSaveFocus $save)) {
+    throw 'Firefox lost exact Save keyboard focus before native activation; no input sent.'
+  }
+  [Windows.Forms.SendKeys]::SendWait(' ')
+  $inputMethod = 'keyboard'
 }
-[EarlierFirefoxInput]::mouse_event(0x0002,0,0,0,[UIntPtr]::Zero)
-[EarlierFirefoxInput]::mouse_event(0x0004,0,0,0,[UIntPtr]::Zero)
 [void](Wait-Condition { @(Find-Visible $ExpectedStatus $false).Count -ge 1 } 'Native Firefox popup did not expose the expected terminal Save status.')
 if ((OwnedForeground) -ne [IntPtr]::Zero) { [Windows.Forms.SendKeys]::SendWait('{ESC}') }
+Write-Output ('earlier-native-save-input='+$inputMethod)

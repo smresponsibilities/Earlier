@@ -129,6 +129,35 @@ async function verifyNativeDownloadPrompt(context) {
   } finally { await settings.close(); }
 }
 
+async function observeNativeDownload(context) {
+  const page=await context.newPage();
+  try {
+    await page.goto('edge://downloads/all',{waitUntil:'domcontentloaded',timeout:4500});
+    await delay(400);
+    return await page.evaluate(()=>{
+      const pending=[document];
+      let downloadManagerPresent=false,expectedDownloadPresent=false,expectedDownloadState='not-observed',seen=0;
+      while(pending.length&&seen<5000){
+        for(const el of pending.shift().querySelectorAll('*')){
+          if(++seen>=5000)break;
+          if(el.shadowRoot)pending.push(el.shadowRoot);
+          if(el.localName==='downloads-manager')downloadManagerPresent=true;
+          if(el.localName!=='downloads-item')continue;
+          const data=el.data??el.item??{};
+          const title=[data.fileName,data.filePath,el.shadowRoot?.textContent].some(v=>typeof v==='string'&&v.includes('earlier-metadata-v1.json'));
+          if(!title)continue;
+          expectedDownloadPresent=true;
+          const state=String(data.state??'').toUpperCase();
+          expectedDownloadState=['COMPLETE','IN_PROGRESS','INTERRUPTED','CANCELLED','PAUSED'].includes(state)?state:'other';
+        }
+      }
+      return {downloadManagerPresent,expectedDownloadPresent,expectedDownloadState};
+    });
+  } catch {
+    return {downloadManagerPresent:false,expectedDownloadPresent:false,expectedDownloadState:'unavailable'};
+  } finally { await page.close().catch(()=>{}); }
+}
+
 async function checkBackup(context,origin,version,executablePath){
   const p=await context.newPage();
   await p.goto(origin+'/rewind.html');
@@ -206,6 +235,15 @@ async function checkBackup(context,origin,version,executablePath){
   if(nativeSaveAs) {
     nativeFile=join(downloads,'earlier-metadata-v1.json');
     await p.bringToFront();
+    await exportButton.evaluate(node=>{
+      globalThis.earlierFixtureExportEvidence={count:0,trusted:false,active:false};
+      node.addEventListener('click',event=>{
+        const evidence=globalThis.earlierFixtureExportEvidence;
+        evidence.count++;
+        evidence.trusted=event.isTrusted;
+        evidence.active=navigator.userActivation?.isActive===true;
+      },{capture:true,once:true});
+    });
     await exportButton.focus();
     assert.equal(await exportButton.evaluate(node=>document.hasFocus()&&document.activeElement===node),true);
     // DOM focus is setup only. The PowerShell helper sends both real Windows keys,
@@ -217,18 +255,25 @@ async function checkBackup(context,origin,version,executablePath){
     // Child errors can contain paths and classic console text. Only emit bounded,
     // controlled evidence codes/booleans from the helper, never raw output.
     const proofLine=(nativeInput.stdout??'').split(/\r?\n/).filter(line=>line.trim().startsWith('{')).at(-1);
+    const exportEvidence=await p.evaluate(()=>globalThis.earlierFixtureExportEvidence);
     let inputProof;
     try { inputProof=JSON.parse(proofLine??'null'); } catch { /* invalid receipt fails below */ }
     if(nativeInput.error||nativeInput.status!==0||!inputProof?.nativeSaveAs) {
       const allowedCodes=new Set(['auto-saved','dialog-not-observed','native-window-unavailable','native-input-failed']);
       const code=allowedCodes.has(inputProof?.code)?inputProof.code:'native-input-failed';
-      console.error(JSON.stringify({phase:'native-save-as',code,flyoutFilename:inputProof?.flyoutFilename===true,
+      const observed=await observeNativeDownload(context);
+      console.error(JSON.stringify({phase:'native-save-as',code,exportClickObserved:exportEvidence?.count===1,
+        exportTrusted:exportEvidence?.trusted===true,exportUserActive:exportEvidence?.active===true,
+        expectedFixtureFileExists:await stat(nativeFile).then(s=>s.isFile()).catch(()=>false),...observed,flyoutFilename:inputProof?.flyoutFilename===true,
         flyoutSaveAs:inputProof?.flyoutSaveAs===true,signedForeground:inputProof?.signedForeground===true,
-        ownedNativeDialogSeen:inputProof?.ownedNativeDialogSeen===true}));
+        ownedNativeDialogSeen:inputProof?.ownedNativeDialogSeen===true,
+        sameProcessDialogCount:Math.min(20,Number(inputProof?.sameProcessDialogCount)||0),
+        foregroundKind:['edge-window','dialog-save-as','dialog-other','other','none'].includes(inputProof?.foregroundKind)?inputProof.foregroundKind:'other'}));
       throw new Error('Native signed Edge Save As did not verify: '+code);
     }
+    assert(exportEvidence?.count===1&&exportEvidence.trusted&&exportEvidence.active,'Trusted native export action was not observed');
     delayedMs=inputProof.heldMs;
-    assert(inputProof.nativeSaveAs&&delayedMs>2200,'Native dialog was not proven to remain open');
+    assert(inputProof.nativeSaveAs&&delayedMs>=2350,'Native dialog was not proven to remain open');
     const deadline=Date.now()+8000;
     while(Date.now()<deadline) {
       try { if ((await stat(nativeFile)).size>0) break; } catch(error) { if(error.code!=='ENOENT')throw error; }

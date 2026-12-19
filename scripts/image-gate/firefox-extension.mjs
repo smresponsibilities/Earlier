@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -146,17 +146,25 @@ try {
     // UI Automation uses the native .NET Framework assemblies. Do not let
     // the job's PowerShell 7 module path leak into Windows PowerShell 5.
     const frameworkPowerShell=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0');
-    execFileSync(join(frameworkPowerShell,'powershell.exe'),[
+    const helper=spawnSync(join(frameworkPowerShell,'powershell.exe'),[
       '-STA','-NoProfile','-NonInteractive','-File',fileURLToPath(new URL('../capture-gate/windows-firefox-action.ps1',import.meta.url)),
       '-BrowserPid',String(child.pid),'-BrowserExecutable',executable,'-ProfileDirectory',profile,'-ExpectedStatus',status,'-Scenario',deny?'denial':'positive',
-    ],{stdio:'inherit',timeout:45_000,env:{...process.env,PSModulePath:join(frameworkPowerShell,'Modules')}});
+    ],{stdio:['ignore','pipe','inherit'],encoding:'utf8',timeout:50_000,env:{...process.env,PSModulePath:join(frameworkPowerShell,'Modules')}});
+    const nativeOutput=helper.stdout??'';
+    for(const line of nativeOutput.split(/\r?\n/)){
+      if(/^Firefox native input phase=/.test(line)) console.log(line);
+    }
+    assert.equal(helper.status,0,'Windows native Firefox input helper failed');
+    const transport=[...nativeOutput.matchAll(/^earlier-native-save-input=(mouse|keyboard)\r?$/gm)];
+    assert.equal(transport.length,1,'Missing or ambiguous Firefox native input transport evidence');
+    const nativeInput='os-shortcut-and-'+transport[0][1];
     const rows=JSON.parse(await evalIn(setup,'new Promise((resolve,reject)=>{const req=indexedDB.open("earlier-vault-v1");req.onerror=()=>reject(req.error);req.onsuccess=()=>{const db=req.result;const r=db.transaction("frames").objectStore("frames").getAll();r.onsuccess=()=>{db.close();resolve(JSON.stringify(r.result.map(({url,bytes})=>({url,bytes}))));};r.onerror=()=>{db.close();reject(r.error);};};})'));
     assert.equal(rows.length,deny?0:1);
     if(!deny){
       assert.equal(rows[0].url,site+'/','Persist only the local fixture origin');
       assert(rows[0].bytes>0,'Positive fixture has no saved pixels');
     }
-    const report={engine:'signed-mozilla-firefox',nativeInput:'os-shortcut-and-mouse',scenario:deny?'policy-denial':'query-anchor-save',durableRows:rows.length,preClickProtectedPage:deny,inlineThumbnailEvidence:'not-checked',testedSha,temporarilyInstalledTestManifest:true,physicalWindows:false};
+    const report={engine:'signed-mozilla-firefox',nativeInput,scenario:deny?'policy-denial':'query-anchor-save',durableRows:rows.length,preClickProtectedPage:deny,inlineThumbnailEvidence:'not-checked',testedSha,temporarilyInstalledTestManifest:true,physicalWindows:false};
     await writeFile(join(receiptDirectory,report.scenario+'.json'),JSON.stringify(report,null,2)+'\n',{flag:'wx'});
     console.log(JSON.stringify(report));
     await command('webExtension.uninstall',{extension:addonId});

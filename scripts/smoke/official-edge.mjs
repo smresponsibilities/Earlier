@@ -19,7 +19,7 @@ export async function launchWithBrowserOwnedDownloads(chromium,profile,options) 
   const manifest=JSON.parse(await readFile(new URL('../../.test-tools/node_modules/playwright/package.json',import.meta.url),'utf8'));
   assert.equal(manifest.version,'1.58.2','Browser-owned Download protocol seam must be re-reviewed when Playwright changes');
   assert.equal(typeof chromium._channel?.launchPersistentContext,'function','Pinned Playwright launcher protocol unavailable');
-  const {acceptDownloads:unused,viewport,...raw}=options;
+  const {acceptDownloads:_unused,viewport,...raw}=options;
   const result=await chromium._channel.launchPersistentContext({...raw,userDataDir:profile,timeout:30000,
     noDefaultViewport:viewport===null,acceptDownloads:'internal-browser-default'});
   const context=result.context?._object;

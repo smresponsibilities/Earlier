@@ -73,17 +73,27 @@ do {
     exit 1
   }
   if (-not $usedBrowserFlyout -and (Get-WindowProcess $dialog) -eq $ownerPid) {
-    $root=[Windows.Automation.AutomationElement]::FromHandle($dialog)
-    $nodes=$root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
     $filename=[IO.Path]::GetFileName($ExpectedFile)
-    $fixture=@($nodes | Where-Object { $_.Current.Name -like "*$filename*" -and -not $_.Current.IsOffscreen -and (Test-BrowserChrome $_ $ownerPid) })
-    $saveAs=@($nodes | Where-Object { $_.Current.Name -match '^Save as(?:\.\.\.|…)?$' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and -not $_.Current.IsOffscreen -and (Test-BrowserChrome $_ $ownerPid) })
-    $filenameSeen=$filenameSeen -or $fixture.Count -gt 0
-    $saveAsButtonSeen=$saveAsButtonSeen -or $saveAs.Count -gt 0
-    if ($fixture.Count -gt 0 -and $saveAs.Count -eq 1) {
-      $saveAs[0].SetFocus()
+    $candidateControls=[Collections.Generic.List[Windows.Automation.AutomationElement]]::new()
+    $browserWindows=@($dialog)+@([EarlierSaveDialog]::VisibleWindows() | Where-Object { $_ -ne $dialog -and (Get-WindowProcess $_) -eq $ownerPid })
+    foreach($hwnd in ($browserWindows | Select-Object -First 12)) {
+      try {
+        $root=[Windows.Automation.AutomationElement]::FromHandle($hwnd)
+        $nodes=$root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+        $fixture=@($nodes | Where-Object { $_.Current.Name -like "*$filename*" -and -not $_.Current.IsOffscreen -and (Test-BrowserChrome $_ $ownerPid) })
+        $saveAs=@($nodes | Where-Object { $_.Current.Name -match '^Save as(?:\.\.\.|…)?$' -and $_.Current.ControlType -in @([Windows.Automation.ControlType]::Button,[Windows.Automation.ControlType]::MenuItem) -and -not $_.Current.IsOffscreen -and $_.Current.IsEnabled -and (Test-BrowserChrome $_ $ownerPid) })
+        $filenameSeen=$filenameSeen -or $fixture.Count -gt 0
+        $saveAsButtonSeen=$saveAsButtonSeen -or $saveAs.Count -gt 0
+        if($fixture.Count -gt 0 -and $saveAs.Count -eq 1 -and -not ($candidateControls | Where-Object {$_.Equals($saveAs[0])})) {
+          $candidateControls.Add($saveAs[0])
+        }
+      } catch [Windows.Automation.ElementNotAvailableException] { continue }
+    }
+    if ($candidateControls.Count -eq 1) {
+      $target=$candidateControls[0]
+      $target.SetFocus()
       $focused=[Windows.Automation.AutomationElement]::FocusedElement
-      if (-not $saveAs[0].Equals($focused) -or -not (Test-BrowserChrome $focused $ownerPid) -or (Get-WindowProcess ([EarlierSaveDialog]::GetForegroundWindow())) -ne $ownerPid) { throw 'Could not verify native browser Save as focus.' }
+      if (-not $target.Equals($focused) -or -not (Test-BrowserChrome $focused $ownerPid) -or (Get-WindowProcess ([EarlierSaveDialog]::GetForegroundWindow())) -ne $ownerPid) { throw 'Could not verify native browser Save as focus.' }
       $usedBrowserFlyout=$true
       [Windows.Forms.SendKeys]::SendWait('{ENTER}')
     }
@@ -92,7 +102,18 @@ do {
 } while ([DateTime]::UtcNow -lt $deadline)
 if ($ownedDialogs.Count -ne 1 -or $dialog -ne $ownedDialogs[0] -or -not (Is-ExpectedSaveDialog $dialog $ownerPid)) {
   $current=Get-WindowProcess ([EarlierSaveDialog]::GetForegroundWindow())
-  @{nativeSaveAs=$false;code='dialog-not-observed';flyoutFilename=$filenameSeen;flyoutSaveAs=$saveAsButtonSeen;usedBrowserFlyout=$usedBrowserFlyout;ownedNativeDialogSeen=$ownedNativeDialogSeen;signedForeground=($current -eq $ownerPid)} | ConvertTo-Json -Compress
+  $foreground=[EarlierSaveDialog]::GetForegroundWindow()
+  $foregroundClass=[Text.StringBuilder]::new(128)
+  [void][EarlierSaveDialog]::GetClassName($foreground,$foregroundClass,$foregroundClass.Capacity)
+  $foregroundKind=if($foreground -eq [IntPtr]::Zero){'none'}elseif(Is-ExpectedSaveDialog $foreground $ownerPid){'dialog-save-as'}elseif($foregroundClass.ToString() -ceq '#32770'){'dialog-other'}elseif($current -eq $ownerPid){'edge-window'}else{'other'}
+  $sameProcessDialogCount=0
+  foreach($handle in [EarlierSaveDialog]::VisibleWindows()){
+    if ((Get-WindowProcess $handle) -ne $ownerPid) { continue }
+    $kind=[Text.StringBuilder]::new(128)
+    [void][EarlierSaveDialog]::GetClassName($handle,$kind,$kind.Capacity)
+    if($kind.ToString() -ceq '#32770'){$sameProcessDialogCount++}
+  }
+  @{nativeSaveAs=$false;code='dialog-not-observed';sameProcessDialogCount=$sameProcessDialogCount;foregroundKind=$foregroundKind;flyoutFilename=$filenameSeen;flyoutSaveAs=$saveAsButtonSeen;usedBrowserFlyout=$usedBrowserFlyout;ownedNativeDialogSeen=$ownedNativeDialogSeen;signedForeground=($current -eq $ownerPid)} | ConvertTo-Json -Compress
   exit 1
 }
 $clock=[Diagnostics.Stopwatch]::StartNew()

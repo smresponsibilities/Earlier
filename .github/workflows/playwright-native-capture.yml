@@ -273,7 +273,7 @@ jobs:
             $count = if ($scenario -ceq 'query-anchor-save') { 1 } else { 0 }
             $record = Get-Content -Raw -LiteralPath (Join-Path $env:EARLIER_FIREFOX_RECEIPT_DIRECTORY "$scenario.json") | ConvertFrom-Json
             if ($record.testedSha -cne $env:EARLIER_EXPECTED_SHA -or $record.engine -cne 'signed-mozilla-firefox' -or
-                $record.scenario -cne $scenario -or $record.nativeInput -cne 'os-shortcut-and-mouse' -or
+                $record.scenario -cne $scenario -or $record.nativeInput -cnotin @('os-shortcut-and-mouse','os-shortcut-and-keyboard') -or
                 $record.durableRows -ne $count -or $record.physicalWindows -ne $false -or
                 $record.preClickProtectedPage -ne ($scenario -ceq 'policy-denial') -or
                 $record.inlineThumbnailEvidence -cne 'not-checked' -or

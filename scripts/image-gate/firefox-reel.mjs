@@ -38,7 +38,7 @@ function fixture(action) {
         const id='ff-reel-'+i, file='frame-00000000-0000-4000-8000-00000000000'+i;
         const w=await (await dir.getFileHandle(file,{create:true})).createWritable();
         await w.write(image); await w.close();
-        frames.push({id,file,day,ts:ts+i*1000,bytes:image.size,segment:'ff-reel',domain:'fixture.test',url:'https://fixture.test',source:'browser'});
+        frames.push({id,file,day,ts:ts+i*1000,bytes:image.size,segment:'ff-reel',domain:'fixture.test',url:'https://fixture.test/',source:'browser'});
       }
       await new Promise((resolve,reject)=>{
         const tx=db.transaction(['frames','segments'],'readwrite');
@@ -93,11 +93,54 @@ export async function verifyFirefoxReel({command, context, rewind, downloads, wh
   assert.equal(Object.keys(before.files).length,3);
   await nav();
   assert.deepEqual(await model('read'),before,'Firefox synthetic reel fixtures changed across the Overview reload');
+  // Exercise the same public Day control a user can use after setup. Firefox
+  // gave one populated Day option but zero cards during its initial render;
+  // verify that option really represents the seeded civil date and re-request
+  // the view through the control, not by mutating internal component state.
+  const dayFacts=await poll(()=>evaluate(`(async()=>{
+    const picker=document.querySelector('select[aria-label="Day"]');
+    if(!picker||!picker.options.length)return null;
+    const read=req=>new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+    const db=await read(indexedDB.open('earlier-vault-v1'));
+    try{
+      const items=await read(db.transaction('frames').objectStore('frames').getAll());
+      if(items.length!==3)return {rows:items.length};
+      const first=items[0],d=new Date(first.ts);
+      const expected=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+      const [year,month,day]=expected.split('-').map(Number);
+      const lower=+new Date(year,month-1,day),upper=+new Date(year,month-1,day+1);
+      const index=db.transaction('frames').objectStore('frames').index('by_day_ts');
+      const ranged=await read(index.getAll(IDBKeyRange.bound([first.day,lower],[first.day,upper],false,true)));
+      return {rows:items.length,rangeRows:ranged.length,fixtureOriginOnly:items.every(x=>x.url==='https://fixture.test/'),
+        selectedMatches:picker.value===expected, optionMatches:[...picker.options].filter(o=>o.value===expected).length,
+        emptySearch:document.querySelector('input[type=search]')?.value==='',
+        pinnedFilter:document.querySelector('.toolbar input[type=checkbox]')?.checked??null,
+        beforeCards:document.querySelectorAll('button.card').length,
+        fixtureDay:expected};
+    }finally{db.close();}
+  })()`),Boolean,'Firefox Overview Day control did not load');
+  const {fixtureDay,...diagnostic}=dayFacts;
+  console.log(JSON.stringify({firefoxOverviewDay:diagnostic}));
+  assert.equal(dayFacts.rows,3);
+  assert.equal(dayFacts.rangeRows,3,'Firefox by-day index cannot read all committed fixture rows');
+  assert.equal(dayFacts.fixtureOriginOnly,true);
+  assert.equal(dayFacts.optionMatches,1,'Firefox Overview does not offer the exact seeded civil day');
+  assert.equal(dayFacts.emptySearch,true,'Firefox Overview did not start with empty search');
+  assert.equal(dayFacts.pinnedFilter,false,'Firefox Overview started filtered');
+  const selectFixtureDay=()=>poll(()=>evaluate(`(()=>{
+    const picker=document.querySelector('select[aria-label="Day"]');
+    if(!picker||!Array.from(picker.options).some(o=>o.value===${JSON.stringify(fixtureDay)}))return false;
+    picker.value=${JSON.stringify(fixtureDay)};
+    picker.dispatchEvent(new Event('change',{bubbles:true}));
+    return true;
+  })()`),Boolean,'Firefox Overview Day picker action unavailable');
+  await selectFixtureDay();
   try{await click("e=>e.classList.contains('card')");}
   catch(error){
     const facts=await evaluate(`({
       dayOptions:document.querySelectorAll('select[aria-label="Day"] option').length,
       cards:document.querySelectorAll('button.card').length,
+      ribbonButtons:document.querySelectorAll('[aria-label="Day ribbon"] button').length,
       storageOpening:document.body.textContent.includes('Opening local storage'),
       noSavedMoments:document.body.textContent.includes('No saved moments yet.'),
       noMatches:document.body.textContent.includes('No matching segments.'),
@@ -134,6 +177,7 @@ export async function verifyFirefoxReel({command, context, rewind, downloads, wh
   const existingDownloads=(await readdir(downloads)).sort();
   // Reload and reacquire the button to distinguish the new failure from any prior status.
   await nav();
+  await selectFixtureDay();
   await click("e=>e.classList.contains('card')");
   await exportReel();
   await poll(status,s=>s===refused,'Missing input did not fail closed');

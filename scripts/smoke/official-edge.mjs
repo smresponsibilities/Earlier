@@ -8,7 +8,7 @@ import { join } from 'node:path';
 const denied = /(?:Extensions\.loadUnpacked.*(?:wasn't found|method not found)|(?:disabled|disallowed) by (?:enterprise )?policy|does not have permission to invoke this method)/i;
 export const unavailableEdgeApi = message => denied.test(message);
 
-export async function launchOfficialEdge(chromium, profile, dist) {
+export async function launchOfficialEdge(chromium, profile, dist, options = {}) {
   assert.equal(process.platform,'win32','Official Edge smoke is a hosted Windows test');
   const roots=[process.env['ProgramFiles(x86)'],process.env.ProgramFiles,process.env.ProgramW6432].filter(Boolean);
   let executablePath;
@@ -32,8 +32,10 @@ export async function launchOfficialEdge(chromium, profile, dist) {
   try {
     context=await chromium.launchPersistentContext(profile,{
       executablePath,acceptDownloads:true,ignoreDefaultArgs:['--disable-extensions'],
+      ...(options.native ? {headless:false,viewport:null} : {}),
       // Playwright connects over its built-in remote-debugging pipe.
-      args:['--enable-unsafe-extension-debugging','--no-first-run','--no-default-browser-check'],
+      args:['--enable-unsafe-extension-debugging','--no-first-run','--no-default-browser-check',
+        ...(options.native ? ['--start-maximized','--remote-debugging-port=0'] : [])],
     });
     const browser=context.browser();
     assert(browser,'Could not open the CDP browser session for official Edge');
@@ -51,7 +53,7 @@ export async function launchOfficialEdge(chromium, profile, dist) {
     }
     assert.match(id,/^[a-p]{32}$/,'Official Edge returned an invalid extension ID');
     await session.detach();
-    return {context,origin:'chrome-extension://'+id,version:identity.version};
+    return {context,origin:'chrome-extension://'+id,version:identity.version,executablePath};
   } catch(error) {
     await session?.detach().catch(()=>{});
     await context?.close().catch(()=>{});

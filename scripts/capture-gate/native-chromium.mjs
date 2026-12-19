@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { launchOfficialEdge } from '../smoke/official-edge.mjs';
 import { createFixture } from '../smoke/windows-fixture-server.mjs';
 
 const { chromium } = await import(new URL('../../.test-tools/node_modules/playwright/index.mjs', import.meta.url).href);
@@ -14,6 +15,9 @@ const profile = join(scratch, 'profile');
 const server = createFixture();
 const alternate = createFixture();
 const statusSelector = '.manual-save [role="status"]';
+const officialEdge = process.env.EARLIER_NATIVE_SIGNED_EDGE === '1';
+assert(!officialEdge || process.platform === 'win32','Signed Edge gate needs Windows');
+let edge;
 const denialOnly = process.env.EARLIER_NATIVE_DENIAL_ONLY === '1';
 const visuals = denialOnly ? undefined : process.env.EARLIER_VISUAL_DIR;
 const dpr = Number(process.env.EARLIER_NATIVE_DPR ?? '1');
@@ -102,7 +106,15 @@ async function pressNativeSave(session, expression) {
   osKey('space');
 }
 
-const osKey = key => execFileSync('xdotool', ['key','--clearmodifiers',key], {timeout:3000});
+const osKey = key => {
+  if (!officialEdge) return execFileSync('xdotool', ['key','--clearmodifiers',key], {timeout:3000});
+  assert(edge?.executablePath,'Signed Edge path unavailable');
+  const action = {'ctrl+shift+y':'open',space:'save',Escape:'close'}[key];
+  assert(action,'Unexpected Windows fixture key');
+  return execFileSync('pwsh.exe',['-STA','-NoProfile','-File',
+    fileURLToPath(new URL('./windows-edge-key.ps1',import.meta.url)),
+    '-Action',action,'-ExpectedBinary',edge.executablePath],{timeout:15000,windowsHide:true});
+};
 const popupUrl = id => 'chrome-extension://' + id + '/popup.html';
 async function popupTargets(id) {
   return (await cdp('Target.getTargets')).targetInfos.filter(t => t.url === popupUrl(id));
@@ -189,7 +201,7 @@ async function attempt(page, id, url, options = {}) {
 }
 
 try {
-  const built = fileURLToPath(new URL('../../apps/extension/.output/chrome-mv3/', import.meta.url));
+  const built = fileURLToPath(new URL('../../apps/extension/.output/' + (officialEdge ? 'edge-mv3/' : 'chrome-mv3/'), import.meta.url));
   await cp(built, extension, {recursive:true});
   const manifestPath = join(extension, 'manifest.json');
   const manifest = JSON.parse(await readFile(manifestPath,'utf8'));
@@ -202,7 +214,11 @@ try {
   const simpleUrl = 'http://127.0.0.1:' + server.address().port;
   await new Promise((resolve,reject) => { alternate.once('error',reject); alternate.listen(0,'127.0.0.1',resolve); });
   const secondUrl = 'http://127.0.0.1:' + alternate.address().port;
-  context = await chromium.launchPersistentContext(profile, {
+  if (officialEdge) {
+    edge = await launchOfficialEdge(chromium,profile,extension,{native:true});
+    assert(!edge.blocked,edge.blocked);
+  }
+  context = edge?.context ?? await chromium.launchPersistentContext(profile, {
     headless:false,
     colorScheme:theme,
     viewport:null,
@@ -230,7 +246,8 @@ try {
 
   const worker = context.serviceWorkers().find(w => w.url().startsWith('chrome-extension://')) ??
     await context.waitForEvent('serviceworker', {predicate:w => w.url().startsWith('chrome-extension://'),timeout:12000});
-  const id = new URL(worker.url()).hostname;
+  const id = edge ? new URL(edge.origin).hostname : new URL(worker.url()).hostname;
+  if (edge) assert.equal(new URL(worker.url()).hostname,id,'Edge worker and signed installed ID must match');
   const setup = context.pages().find(p => p.url().endsWith('/welcome.html')) ?? await context.newPage();
   await setup.goto('chrome-extension://' + id + '/welcome.html');
   await setup.getByRole('heading',{name:'Find the moment you remember.'}).waitFor();
@@ -286,7 +303,7 @@ try {
     await setup.locator('details.storage summary').click();
     await shot(setup,'08-storage');
   }
-  if (!denialOnly && !dprOnly) {
+  if (!denialOnly && !dprOnly && !officialEdge) {
     // Keep the original single-save screenshots stable; subsequent actions still
     // use the real toolbar and an isolated loopback-only fixture.
     await sleep(1600); // Chromium and the extension both rate-limit captures.
@@ -344,7 +361,12 @@ try {
   }));
   if (denialOnly) {
     assert.equal(saved.length,0,'A genuine trusted Login action must persist zero rows');
-    console.log(JSON.stringify({nativeChromeAction:'keyboard-shortcut',playwright:true,theme,scenario:'policy-denial',durableRows:saved.length,sensitiveDenied:true,fixtureDpr:dpr,physicalWindows:false}));
+    console.log(JSON.stringify({nativeChromeAction:'keyboard-shortcut',playwright:true,theme,engine:officialEdge?'signed-microsoft-edge':'playwright-chromium',version:edge?.version,hostedWindows:officialEdge,scenario:'policy-denial',durableRows:saved.length,sensitiveDenied:true,fixtureDpr:dpr,physicalWindows:false}));
+  } else if (officialEdge) {
+    assert.equal(saved.length,1,'Exactly one real Windows Edge action must persist');
+    assert.equal(saved[0].url,simpleUrl+'/','Only the fixture origin may persist');
+    assert(saved[0].bytes > 0,'Saved Edge fixture frame must have pixels');
+    console.log(JSON.stringify({engine:'signed-microsoft-edge',version:edge.version,hostedWindows:true,nativeInput:'OS-keyboard',scenario:'query-anchor-save',durableRows:saved.length,localPopupThumbnail:true,physicalWindows:false}));
   } else if (dprOnly) {
     assert.equal(dpr,2,'This lane must render the fixture at exactly 2×');
     assert.equal(saved.length,1,'One real action must write exactly one frame');

@@ -10,6 +10,7 @@ on:
       - 'scripts/active-tab-probe/**'
       - 'apps/demo-site/**'
       - 'scripts/smoke/windows-fixture-server.mjs'
+      - 'scripts/smoke/official-edge.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
 permissions:
@@ -141,3 +142,27 @@ jobs:
           name: earlier-windows-native-input-probe
           path: ${{ runner.temp }}/earlier-input-probe
           if-no-files-found: warn
+
+  windows-signed-edge-native-capture:
+    needs: windows-native-input-feasibility
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:edge
+      - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2
+      - name: Signed Edge native Save with benign query and fragment
+        env:
+          EARLIER_NATIVE_SIGNED_EDGE: '1'
+        run: node scripts/capture-gate/native-chromium.mjs
+      - name: Signed Edge native sensitive-page denial on a clean profile
+        env:
+          EARLIER_NATIVE_SIGNED_EDGE: '1'
+          EARLIER_NATIVE_DENIAL_ONLY: '1'
+        run: node scripts/capture-gate/native-chromium.mjs

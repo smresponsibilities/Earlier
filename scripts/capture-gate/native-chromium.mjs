@@ -91,17 +91,15 @@ async function evaluate(session, expression) {
   return r.result.value;
 }
 
-async function click(session, expression) {
-  const coords = await evaluate(session, `(() => {
+async function pressNativeSave(session, expression) {
+  const focused = await evaluate(session, `(() => {
     const node = ${expression};
-    if (!node || node.disabled) return null;
-    const rect = node.getBoundingClientRect();
-    return rect.width && rect.height ? {x:rect.x + rect.width / 2,y:rect.y + rect.height / 2} : null;
+    if (!node || node.disabled || !node.getClientRects().length || !document.hasFocus()) return false;
+    node.focus();
+    return document.activeElement === node && document.hasFocus();
   })()`);
-  assert(coords, 'The expected native popup control was not enabled and visible');
-  const position = {...coords,button:'left',clickCount:1};
-  await cdp('Input.dispatchMouseEvent', {type:'mousePressed',...position}, session);
-  await cdp('Input.dispatchMouseEvent', {type:'mouseReleased',...position}, session);
+  assert.equal(focused,true,'The native popup Save button must own focus before keyboard input');
+  osKey('space');
 }
 
 const osKey = key => execFileSync('xdotool', ['key','--clearmodifiers',key], {timeout:3000});
@@ -172,13 +170,13 @@ async function attempt(page, id, url, options = {}) {
     ]);
     await until(() => evaluate(popup,'self.earlierBackgroundObserved === true'),'No real background navigation observed');
   } else {
-    await click(popup,save);
+    await pressNativeSave(popup,save);
   }
   const s = await until(() => evaluate(popup, `(() => {
     const value = document.querySelector(${JSON.stringify(statusSelector)})?.textContent?.trim();
     return value && value !== 'Checking the visible tab…' ? value : '';
   })()`), 'Trusted click did not produce a final capture status.');
-  if (options.article && visuals && s === 'Screenshot saved in this browser.') {
+  if (options.article && s === 'Screenshot saved in this browser.') {
     await until(() => evaluate(popup, "document.querySelector('.manual-save canvas:not([hidden])') !== null"),'Real local preview never appeared');
     await popupShot(popup,'02-popup-saved');
   }
@@ -281,6 +279,9 @@ try {
   } else {
     await setup.locator('button.card').first().click();
     await setup.getByRole('button',{name:'Delete selected screenshot'}).waitFor();
+    const current = setup.getByRole('group',{name:'Day ribbon'}).locator('button[aria-current="true"]');
+    await current.waitFor();
+    assert.equal(await current.count(),1,'Exactly one ribbon segment must be marked current');
     await shot(setup,'07-overview');
     await setup.locator('details.storage summary').click();
     await shot(setup,'08-storage');

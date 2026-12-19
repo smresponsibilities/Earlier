@@ -83,6 +83,22 @@ try {
     await page.goto(local+'/');
     await page.locator('main').waitFor();
     await check(page,'demo',theme,[390,1440]);
+    const contrast = await page.locator('.sample svg').evaluate(svg => {
+      const read = node => {
+        const channels = getComputedStyle(node).fill.match(/\d+/g)?.map(Number);
+        if (channels?.length !== 3) throw new Error('Expected an opaque sRGB stage color');
+        const [r,g,b] = channels.map(value => {
+          const s = value / 255;
+          return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const bg = read(svg.querySelector('rect[height="258"]'));
+      const ratio = l => (Math.max(l,bg) + 0.05) / (Math.min(l,bg) + 0.05);
+      return {title:ratio(read(svg.querySelector('text[y="120"]'))),accent:ratio(read(svg.querySelector('text[y="84"]')))};
+    });
+    rows.push({surface:'demo-stage-svg',theme,contrast});
+    if (contrast.accent < 4.5 || contrast.title < 4.5) violations.push({surface:'demo-stage-svg',theme,rule:'text-contrast',contrast});
     await context.close();
   }
 } finally {

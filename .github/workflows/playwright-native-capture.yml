@@ -124,3 +124,20 @@ jobs:
           path: ${{ runner.temp }}/earlier-packaged-visual
           if-no-files-found: warn
           retention-days: 14
+  windows-native-input-feasibility:
+    name: Hosted Windows native input feasibility (not browser acceptance)
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Test an owned synthetic desktop control
+        shell: pwsh
+        run: pwsh -STA -NoProfile -File scripts/capture-gate/windows-input-probe.ps1 -ArtifactDirectory "$env:RUNNER_TEMP/earlier-input-probe"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: earlier-windows-native-input-probe
+          path: ${{ runner.temp }}/earlier-input-probe
+          if-no-files-found: warn

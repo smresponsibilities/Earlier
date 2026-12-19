@@ -62,9 +62,15 @@ function sanitizedInput(raw) {
     sameProcessDialogCount:safeCount(raw.sameProcessDialogCount),anySessionDialogCount:safeCount(raw.anySessionDialogCount),
     sameProcessWindowClasses:Array.isArray(raw.sameProcessWindowClasses)?raw.sameProcessWindowClasses.filter(x=>classes.has(x)).slice(0,8):[],
     foregroundKind:kinds.has(raw.foregroundKind)?raw.foregroundKind:'other',
+    guiFocus:typeof raw.guiFocus==='boolean'?raw.guiFocus:null,
+    nativeDialogs:Array.isArray(raw.nativeDialogs)?raw.nativeDialogs.filter(x=>x&&typeof x==='object').slice(0,8).map(x=>({
+      titleClass:x.titleClass==='save-as'?'save-as':'other',
+      ownerChainReachesExpectedBrowser:x.ownerChainReachesExpectedBrowser===true,
+      processClass:['expected-browser','other-browser','explorer','other'].includes(x.processClass)?x.processClass:'other',
+    })):[],
   };
 }
-const readInputCode=raw=>new Set(['auto-saved','dialog-not-observed','native-window-unavailable','native-input-failed','native-helper-error']).has(raw?.code)
+const readInputCode=raw=>new Set(['auto-saved','dialog-not-observed','native-window-unavailable','native-input-failed','native-helper-error','export-gui-focus-not-verified','export-scancode-not-sent','foreground-owner-mismatch','foreground-changed-before-export','native-dialog-already-present','native-dialog-changed-during-hold','native-dialog-changed-before-confirm','auto-saved-during-hold','auto-saved-before-confirm','flyout-scancode-not-sent','dialog-scancode-not-sent']).has(raw?.code)
   ?raw.code:'native-input-failed';
 
 async function observeSettings() {
@@ -243,20 +249,25 @@ try{
   await until(readyLabel,'Imported label and pin not visible in Overview');
   phase='trusted-export-handoff';
   await page.bringToFront();
-  assert(await invoke(page,()=>{
+  assert(await invoke(page,async overview=>{
     const buttons=[...document.querySelectorAll('details.storage button')].filter(b=>b.textContent.trim()==='Export metadata backup'&&!b.disabled&&b.getClientRects().length);
     if(buttons.length!==1||!document.hasFocus()||document.visibilityState!=='visible')return false;
     const button=buttons[0];
-    globalThis.earlierNativeBackupExport={count:0,trusted:false,active:false};
+    const state=globalThis.earlierNativeBackupExport={count:0,trusted:false,active:false,keydown:0,keyup:0,buttonBlur:0,windowBlur:0};
+    for(const type of ['keydown','keyup']) window.addEventListener(type,event=>{if(event.isTrusted&&event.key==='Enter')state[type]++;},true);
+    button.addEventListener('blur',()=>state.buttonBlur++);
+    window.addEventListener('blur',()=>state.windowBlur++);
     button.addEventListener('click',event=>{
       const state=globalThis.earlierNativeBackupExport;
       state.count++;
       state.trusted=event.isTrusted;
       state.active=navigator.userActivation?.isActive===true;
     },{capture:true});
-    button.focus();
-    return document.activeElement===button&&document.hasFocus();
-  }),'Exact Export button did not hold focus');
+    button.scrollIntoView({block:'center'});
+    button.focus({preventScroll:true});
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    return location.href===overview&&document.activeElement===button&&document.hasFocus()&&document.visibilityState==='visible';
+  },overview),'Exact Export button did not hold focus');
   assert(!(await hasNativeFile()),'Disposable Save As target exists before Export');
   const child=spawnSync('pwsh.exe',['-STA','-NoProfile','-NonInteractive','-File',
     fileURLToPath(new URL('./windows-save-as.ps1',import.meta.url)),
@@ -267,7 +278,9 @@ try{
   try{raw=JSON.parse((child.stdout??'').split(/\r?\n/).filter(line=>line.trim().startsWith('{')).at(-1)??'null');}catch{/* missing helper proof fails closed */}
   inputProof=sanitizedInput(raw);
   const seen=await invoke(page,()=>globalThis.earlierNativeBackupExport??null).catch(()=>null);
-  exportEvidence={one:seen?.count===1,trusted:seen?.trusted===true,active:seen?.active===true};
+  const count=key=>Number.isSafeInteger(seen?.[key])&&seen[key]>=0?Math.min(seen[key],20):0;
+  exportEvidence={one:seen?.count===1,trusted:seen?.trusted===true,active:seen?.active===true,
+    keydown:count('keydown'),keyup:count('keyup'),buttonBlur:count('buttonBlur'),windowBlur:count('windowBlur')};
   exportStatus=await invoke(page,()=>{
     const values=[...document.querySelectorAll('[role="status"]')].map(el=>el.textContent.trim());
     if(values.includes('Metadata backup prepared.'))return 'prepared';
@@ -311,7 +324,7 @@ try{
       :phase==='trusted-export-handoff'?code:'fixture-failed';
   const download=nativeStage&&browser?await observeDownload():null;
   const diagnostic={status:'FAIL',testedSha,transport:'raw-cdp',browser:brand,version,phase,code:classified,
-    expectedFixtureFileExists:actualFile,exportEvidence,exportStatus,settings,inputProof,download,nativeSaveAs:false,physicalWindows:false};
+    expectedFixtureFileExists:actualFile,exportEvidence,exportStatus,settings,inputProof,nativeHelperCode:inputProof?code:null,download,nativeSaveAs:false,physicalWindows:false};
   await writeReceipt('-diagnostic',diagnostic);
   console.error(JSON.stringify(diagnostic));
   process.exitCode=1;

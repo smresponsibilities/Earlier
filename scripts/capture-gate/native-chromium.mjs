@@ -61,7 +61,8 @@ async function popupShot(popup,name) {
   await evaluate(popup,'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
   // The native OS popup fades in separately from CSS and Svelte painting.
   await sleep(250);
-  assert.equal(await evaluate(popup,'document.hasFocus() && document.visibilityState === "visible"'),true);
+  assert.equal(await evaluate(popup,'document.hasFocus() && document.visibilityState === "visible"'),true,
+    'Native popup lost focus before the ' + name + ' compositor image.');
   assert.equal(await evaluate(popup,'document.body.getBoundingClientRect().width'),360,'Native action width must stay at 360 CSS px');
   desktopShot(name);
 }
@@ -123,7 +124,7 @@ const popupUrl = id => 'chrome-extension://' + id + '/popup.html';
 async function popupTargets(id) {
   return (await cdp('Target.getTargets')).targetInfos.filter(t => t.url === popupUrl(id));
 }
-async function openPopup(page, id) {
+async function openPopup(page, id, readyVisual) {
   for (let opening = 0; opening < 3; opening++) {
     await page.bringToFront();
     await page.waitForFunction(() => document.hasFocus(), { timeout: 5000 });
@@ -136,14 +137,28 @@ async function openPopup(page, id) {
     try {
       await until(() => evaluate(sessionId, "document.hasFocus() && document.visibilityState === 'visible'"),
         'The test display did not hand OS focus to the native popup.', 650);
+      if (readyVisual) await popupShot(sessionId,'01-popup-ready');
       return sessionId;
     } catch (error) {
-      if (error.message !== 'The test display did not hand OS focus to the native popup.' || opening === 2) throw error;
+      const focusFailed=error.message==='The test display did not hand OS focus to the native popup.';
+      const preSaveVisualLostFocus=!signedWindows&&readyVisual&&error.message==='Native popup lost focus before the 01-popup-ready compositor image.';
+      if ((!focusFailed&&!preSaveVisualLostFocus)||opening===2) throw error;
       // A retry is permitted only before the first trusted Save click. Do
       // not emulate focus, replay a denied Save, or accept a focus failure
       // as proof that login policy ran. Every actual Save runs only once.
       console.log('Native test display did not focus the action before any Save. Reopening the real toolbar action.');
       osKey('Escape');
+      // An unfocused X11 popup may not receive the Escape. Move focus to the
+      // already-attested fixture tab and require the old native target to die
+      // before sending another OS shortcut. Never retry after a Save click.
+      if (!signedWindows && (await popupTargets(id)).length) {
+        await page.bringToFront();
+        const changed = await page.evaluate(() => document.hasFocus());
+        if (changed && (await popupTargets(id)).length) {
+          const position = await page.evaluate(() => ({x: Math.floor(innerWidth / 2), y: Math.floor(innerHeight / 2)}));
+          await page.mouse.click(position.x,position.y);
+        }
+      }
       await until(async () => !(await popupTargets(id)).length,'Unfocused popup did not close.');
     }
   }
@@ -159,7 +174,7 @@ async function attempt(page, id, url, options = {}) {
     assert.equal(page.url(),url + '?tab=1#section-2');
   }
   assert.equal(await page.evaluate(() => window.devicePixelRatio), dpr, 'Fixture must actually render at the requested DPR');
-  const popup = await openPopup(page, id);
+  const popup = await openPopup(page, id, Boolean(options.article&&visuals));
   if (url.endsWith('/login')) {
     try {
       await until(() => evaluate(popup, 'document.querySelector("#popup-status")?.dataset.mode === "restricted"'),
@@ -173,7 +188,6 @@ async function attempt(page, id, url, options = {}) {
     }
   }
   if (options.article) {
-    await popupShot(popup,'01-popup-ready');
     const fixtureBackgroundId = await evaluate(popup, '(async () => (await chrome.tabs.create({active:false,url:"about:blank"})).id)()');
     assert(Number.isInteger(fixtureBackgroundId));
     await evaluate(popup, `(() => {

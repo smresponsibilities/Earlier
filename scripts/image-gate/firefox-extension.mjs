@@ -235,22 +235,17 @@ try {
   const settings=JSON.parse(await evaluate(setup,"browser.storage.local.get('earlier-privacy-v1').then(r=>JSON.stringify(r['earlier-privacy-v1']))"));
   assert.deepEqual(settings,{onboardingCompleted:true,captureEnabled:false,retentionDays:30,excludedDomains:['private.example']});
   assert.equal(await evaluate(setup,"browser.permissions.contains({permissions:['history']})"),false);
-  const testing=initial===setup?(await command('browsingContext.create',{type:'tab'})).context:initial;
-  // Separate positive visibility control; no network access is granted to the
-  // packaged extension. Observe one real HTTP(S) request from an ordinary tab.
-  neutral=testing;
+  // Reuse the browser-opened Welcome tab as the addon test context. A
+  // headless Firefox BiDi "activate" can time out even on an ordinary tab.
+  // Keep the neutral visibility control in a separate disposable context.
+  const testing=setup;
+  neutral=initial===setup?(await command('browsingContext.create',{type:'tab',background:true})).context:initial;
   server=createFixture();
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
   await command('browsingContext.navigate',{context:neutral,url:'http://127.0.0.1:'+server.address().port+'/article',wait:'complete'});
   assert(positiveNetworkRequests.length>0,'Firefox BiDi missed the ordinary request positive control');
-  // Activate while this is still an ordinary synthetic document. Firefox's
-  // BiDi does not necessarily support activating a privileged addon page.
-  await command('browsingContext.activate',{context:testing});
-  await poll(()=>evaluate(testing,"document.visibilityState==='visible'"),'Firefox synthetic test tab never became visible');
-  extensionContexts.add(testing);
   await command('browsingContext.navigate',{context:testing,url:origin+'/popup.html',wait:'complete'});
-  await poll(()=>evaluate(testing,"document.visibilityState==='visible'"),'Firefox packaged addon tab did not stay visible');
   const x=await command('script.evaluate',{target:{context:testing},awaitPromise:true,expression:`(async()=>{
     const canvas=document.createElement('canvas'); canvas.width=96; canvas.height=64;
     const p=canvas.getContext('2d'); p.fillStyle='#7392bb'; p.fillRect(0,0,96,64);

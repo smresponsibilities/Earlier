@@ -160,17 +160,27 @@ async function uiClick(page,label,region,requireNativePopup=false){
     window.__boundedGateTrusted={trusted:0,active:0};
     if(requireNativePopup){
       window.__boundedGateArmedNode=node;
-      window.__boundedGateNativeKeys={down:0,up:0};
+      window.__boundedGateListeners?.abort();
+      window.__boundedGateListeners=new AbortController();
+      window.__boundedGateNativeKeys={down:0,up:0,onControl:0};
+      // Record before product listeners request consent or hide the focused button.
+      // Enter's native click may be dispatched on keydown and transfer focus before keyup.
       for(const [eventType,field] of [['keydown','down'],['keyup','up']]){
-        node.addEventListener(eventType,event=>{
-          if(event.isTrusted&&event.code==='Space'&&!event.repeat)window.__boundedGateNativeKeys[field]++;
-        },{once:true,capture:true});
+        window.addEventListener(eventType,event=>{
+          if(event.isTrusted&&event.code==='Enter'&&!event.repeat){
+            window.__boundedGateNativeKeys[field]++;
+            if(field==='down'&&event.target===node)window.__boundedGateNativeKeys.onControl++;
+          }
+        },{capture:true,signal:window.__boundedGateListeners.signal});
       }
     }
-    node.addEventListener('click',e=>{
-      if(e.isTrusted)window.__boundedGateTrusted.trusted++;
-      if(e.isTrusted&&navigator.userActivation.isActive)window.__boundedGateTrusted.active++;
-    },{capture:true,once:true});
+    function observeClick(e){
+      if(!e.isTrusted||!node.contains(e.target))return;
+      window.__boundedGateTrusted.trusted++;
+      if(navigator.userActivation.isActive)window.__boundedGateTrusted.active++;
+    }
+    if(requireNativePopup)window.addEventListener('click',observeClick,{capture:true,signal:window.__boundedGateListeners.signal});
+    else node.addEventListener('click',observeClick,{capture:true,once:true});
     return {x,y};
   },label,region,requireNativePopup),Boolean,'verified-visible-control-missing-'+label);
   if(requireNativePopup){
@@ -179,14 +189,25 @@ async function uiClick(page,label,region,requireNativePopup=false){
       return document.hasFocus()&&document.visibilityState==='visible'&&document.activeElement===node&&
         node?.isConnected&&!node.disabled&&window.__boundedGateTrusted?.trusted===0;
     }),true,'native-control-focus-lost-before-os-key');
-    assert.equal(native('popup-space')?.verifiedForegroundNativeSpace,true,'os-popup-control-input-not-attested');
+    const token=native('popup-enter');
+    assert(token?.verifiedForegroundNativeEnter&&token.nativeInputEvents===2,'os-popup-control-input-not-attested');
   }else{
     await page.send('Input.dispatchMouseEvent',{...point,type:'mousePressed',button:'left',buttons:1,clickCount:1});
     await page.send('Input.dispatchMouseEvent',{...point,type:'mouseReleased',button:'left',buttons:0,clickCount:1});
   }
-  const evidence=await until(()=>page.evaluate('window.__boundedGateTrusted'),v=>v?.trusted===1&&v.active===1,'one-trusted-activated-click-not-seen');
-  assert.deepEqual(evidence,{trusted:1,active:1});
-  if(requireNativePopup)assert.deepEqual(await page.evaluate('window.__boundedGateNativeKeys'),{down:1,up:1},'verified-native-popup-key-count');
+  const observed=()=>call(page,()=>({
+    click:window.__boundedGateTrusted??null,keys:window.__boundedGateNativeKeys??null,
+    hasFocus:document.hasFocus(),visible:document.visibilityState==='visible',
+    armedStillFocused:!!window.__boundedGateArmedNode&&document.activeElement===window.__boundedGateArmedNode,
+  }));
+  let evidence;
+  try {
+    evidence=await until(observed,v=>v?.click?.trusted===1&&v.click.active===1,'one-trusted-activated-click-not-seen');
+    if(requireNativePopup)assert(evidence.keys?.down===1&&evidence.keys.onControl===1&&evidence.keys.up<=1,'verified-native-popup-key-count');
+  } catch(error){
+    result.controlActivation={kind:requireNativePopup?'os-enter-scancode':'scoped-cdp-mouse',observed:await observed().catch(()=>null)};
+    throw error;
+  }
 
 }
 const sessionText=page=>call(page,()=>document.querySelector('#popup-foreground-session')?.textContent??'');

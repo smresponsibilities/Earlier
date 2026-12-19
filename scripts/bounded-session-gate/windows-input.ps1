@@ -2,7 +2,7 @@ param(
   [Parameter(Mandatory)][int]$ExpectedPid,
   [Parameter(Mandatory)][string]$ExpectedBinary,
   [Parameter(Mandatory)][ValidateSet('chrome','edge')][string]$Engine,
-  [Parameter(Mandatory)][ValidateSet('deny','grant','toolbar','close','popup-space')][string]$Mode,
+  [Parameter(Mandatory)][ValidateSet('deny','grant','toolbar','close','popup-enter')][string]$Mode,
   [string]$MeasuredWarningJson = '[]'
 )
 $ErrorActionPreference = 'Stop'
@@ -15,6 +15,22 @@ public static class EarlierSessionInput {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32.dll")] private static extern uint SendInput(uint n, Input[] inputs, int size);
+  [StructLayout(LayoutKind.Sequential)] private struct Keyboard { public ushort vk, scan; public uint flags, time; public UIntPtr extra; }
+  [StructLayout(LayoutKind.Sequential)] private struct Mouse { public int x, y; public uint data, flags, time; public UIntPtr extra; }
+  [StructLayout(LayoutKind.Explicit)] private struct InputUnion {
+    [FieldOffset(0)] public Keyboard keyboard;
+    [FieldOffset(0)] public Mouse mouse;
+  }
+  [StructLayout(LayoutKind.Sequential)] private struct Input { public uint kind; public InputUnion data; }
+  public static uint SendEnter(IntPtr hwnd) {
+    if (GetForegroundWindow() != hwnd) return 0;
+    var events = new Input[2];
+    events[0].kind = events[1].kind = 1;
+    events[0].data.keyboard = new Keyboard{scan=0x1c,flags=0x0008};
+    events[1].data.keyboard = new Keyboard{scan=0x1c,flags=0x0008|0x0002};
+    return SendInput(2,events,Marshal.SizeOf(typeof(Input)));
+  }
   private delegate bool Callback(IntPtr hwnd, IntPtr param);
   [DllImport("user32.dll")] private static extern bool EnumWindows(Callback fn, IntPtr param);
   public static IntPtr[] SameOwnerWindows(uint pid, IntPtr ownerRoot) {
@@ -47,15 +63,16 @@ $buttonType = [System.Windows.Automation.ControlType]::Button
 $hwnd = Get-ExactForeground
 $script:SeenExactForeground = $false
 $script:SeenExactWarning = $false
-if ($Mode -in @('toolbar','close','popup-space')) {
+if ($Mode -in @('toolbar','close','popup-enter')) {
   if ($hwnd -eq [IntPtr]::Zero) { throw 'host-consent:foreground-not-test-pid' }
   if ((Get-ExactForeground) -ne $hwnd) { throw 'host-consent:foreground-changed-before-toolbar' }
-  if ($Mode -eq 'popup-space') {
+  if ($Mode -eq 'popup-enter') {
     # Node has already attested the uniquely focused visible button in the
     # real action popup. This native helper re-attests that its signed browser
     # still owns the foreground before sending one keyboard activation.
-    [Windows.Forms.SendKeys]::SendWait(' ')
-    [pscustomobject]@{verifiedForegroundNativeSpace=$true}|ConvertTo-Json -Compress
+    $sent = [EarlierSessionInput]::SendEnter($hwnd)
+    if ($sent -ne 2) { throw 'host-consent:popup-enter-not-delivered' }
+    [pscustomobject]@{verifiedForegroundNativeEnter=$true;nativeInputEvents=$sent}|ConvertTo-Json -Compress
   } else {
     [Windows.Forms.SendKeys]::SendWait($(if ($Mode -eq 'close') {'{ESC}'} else {'^+y'}))
   }

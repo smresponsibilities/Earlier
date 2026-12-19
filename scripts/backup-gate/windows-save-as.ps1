@@ -293,6 +293,131 @@ function Get-EdgeSecondaryWindowFacts([int]$BrowserPid,[IntPtr]$Primary,[string]
   return @{probeAvailable=$true;windowScanCapped=$facts.Count -lt $windows.Count;windows=@($facts.ToArray())}
 }
 
+# Edge's download UI can be in a deep secondary native widget. Search by
+# exact action name, then prove the same fixture in its local neighborhood.
+$script:edgeHandoff=@{fixtureMatched=$false;saveAsMatched=$false;ambiguous=$false;invoked=$false;verifiedSecondaryRoot=$false}
+function Test-OwnedEdgeSecondary([IntPtr]$Window,[IntPtr]$Primary,[uint32]$RootPid) {
+  if($Window -eq [IntPtr]::Zero -or $Window -eq $Primary -or
+     -not [EarlierSaveDialog]::IsWindowVisible($Window) -or (Get-WindowProcess $Window) -ne $RootPid -or
+     -not (Test-ExactRootOwner $Window $Primary $RootPid)){return $false}
+  $kind=[Text.StringBuilder]::new(128)
+  [void][EarlierSaveDialog]::GetClassName($Window,$kind,$kind.Capacity)
+  return $kind.ToString() -cmatch '^Chrome_WidgetWin_[0-9]+$'
+}
+function Get-EdgeChromeLineage($Element,$Root,[IntPtr]$Window,[uint32]$RootPid) {
+  $ancestors=[Collections.Generic.List[Windows.Automation.AutomationElement]]::new()
+  $walker=[Windows.Automation.TreeWalker]::RawViewWalker
+  for($depth=0; $Element -and $depth -lt 96; $depth++){
+    $state=$Element.Current
+    if($state.ProcessId -ne $RootPid -or $state.ControlType -eq [Windows.Automation.ControlType]::Document){return $null}
+    if($Element.Equals($Root)){
+      if([IntPtr]$state.NativeWindowHandle -eq $Window){return ,$ancestors.ToArray()}
+      return $null
+    }
+    $ancestors.Add($Element)
+    $Element=$walker.GetParent($Element)
+  }
+  return $null
+}
+function Test-EdgeFixtureNode($Node,[uint32]$RootPid,[string]$FixtureToken) {
+  $state=$Node.Current
+  if($state.ProcessId -ne $RootPid -or $state.IsOffscreen -or
+     $state.ControlType -eq [Windows.Automation.ControlType]::Document){return $false}
+  foreach($text in @($state.Name,$state.HelpText)){
+    if($text -and [regex]::IsMatch($text,$FixtureToken,[Text.RegularExpressions.RegexOptions]::IgnoreCase)){return $true}
+  }
+  if($state.ControlType -in @([Windows.Automation.ControlType]::Edit,[Windows.Automation.ControlType]::Text,[Windows.Automation.ControlType]::ListItem)){
+    $value=$null
+    if($Node.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value) -and
+       $value.Current.Value -and [regex]::IsMatch($value.Current.Value,$FixtureToken,[Text.RegularExpressions.RegexOptions]::IgnoreCase)){return $true}
+  }
+  return $false
+}
+function Test-EdgeFixtureNeighborhood($Lineage,[uint32]$RootPid,[string]$FixtureToken,$Clock) {
+  $target=$Lineage[0]
+  if(Test-EdgeFixtureNode $target $RootPid $FixtureToken){return $true}
+  $walker=[Windows.Automation.TreeWalker]::RawViewWalker
+  for($up=1; $up -lt $Lineage.Count -and $up -le 4 -and $Clock.ElapsedMilliseconds -lt 900; $up++){
+    $group=$Lineage[$up]
+    if($group.Current.ControlType -notin @([Windows.Automation.ControlType]::Group,[Windows.Automation.ControlType]::ListItem,
+        [Windows.Automation.ControlType]::Pane,[Windows.Automation.ControlType]::Menu)){continue}
+    $queue=[Collections.Generic.Queue[object]]::new()
+    $queue.Enqueue(@{Element=$group;Depth=0})
+    $visited=0
+    while($queue.Count -gt 0 -and $visited -lt 48 -and $Clock.ElapsedMilliseconds -lt 900){
+      $item=$queue.Dequeue()
+      $visited++
+      $state=$item.Element.Current
+      if($state.ProcessId -ne $RootPid -or $state.ControlType -eq [Windows.Automation.ControlType]::Document -or
+         $state.ControlType -eq [Windows.Automation.ControlType]::Window){continue}
+      if(-not $item.Element.Equals($target) -and (Test-EdgeFixtureNode $item.Element $RootPid $FixtureToken)){return $true}
+      if($item.Depth -ge 4){continue}
+      $child=$walker.GetFirstChild($item.Element)
+      while($child -and ($visited+$queue.Count) -lt 48 -and $Clock.ElapsedMilliseconds -lt 900){
+        $queue.Enqueue(@{Element=$child;Depth=$item.Depth+1})
+        $child=$walker.GetNextSibling($child)
+      }
+    }
+  }
+  return $false
+}
+function Get-EdgeSecondarySaveAction([IntPtr]$Primary,[uint32]$RootPid,[string]$FixtureFile) {
+  $filename=[IO.Path]::GetFileName($FixtureFile)
+  if([string]::IsNullOrEmpty($filename)){return $null}
+  # Explicit names only, including contextual names that contain this exact filename.
+  $names=@('Save as','Save as...','Save as…',("Save as "+$filename),("Save as: "+$filename),("Save as "+[char]34+$filename+[char]34))
+  $token='(?<![\p{L}\p{N}._-])'+[regex]::Escape($filename)+'(?![\p{L}\p{N}._-])'
+  $ae=[Windows.Automation.AutomationElement]
+  [Windows.Automation.Condition[]]$conditions=@($names | ForEach-Object{
+    [Windows.Automation.PropertyCondition]::new($ae::NameProperty,$_ ,[Windows.Automation.PropertyConditionFlags]::IgnoreCase)
+  })
+  $nameFilter=[Windows.Automation.OrCondition]::new($conditions)
+  $windows=@([EarlierSaveDialog]::VisibleWindows() | Where-Object {Test-OwnedEdgeSecondary $_ $Primary $RootPid})
+  if($windows.Count -gt 8){$script:edgeHandoff.ambiguous=$true;return $null}
+  $clock=[Diagnostics.Stopwatch]::StartNew()
+  $targets=[Collections.Generic.List[object]]::new()
+  foreach($hwnd in $windows){
+    if($clock.ElapsedMilliseconds -ge 900){return $null}
+    try{
+      $root=[Windows.Automation.AutomationElement]::FromHandle($hwnd)
+      if(-not $root -or [IntPtr]$root.Current.NativeWindowHandle -ne $hwnd -or $root.Current.ProcessId -ne $RootPid){continue}
+      $script:edgeHandoff.verifiedSecondaryRoot=$true
+      $nodes=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$nameFilter)
+      if($nodes.Count -gt 16){$script:edgeHandoff.ambiguous=$true;return $null}
+      foreach($node in $nodes){
+        if($clock.ElapsedMilliseconds -ge 900){return $null}
+        $s=$node.Current
+        if($s.Name -notin $names -or $s.IsOffscreen -or -not $s.IsEnabled -or
+           $s.ControlType -notin @([Windows.Automation.ControlType]::Button,[Windows.Automation.ControlType]::MenuItem,
+             [Windows.Automation.ControlType]::SplitButton)){continue}
+        $lineage=Get-EdgeChromeLineage $node $root $hwnd $RootPid
+        if($null -eq $lineage -or $lineage.Count -lt 1){continue}
+        $script:edgeHandoff.saveAsMatched=$true
+        if(-not (Test-EdgeFixtureNeighborhood $lineage $RootPid $token $clock)){continue}
+        $script:edgeHandoff.fixtureMatched=$true
+        if(-not ($targets | Where-Object {$_.Control.Equals($node)})){
+          $targets.Add(@{Control=$node;Root=$root;Hwnd=$hwnd;Name=$s.Name;Token=$token})
+        }
+      }
+    }catch [Windows.Automation.ElementNotAvailableException]{return $null}
+  }
+  if($targets.Count -gt 1){$script:edgeHandoff.ambiguous=$true;return $null}
+  if($targets.Count -eq 1){return $targets[0]}
+  return $null
+}
+function Test-EdgeFocusedSaveAction($Action,[IntPtr]$Primary,[uint32]$RootPid) {
+  try{
+    if(-not (Test-OwnedEdgeSecondary $Action.Hwnd $Primary $RootPid)){return $false}
+    $focus=[Windows.Automation.AutomationElement]::FocusedElement
+    if(-not $focus -or -not $focus.Equals($Action.Control)){return $false}
+    $state=$focus.Current
+    if($state.Name -cne $Action.Name -or -not $state.IsEnabled -or $state.IsOffscreen -or -not $state.HasKeyboardFocus){return $false}
+    $lineage=Get-EdgeChromeLineage $focus $Action.Root $Action.Hwnd $RootPid
+    if($null -eq $lineage -or $lineage.Count -lt 1){return $false}
+    return (Test-EdgeFixtureNeighborhood $lineage $RootPid $Action.Token ([Diagnostics.Stopwatch]::StartNew()))
+  }catch [Windows.Automation.ElementNotAvailableException]{return $false}
+}
+
 function Write-NativeResult([hashtable]$Result) {
   $Result.brokerProof=$script:brokerProof
   $Result.browser=$Browser
@@ -300,6 +425,7 @@ function Write-NativeResult([hashtable]$Result) {
     $Result[$entry.Key]=$entry.Value
   }
   if($Browser -ceq 'Edge'){
+    $Result.edgeHandoff=$script:edgeHandoff
     try {
       $Result.edgeSecondaryUia=Get-EdgeSecondaryWindowFacts $ExpectedPid ([IntPtr]$parent) $ExpectedFile
     }catch{
@@ -380,6 +506,7 @@ if(-not [EarlierSaveDialog]::SendEnter($parent)){
 }
 $deadline=[DateTime]::UtcNow.AddSeconds(12)
 $usedBrowserFlyout=$false
+$edgeScan=[Diagnostics.Stopwatch]::StartNew()
 $rootStart=$owner.StartTime.ToUniversalTime()
 $verifiedBroker=$null
 $brokerAttestationAttempted=$false
@@ -412,7 +539,34 @@ do {
     Write-NativeResult @{nativeSaveAs=$false;code='auto-saved';flyoutFilename=$filenameSeen;flyoutSaveAs=$saveAsButtonSeen;signedForeground=((Get-WindowProcess $dialog) -eq $ownerPid)}
     exit 1
   }
-  if (-not $usedBrowserFlyout -and (Get-WindowProcess $dialog) -eq $ownerPid) {
+  if (-not $usedBrowserFlyout -and $Browser -ceq 'Edge' -and (Get-WindowProcess $dialog) -eq $ownerPid -and
+      $edgeScan.ElapsedMilliseconds -ge 250 -and -not $script:edgeHandoff.ambiguous) {
+    $edgeScan.Restart()
+    $action=Get-EdgeSecondarySaveAction $parent $ownerPid $ExpectedFile
+    $filenameSeen=$filenameSeen -or $script:edgeHandoff.fixtureMatched
+    $saveAsButtonSeen=$saveAsButtonSeen -or $script:edgeHandoff.saveAsMatched
+    if($action){
+      try{$action.Control.SetFocus()}catch{
+        Write-NativeResult @{nativeSaveAs=$false;code='edge-save-as-focus-not-verified'}
+        exit 1
+      }
+      if(-not (Test-EdgeFocusedSaveAction $action $parent $ownerPid)){
+        Write-NativeResult @{nativeSaveAs=$false;code='edge-save-as-focus-not-verified'}
+        exit 1
+      }
+      $flyoutWindow=[EarlierSaveDialog]::GetForegroundWindow()
+      if($flyoutWindow -ne $action.Hwnd -and $flyoutWindow -ne $parent){
+        Write-NativeResult @{nativeSaveAs=$false;code='edge-save-as-foreground-not-owned'}
+        exit 1
+      }
+      if(-not [EarlierSaveDialog]::SendEnter($flyoutWindow)){
+        Write-NativeResult @{nativeSaveAs=$false;code='flyout-scancode-not-sent'}
+        exit 1
+      }
+      $script:edgeHandoff.invoked=$true
+      $usedBrowserFlyout=$true
+    }
+  } elseif (-not $usedBrowserFlyout -and $Browser -ceq 'Chrome' -and (Get-WindowProcess $dialog) -eq $ownerPid) {
     $filename=[IO.Path]::GetFileName($ExpectedFile)
     $candidateControls=[Collections.Generic.List[Windows.Automation.AutomationElement]]::new()
     $browserWindows=@($dialog)+@([EarlierSaveDialog]::VisibleWindows() | Where-Object { $_ -ne $dialog -and (Get-WindowProcess $_) -eq $ownerPid })

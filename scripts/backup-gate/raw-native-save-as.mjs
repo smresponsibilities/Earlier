@@ -69,6 +69,7 @@ function sanitizedInput(raw) {
     secondaryWindowHasFilenamePrefix:windows.some(w=>w.fixturePrefixSeen),
     secondaryWindowButtonBuckets:[...new Set(windows.flatMap(w=>w.buttonKinds))],
     browserChromeDepthHit:windows.some(w=>w.relevantDepth!=='not-seen'),
+    edgeHandoff:Object.fromEntries(['fixtureMatched','saveAsMatched','ambiguous','invoked','verifiedSecondaryRoot'].map(k=>[k,raw.edgeHandoff?.[k]===true])),
     nativeSaveAs:raw.nativeSaveAs===true,
     dialogOwnership:['same-process','verified-broker'].includes(raw.dialogOwnership)?raw.dialogOwnership:null,
     dialogPidRole:['browser-root','browser-utility'].includes(raw.dialogPidRole)?raw.dialogPidRole:null,
@@ -96,7 +97,7 @@ function sanitizedInput(raw) {
     })):[],
   };
 }
-const readInputCode=raw=>new Set(['auto-saved','dialog-not-observed','native-window-unavailable','native-input-failed','native-helper-error','invalid-native-arm-signal','export-gui-focus-not-verified','export-scancode-not-sent','foreground-owner-mismatch','foreground-changed-before-export','native-dialog-already-present','native-dialog-changed-during-hold','native-dialog-changed-before-confirm','auto-saved-during-hold','auto-saved-before-confirm','flyout-scancode-not-sent','dialog-scancode-not-sent','broker-attestation-failed','secondary-native-dialog-not-observed']).has(raw?.code)
+const readInputCode=raw=>new Set(['auto-saved','dialog-not-observed','native-window-unavailable','native-input-failed','native-helper-error','invalid-native-arm-signal','export-gui-focus-not-verified','export-scancode-not-sent','foreground-owner-mismatch','foreground-changed-before-export','native-dialog-already-present','native-dialog-changed-during-hold','native-dialog-changed-before-confirm','auto-saved-during-hold','auto-saved-before-confirm','flyout-scancode-not-sent','dialog-scancode-not-sent','broker-attestation-failed','secondary-native-dialog-not-observed','edge-save-as-focus-not-verified','edge-save-as-foreground-not-owned']).has(raw?.code)
   ?raw.code:'native-input-failed';
 
 async function observeSettings() {
@@ -444,7 +445,8 @@ try{
   const receipt={status:'PASS',mode:'native-'+brand+'-save-as',transport:'raw-cdp',testedSha,version,build,browser:brand,
     negativePolicy:true,cancelUnchanged:true,exportStatus,keyboardExport:true,backupRoundtrip:true,delayedMs:inputProof.heldMs,nativeSaveAs:true,
     dialogOwnership:inputProof.dialogOwnership,dialogPidRole:inputProof.dialogPidRole,dialogSubType:inputProof.dialogSubType,
-    brokerValidated:inputProof.brokerValidated,physicalWindows:false};
+    brokerValidated:inputProof.brokerValidated,browserFlyout:inputProof.browserFlyout,
+    edgeHandoff:inputProof.edgeHandoff,physicalWindows:false};
   phase='receipt';
   await writeReceipt('',receipt);
   console.log(JSON.stringify(receipt));

@@ -19,8 +19,17 @@ try {
   const origin = 'chrome-extension://' + new URL(worker.url()).host;
   const page = await context.newPage();
   await page.goto(origin + '/rewind.html');
-  await page.getByRole('button', {name:'Prune local screenshots'}).waitFor();
-  await page.waitForFunction(() => [...document.querySelectorAll('button')].some(button => button.textContent === 'Prune local screenshots' && !button.disabled));
+  const storage=page.locator('details.storage');
+  const prune=page.getByRole('button',{name:'Prune local screenshots'});
+  assert.equal(await storage.evaluate(node=>node.open),false,'Maintenance controls start collapsed');
+  assert.equal(await prune.isVisible(),false);
+  const ready = async () => {
+    if (!await storage.evaluate(node=>node.open)) await storage.locator('summary').click();
+    await prune.waitFor();
+    await page.waitForFunction(() => [...document.querySelectorAll('details.storage[open] button')].some(button =>
+      button.textContent === 'Prune local screenshots' && !button.disabled));
+  };
+  await ready();
   // Test-only storage helpers are installed in the disposable page after each navigation.
   const fixture = (op, rows = []) => page.evaluate(async ({op,rows}) => {
     const vaultName = 'earlier-vault-v1';
@@ -88,9 +97,6 @@ try {
       });
     } finally { db.close(); }
   }, {op,rows});
-  const prune = page.getByRole('button',{name:'Prune local screenshots'});
-  const ready = () => page.waitForFunction(() => [...document.querySelectorAll('button')].some(button =>
-    button.textContent === 'Prune local screenshots' && !button.disabled));
   const startup = state => page.locator('main[data-startup-maintenance="'+state+'"]').waitFor();
   const waitForRepair = async name => {
     await startup('completed');
@@ -104,6 +110,7 @@ try {
     assert.fail('Reconciliation did not remove ' + name + ': ' + JSON.stringify(state));
   };
   const click = async accept => {
+    await ready();
     const handled = page.waitForEvent('dialog').then(async dialog => {
       const message = dialog.message();
       if (accept) await dialog.accept();

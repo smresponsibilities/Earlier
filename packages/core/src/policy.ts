@@ -30,6 +30,26 @@ const SENSITIVE_HOSTS = new Set([
   'irs.gov', 'turbotax.intuit.com',
 ]);
 const SECRET_PATH = /(?:^|[\/._-])(?:login|signin|sign-in|oauth2?|sso|2fa|mfa|checkout|billing|payments?|reset-password)(?:$|[\/._-])/i;
+const SECRET_PARAMETER = /^(?:access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|api[_-]?key|client[_-]?secret|secret|password|passwd|authorization|auth[_-]?code|code|session[_-]?id|samlresponse|assertion|otp)$/i;
+function hasSensitiveLocation(u: URL): boolean {
+  const raw = u.hash.slice(1);
+  const decoded = decodedPath(raw);
+  if (decoded === null) return true;
+  const route = decoded.split(/[?&#]/, 1)[0] ?? '';
+  if (SECRET_PATH.test(route.replace(/[;\\]/g, '/'))) return true;
+
+  // Fragments can be SPA paths with more than one query separator. Check each
+  // assigned field, while leaving ordinary heading anchors such as #code alone.
+  for (const field of [u.search, raw, decoded]) {
+    for (const part of field.split(/[?&;#]/)) {
+      const equals = part.indexOf('=');
+      if (equals < 1) continue;
+      const key = decodedPath(part.slice(0, equals).replace(/\+/g, ' ').trim());
+      if (key === null || key.split(/[.\[\]]/).some(piece => SECRET_PARAMETER.test(piece.trim()))) return true;
+    }
+  }
+  return false;
+}
 const CHROME_LEGACY_STORE = /^\/webstore(?:\/|$)/i;
 type Rules = { exact: Set<string>; suffix: Set<string> };
 
@@ -40,14 +60,14 @@ export function parseCaptureUrl(raw: unknown): URL | null {
   try {
     const url = new URL(raw);
     if ((url.protocol !== 'https:' && url.protocol !== 'http:') ||
-        !url.hostname || url.username || url.password) return null;
+        !url.hostname || url.hostname.includes('..') || url.username || url.password) return null;
     return url;
   } catch {
     return null;
   }
 }
 
-function hostOf(url: URL): string {
+export function canonicalCaptureHost(url: URL): string {
   return url.hostname.replace(/\.$/, '').toLowerCase();
 }
 
@@ -66,7 +86,7 @@ function compileRules(values: readonly string[]): Rules {
     const wildcard = rule.startsWith('*.');
     const input = wildcard ? rule.slice(2) : rule;
     const u = parseCaptureUrl('https://' + input);
-    const host = u ? hostOf(u) : '';
+    const host = u ? canonicalCaptureHost(u) : '';
     const local = !wildcard && /^localhost\.?$/i.test(input) && host === 'localhost';
     const ipv6 = !wildcard && /^\[[0-9a-f:.]+\]$/i.test(input) && host.startsWith('[');
     const dns = !/[\/@?#*:%]/.test(input) && host.includes('.') &&
@@ -116,13 +136,13 @@ export class PolicyEngine {
     if (ctx.now < this.pauseUntil) return 'paused';
     const u = parseCaptureUrl(ctx.url);
     if (!u) return 'unsafe-url';
-    const host = hostOf(u);
+    const host = canonicalCaptureHost(u);
     const path = decodedPath(u.pathname);
     if (path === null) return 'unsafe-url';
     if (STORES.has(host) || subdomainIn(host, STORES) ||
         (host === 'chrome.google.com' && CHROME_LEGACY_STORE.test(path))) return 'browser-store';
     if (SENSITIVE_HOSTS.has(host) || subdomainIn(host, SENSITIVE_HOSTS) ||
-        SECRET_PATH.test(path.replace(/[;\\]/g, '/'))) return 'sensitive';
+        (SECRET_PATH.test(path.replace(/[;\\]/g, '/')) || hasSensitiveLocation(u))) return 'sensitive';
     if (matches(host, this.block)) return 'user-block';
     if (this.allowlistOnly && !matches(host, this.allow)) return 'not-allowed';
     return 'allowed';

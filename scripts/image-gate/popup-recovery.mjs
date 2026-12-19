@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 // Exercise the real popup button -> VaultClient -> bundled Worker -> IDB/OPFS
 // boundary. Seeding bypasses neither the click nor the deletion code.
 export async function checkPopupForget(page) {
+  const drawer=page.locator('#popup-recovery-drawer');
+  if (!await drawer.evaluate(node=>node.open)) await drawer.locator('summary').click();
   const marker=await page.evaluate(async()=>{
     const db=await new Promise((resolve,reject)=>{
       const request=indexedDB.open('earlier-vault-v1',1);

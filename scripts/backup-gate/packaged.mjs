@@ -7,14 +7,14 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {launchOfficialEdge} from '../smoke/official-edge.mjs';
 const {chromium} = await import(new URL('../../.test-tools/node_modules/playwright/index.mjs',import.meta.url).href);
 const mode=process.argv[2]??'chromium';
-assert(['chromium','official-edge'].includes(mode),'Expected chromium or official-edge');
-const build=mode==='official-edge'?'edge-mv3':'chrome-mv3';
+assert(['chromium','official-edge'].includes(mode),'Unknown backup gate mode');
+const build=mode==='chromium'?'chrome-mv3':'edge-mv3';
 const dist=fileURLToPath(new URL('../../apps/extension/.output/'+build+'/',import.meta.url));
 const profile = await mkdtemp(join(tmpdir(),'earlier-backup-smoke-'));
 let context;
 try {
   let origin, version;
-  if(mode==='official-edge'){
+  if(mode!=='chromium'){
     const result=await launchOfficialEdge(chromium,profile,dist);
     if(result.blocked){
       console.log(result.blocked+(result.version?' ('+result.version+')':''));
@@ -31,14 +31,22 @@ try {
     version=context.browser()?.version();
   }
   if(context)await checkBackup(context,origin,version);
-}finally{await context?.close();await rm(profile,{recursive:true,force:true});}
+}finally{try { await context?.close(); } finally { await rm(profile,{recursive:true,force:true,maxRetries:4,retryDelay:250}); }}
 
-async function checkBackup(context,origin,version){
+async function checkBackup(context,origin,version,executablePath){
   const p=await context.newPage();
   await p.goto(origin+'/rewind.html');
+  const storage=p.locator('details.storage');
+  const storageSummary=storage.locator('summary');
   const input = p.getByLabel('Import metadata backup');
+  const openStorage=async()=>{
+    assert.equal(await storage.evaluate(node=>node.open),false,'Storage disclosure starts closed');
+    assert.equal(await input.isVisible(),false);
+    await storageSummary.press('Enter');
+    await input.waitFor();
+  };
   await p.getByText('No saved moments yet.').waitFor();
-  await input.waitFor();
+  await openStorage();
   let accept=true;
   p.on('dialog',d=>accept?d.accept():d.dismiss());
   const id='12345678-1234-4123-a123-123456789abc';
@@ -97,6 +105,7 @@ async function checkBackup(context,origin,version){
   await p.getByText('Imported metadata: 1 exclusions added, 1 labels and 1 pins matched, 2 unmatched.',{exact:true}).waitFor();
   await p.getByRole('button',{name:/Restored label.*Pinned/}).waitFor();
 
+  const exportButton=p.getByRole('button',{name:'Export metadata backup'});
   // Observe the real blob without changing its URL, download or revoke behavior.
   await p.evaluate(()=>{
     const create=URL.createObjectURL.bind(URL);
@@ -107,16 +116,12 @@ async function checkBackup(context,origin,version){
     };
   });
   const download=p.waitForEvent('download');
-  const exportButton=p.getByRole('button',{name:'Export metadata backup'});
   await exportButton.focus();
   await exportButton.press('Enter');
   const first=await download;
   assert.equal(first.suggestedFilename(),'earlier-metadata-v1.json');
   assert.equal(await first.failure(),null);
   const payload=await readFile(await first.path(),'utf8');
-  assert.deepEqual(JSON.parse(payload),{version:1,exclusions:['https://example.com','https://existing.test'],labels:[{frameId:id,title:'Restored label'}],pins:[id]});
-  assert.ok(!payload.includes('captured.test')&&!payload.includes('fixture.webp'));
-  assert.equal((await storageState()).options.pauseUntil,1234);
 
   // A trusted keyboard activation requests the same blob after a real delay.
   // This is browser download evidence, not a native Save As dialog test.
@@ -137,6 +142,10 @@ async function checkBackup(context,origin,version){
   assert.equal(await readFile(await second.path(),'utf8'),payload);
   const delayedMs=Math.floor(performance.now()-before);
   assert(delayedMs>=2400,'Delayed fixture download did not occur after the expected delay');
+  assert.deepEqual(JSON.parse(payload),{version:1,exclusions:['https://example.com','https://existing.test'],labels:[{frameId:id,title:'Restored label'}],pins:[id]});
+  assert.ok(!payload.includes('captured.test')&&!payload.includes('fixture.webp'));
+  assert.equal((await storageState()).options.pauseUntil,1234);
+
 
   // Clear only synthetic edits, not screenshots, then round-trip the actual file.
   await p.evaluate(async id=>{
@@ -157,10 +166,12 @@ async function checkBackup(context,origin,version){
     }finally{db.close();}
   },id);
   await p.reload();
+  await openStorage();
   await input.setInputFiles({name:'downloaded.json',mimeType:'application/json',buffer:Buffer.from(payload)});
   await p.getByText('Imported metadata: 1 exclusions added, 1 labels and 1 pins matched, 0 unmatched.',{exact:true}).waitFor();
   await p.getByRole('button',{name:/Restored label.*Pinned/}).waitFor();
   assert.equal((await storageState()).frameCount,1);
-  console.log(JSON.stringify({status:'PASS',mode,version,build,negativePolicy:true,cancelUnchanged:true,
-    keyboardExport:true,backupRoundtrip:true,delayedMs,nativeSaveAs:false}));
+  const receipt={status:'PASS',mode,version,build,negativePolicy:true,cancelUnchanged:true,
+    keyboardExport:true,backupRoundtrip:true,delayedMs,nativeSaveAs:false,physicalWindows:false};
+  console.log(JSON.stringify(receipt));
 }

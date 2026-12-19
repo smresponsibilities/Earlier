@@ -129,7 +129,7 @@ async function exercisePackage(context, id, observations) {
   await popup.getByRole('button', { name: 'Pause 15 min' }).click();
   await popup.getByText('Screenshot saving paused until', { exact: false }).waitFor();
   await popup.getByRole('button', { name: 'Resume manual saving' }).click();
-  await popup.getByText('Ready for manual saves').waitFor();
+  await popup.getByText('No eligible web tab').waitFor();
   await runSyntheticImage(popup);
   await popup.close();
   await overview.close();
@@ -157,7 +157,7 @@ async function negativeControls() {
     const id = component(worker.url());
     const popup = await context.newPage();
     await popup.goto('chrome-extension://' + id + '/popup.html');
-    await popup.getByText('Ready for manual saves').waitFor();
+    await popup.getByText('No eligible web tab').waitFor();
     for (const [owner, target] of [['extension-page', popup], ['mv3-worker', worker]]) {
       assert.equal(await target.evaluate(async url => (await fetch(url, { cache: 'no-store' })).status, origin() + '/fixture/' + owner), 200);
       assert.equal(fixtureHits[owner], 1, 'Control did not reach its loopback endpoint');
@@ -191,7 +191,7 @@ try {
     const id = component(worker.url());
     const popup = await reopened.newPage();
     await popup.goto('chrome-extension://' + id + '/popup.html');
-    await popup.getByText('Ready for manual saves').waitFor();
+    await popup.getByText('No eligible web tab').waitFor();
     assert.equal(await popup.evaluate(() => chrome.permissions.contains({ permissions: ['history'] })), false);
     await runSyntheticImage(popup);
     assertQuiet(id, observations, 'extension-page');

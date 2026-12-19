@@ -5,6 +5,8 @@
   import { SearchIndex } from '../../../../packages/core/src/search';
   import { classify } from '../../../../packages/core/src/chaptering';
   import { browser } from 'wxt/browser';
+  import '../../../../packages/ui/src/tokens.css';
+  import BrandMark from '../../../../packages/ui/src/BrandMark.svelte';
   import { cluster, dayKey, safeOrigin, type Moment, type Block } from './model';
   import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, pruneLocalCaptures, configuredRetention, checkVaultMaintenance, type Edit } from './data';
 
@@ -19,6 +21,7 @@
   let edits = $state<Record<string, Edit>>({});
   let day = $state('');
   let query = $state('');
+  let searchInput = $state<HTMLInputElement>();
   let organized = $state(false);
   let pinnedOnly = $state(false);
   let count = $state(24);
@@ -138,6 +141,49 @@
   });
   const shown = $derived(matches.slice(0, count));
   const lanes = $derived(organized ? [...new Set(shown.map(bucket))] : ['Timeline']);
+  // Keep thumbnail work bounded, even when Show more reveals the rest of the day.
+  const thumbnailFrames = $derived.by(() => {
+    const candidates = new Map<string, string>();
+    for (const block of shown) {
+      const id = block.moments.find(moment => moment.frame)?.frame;
+      if (id) candidates.set(block.id, id);
+      if (candidates.size >= 12) break;
+    }
+    return candidates;
+  });
+  let thumbnailQueue = Promise.resolve();
+  function previewThumbnail(node: HTMLCanvasElement, id: string) {
+    let epoch = 0;
+    function render(frameId: string) {
+      const token = ++epoch;
+      node.hidden = true;
+      const context = node.getContext('2d');
+      if (!context) return;
+      thumbnailQueue = thumbnailQueue.then(async () => {
+        if (token !== epoch) return;
+        const file = await localFrame(frameId);
+        if (token !== epoch || !file) return;
+        const bitmap = await createImageBitmap(file, {
+          resizeWidth: node.width,
+          resizeHeight: node.height,
+          resizeQuality: 'low',
+        });
+        try {
+          if (token !== epoch) return;
+          context.clearRect(0, 0, node.width, node.height);
+          context.drawImage(bitmap, 0, 0, node.width, node.height);
+          node.hidden = false;
+        } finally { bitmap.close(); }
+      }).catch(() => { /* Keep the monogram when a saved preview cannot be read. */ });
+    }
+    render(id);
+    return { update: render, destroy: () => { ++epoch; } };
+  }
+  function monogram(block: Block) {
+    const hostname = new URL(block.origin).hostname.replace(/^www\./u, '');
+    return Array.from(hostname)[0]?.toUpperCase() ?? '•';
+  }
+
   const active = $derived(blocks.find(b => b.id === selected));
   const frame = $derived(active?.moments[step]?.frame);
   let imageState = $state('');
@@ -156,6 +202,28 @@
       step += 1;
       if (step === block.moments.length - 1) stopPlayback();
     }, 1000 / speed);
+  }
+  function timelineKeys(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest('input,select,textarea,[contenteditable="true"],dialog,details')) return;
+    if (event.altKey && event.key === '/') {
+      event.preventDefault();
+      searchInput?.focus();
+      return;
+    }
+    if (!active || !detail?.contains(target as Node | null)) return;
+    if (event.altKey && event.key.toLowerCase() === 'p') {
+      event.preventDefault();
+      void togglePin(active);
+    } else if (!event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault();
+      stopPlayback();
+      step = Math.min(active.moments.length - 1,Math.max(0,step + (event.key === 'ArrowLeft' ? -1 : 1)));
+    } else if (!event.altKey && event.key === ' ' && target === detail && active.moments.length > 1) {
+      event.preventDefault();
+      play(active);
+    }
   }
   function canEditGroups(b: Block) { return b.moments.every(m => m.frame && m.segment === b.segment); }
   function mergeNeighbor(b: Block) {
@@ -311,17 +379,30 @@
   };
   const width = (b: Block) => Math.max(0.4, position(b.end) - position(b.start));
 </script>
+<svelte:window onkeydown={timelineKeys} />
 <main data-startup-maintenance={startupState}>
-  <header><p class="kicker">EARLIER / LOCAL BROWSER HISTORY</p><h1>Overview</h1>
-    <p>Review saved captures and imported visits. Earlier keeps the site origin, not the exact page.</p>
-    <button disabled={!ready || pruning || backingUp} onclick={prune}>Prune local screenshots</button>
-    <section aria-label="Metadata backup">
-      <h2>Metadata backup</h2>
-      <p>Export site exclusions, your screenshot labels and pins. The file may contain private labels or excluded site names, but no screenshots or browsing history. Labels and pins only restore when the corresponding captures already exist.</p>
-      <button disabled={!ready || backingUp || pruning} onclick={downloadBackup}>Export metadata backup</button>
-      <label>Import metadata backup <input type="file" accept=".json,application/json" disabled={!ready || backingUp || pruning} onchange={e => restoreBackup(e.currentTarget)}></label>
-    </section>
+  <header class="page-header">
+    <div class="identity">
+      <BrandMark />
+      <div><p class="kicker">EARLIER / LOCAL BROWSER HISTORY</p><h1>Overview</h1></div>
+    </div>
+    <p class="privacy-note">On this device</p>
   </header>
+  <div class="overview-tools">
+    <p>Review saved captures and imported visits. Earlier keeps the site origin, not the exact page.</p>
+    <details class="storage">
+      <summary>Storage &amp; Backup</summary>
+      <div class="storage-content">
+        <button disabled={!ready || pruning || backingUp} onclick={prune}>Prune local screenshots</button>
+        <section aria-label="Metadata backup">
+          <h2>Metadata backup</h2>
+          <p>Export site exclusions, your screenshot labels and pins. The file may contain private labels or excluded site names, but no screenshots or browsing history. Labels and pins only restore when the corresponding captures already exist.</p>
+          <button disabled={!ready || backingUp || pruning} onclick={downloadBackup}>Export metadata backup</button>
+          <label>Import metadata backup <input type="file" accept=".json,application/json" disabled={!ready || backingUp || pruning} onchange={e => restoreBackup(e.currentTarget)}></label>
+        </section>
+      </div>
+    </details>
+  </div>
   {#if missingFiles}<p role="alert">Some saved screenshot files are missing. Earlier has not removed any saved segments.</p>{/if}
   {#if !ready}<p>Opening local storage…</p>
   {:else if days.length === 0}<p>No saved moments yet.</p><a href="./welcome.html">Open setup</a>
@@ -330,12 +411,13 @@
       <label>Day <select aria-label="Day" value={day} onchange={e => selectDay(e.currentTarget.value)}>{#each days as date}<option value={date}>{date}</option>{/each}</select></label>
       <button aria-pressed={!organized} onclick={() => {organized = false;}}>Timeline</button>
       <button aria-pressed={organized} onclick={() => {organized = true;}}>Organized</button>
-      <label>Filter by site or label <input type="search" bind:value={query} oninput={() => {count = 24;}}></label>
+      <label>Filter by site or label <input type="search" bind:this={searchInput} bind:value={query} oninput={() => {count = 24;}}></label>
       <label><input type="checkbox" bind:checked={pinnedOnly}> Pinned</label>
     </div>
     <div class="ribbon" role="group" aria-label="Day ribbon">
-      {#each blocks as b (b.id)}<button aria-label={time(b.start) + ' · ' + title(b)} style:left={Math.min(position(b.start), 99.6) + '%'} style:width={Math.min(width(b), 100-position(b.start)) + '%'} onclick={() => select(b, true)}></button>{/each}
+      {#each blocks as b (b.id)}<button aria-label={time(b.start) + ' · ' + title(b)} aria-current={selected === b.id ? 'true' : undefined} style:left={Math.min(position(b.start), 99.6) + '%'} style:width={Math.min(width(b), 100-position(b.start)) + '%'} onclick={() => select(b, true)}></button>{/each}
     </div>
+    <p class="keyboard-guide">← / → Step · Space Play · Alt + / Search · Alt + P Pin (in segment details)</p>
     <p class="clock"><span>00:00</span><span>12:00</span><span>24:00</span></p>
     <div class="grid">
       <div>
@@ -343,9 +425,18 @@
         {#each lanes as lane (lane)}
           <section><h2>{lane}</h2>
             {#each shown.filter(b => !organized || bucket(b) === lane) as b (b.id)}
+              {@const thumbnail = thumbnailFrames.get(b.id)}
               <button class="card" aria-pressed={selected === b.id} onclick={() => select(b, true)} onpointermove={e => scrub(e, b)}>
-                <strong>{title(b)}{isPinned(b) ? ' · Pinned' : ''}</strong>
-                <span>{time(b.start)} · {b.moments.length} {b.moments.length === 1 ? 'moment' : 'moments'}</span>
+                <span class="thumbnail" aria-hidden="true">
+                  <span>{monogram(b)}</span>
+                  {#if thumbnail}
+                    <canvas use:previewThumbnail={thumbnail} width="112" height="72" hidden></canvas>
+                  {/if}
+                </span>
+                <span class="card-copy">
+                  <strong>{title(b)}{isPinned(b) ? ' · Pinned' : ''}</strong>
+                  <span>{time(b.start)} · {b.moments.length} {b.moments.length === 1 ? 'moment' : 'moments'}</span>
+                </span>
               </button>
             {/each}
           </section>
@@ -355,21 +446,27 @@
       <section class="detail" bind:this={detail} tabindex="-1" aria-label="Segment details">
         {#if active}
           {@const block = active}
-          <h2>{title(block)}</h2>
-          <canvas bind:this={canvas} width="960" height="540" aria-label="Local screenshot"></canvas>
-          {#if imageState}<p>{imageState}</p>{/if}
-          <p>{time(block.moments[step]?.ts ?? block.start)}</p>
+          <div class="detail-heading"><div><p class="kicker">SAVED SEGMENT</p><h2>{title(block)}</h2></div>
+            <p class="timecode">{time(block.moments[step]?.ts ?? block.start)}</p>
+          </div>
+          <div class="stage" class:stage-empty={!frame || Boolean(imageState)}>
+            <canvas bind:this={canvas} width="960" height="540" aria-label="Local screenshot"></canvas>
+            {#if imageState}<p>{imageState}</p>{/if}
+          </div>
+          <div class="transport">
           {#if block.moments.length > 1}<label>Moment <input aria-valuetext={time(block.moments[step]?.ts ?? block.start)} type="range" min="0" max={block.moments.length - 1} bind:value={step} oninput={stopPlayback}></label>
             <button onclick={() => play(block)}>{playback === undefined ? 'Play saved moments' : 'Pause playback'}</button>
             <label>Moments per second <select bind:value={speed} onchange={stopPlayback}>{#each [2, 4, 8, 16] as rate}<option value={rate}>{rate}</option>{/each}</select></label>
           {/if}
+          </div>
+          <div class="segment-actions">
           <form onsubmit={e => {e.preventDefault(); const value = new FormData(e.currentTarget).get('title'); if (typeof value === 'string') void edit(block, {title: value.trim().slice(0, 100)});}}>
             <label>Label <input name="title" maxlength="100" value={title(block)}></label><button type="submit">Rename</button>
           </form>
           <button onclick={() => void togglePin(block)}>{isPinned(block) ? 'Unpin segment' : 'Pin segment'}</button>
           {#if canEditGroups(block) && step > 0}<button onclick={() => void regroup(block, true)}>Split at selected moment</button>{/if}
           {#if canEditGroups(block) && mergeNeighbor(block)}<button onclick={() => void regroup(block, false)}>Merge with next</button>{/if}
-          {#if block.moments[step]?.frame}<button onclick={() => void deleteMoment(block)}>Delete selected screenshot</button>{/if}
+          {#if block.moments[step]?.frame}<button class="danger" onclick={() => void deleteMoment(block)}>Delete selected screenshot</button>{/if}
           {#if canEditGroups(block) && block.moments.length >= 2 && block.moments.length <= 120}
             <button disabled={packing} onclick={() => void exportReel(block)}>Export segment reel (.webm)</button>
             {#if packing}<button onclick={() => reelAbort?.abort()}>Cancel reel export</button>{/if}
@@ -377,23 +474,69 @@
           {/if}
           <button onclick={() => void openSite(block.origin)}>Open saved site</button>
           <button onclick={() => void restoreSites(block)}>Restore saved sites in a new window</button>
-        {:else}<p>Select a segment to inspect its saved moments.</p>{/if}
+          </div>
+        {:else}
+          <div class="empty-stage"><p class="kicker">LOCAL VIEWER</p><p>Select a segment to inspect its saved moments.</p></div>
+        {/if}
       </section>
     </div>
   {/if}
   <p role="status">{status}</p>
 </main>
 <style>
-  :global(body){margin:0;background:#f4f0e7;color:#26221c;font:16px system-ui,sans-serif}
-  main{max-width:1200px;margin:auto;padding:2rem} h1{font-size:3rem;margin:.3rem 0}
-  .kicker{font-size:.8rem;letter-spacing:.14em;font-weight:750}
-  .toolbar,form{display:flex;align-items:center;flex-wrap:wrap;gap:.7rem;margin:1rem 0}
-  input,button,select{font:inherit} button,select,input:not([type=checkbox]):not([type=range]){padding:.5rem;border:1px solid #655d4d;border-radius:.4rem;background:#fffdf8;color:inherit}
-  button{cursor:pointer} button[aria-pressed=true]{background:#294e43;color:white} .ribbon{position:relative;height:1rem;background:#dbd1bd;border-radius:6px;overflow:hidden}
-  .ribbon button{position:absolute;height:100%;background:#48695b;border:0;padding:0;border-radius:2px}.ribbon button:focus-visible{outline:2px solid #ffedb1;outline-offset:-2px;z-index:1}.clock{display:flex;justify-content:space-between;font-size:.75rem}
+  :global(body){margin:0;font:16px var(--ui)}
+  main{--paper:var(--bg);--line:var(--border-strong);--focus:var(--accent);--dark:var(--darkroom-bg);--dark-ink:var(--darkroom-fg);max-width:1200px;margin:auto;padding:0 clamp(1rem,3vw,2rem) 2rem}
+  .page-header{display:flex;justify-content:space-between;align-items:center;gap:1rem;position:sticky;top:0;z-index:3;background:var(--paper);min-height:4.3rem;border-bottom:1px solid var(--line)}
+  .identity{display:flex;gap:.65rem;align-items:center;min-width:0}
+  .identity h1{font-size:1.3rem;line-height:1.1;margin:.2rem 0 0}
+  .kicker{font-size:.69rem;letter-spacing:.13em;font-weight:750;margin:0}
+  .privacy-note{white-space:nowrap;font-size:.78rem;color:var(--ink-muted)}
+  .overview-tools{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:1rem;padding:.85rem 0}
+  .overview-tools>p{margin:.4rem 0}
+  .storage{border:1px solid var(--line);border-radius:.55rem;background:var(--surface);width:max-content;max-width:100%}
+  .storage[open]{width:min(28rem,100%)}
+  .storage summary{padding:.55rem .8rem;font-weight:675;cursor:pointer}
+  .storage-content{padding:.25rem .8rem .8rem;display:grid;gap:.6rem}
+  .storage-content section{border-top:1px solid var(--line);padding-top:.55rem}
+  .storage-content h2{font-size:1rem;margin:.2rem 0}
+  .storage-content p{font-size:.86rem;line-height:1.45}
+  .storage-content label{display:grid;gap:.25rem;margin-top:.7rem}
+  .storage-content input[type=file]{min-width:0;width:100%;box-sizing:border-box}
+  .toolbar,.segment-actions form{display:flex;align-items:center;flex-wrap:wrap;gap:.6rem;margin:0 0 .8rem}
+  input,button,select,summary{font:inherit}
+  button,select,input:not([type=checkbox]):not([type=range]){padding:.5rem;border:1px solid var(--line);border-radius:.45rem;background:var(--surface);color:var(--ink)}
+  button{cursor:pointer}button:disabled{opacity:.65;cursor:not-allowed}
+  button[aria-pressed=true]{background:var(--primary-bg);color:var(--primary-fg)}
+  .ribbon{position:relative;height:1.15rem;background:var(--line);border-radius:.4rem;overflow:hidden}
+  .ribbon button{position:absolute;height:100%;background:var(--ok);border:0;padding:0;border-radius:2px}
+  .ribbon button[aria-current=true]{background:var(--accent);min-width:.4rem;z-index:1}
+  .ribbon button:focus-visible{outline:2px solid var(--dark-ink);outline-offset:-2px;z-index:1}
+  .keyboard-guide{font-size:.78rem;color:var(--ink-muted);margin:.35rem 0}.clock{display:flex;justify-content:space-between;font-size:.75rem;margin:.3rem 0 .8rem}
   .grid{display:grid;grid-template-columns:minmax(12rem,1fr) minmax(0,2fr);gap:1rem;align-items:start}
-  .detail{position:sticky;top:1rem;border:1px solid #b6ab98;border-radius:.75rem;padding:1rem;background:#fffdf8}
-  .card{display:flex;justify-content:space-between;gap:.8rem;text-align:start;width:100%;margin:.4rem 0}
-  canvas{display:block;width:100%;height:auto;background:#242b28;border-radius:.4rem} :focus-visible{outline:3px solid #9f421c;outline-offset:3px}
-  @media(max-width:760px){main{padding:1rem}.grid{grid-template-columns:1fr}.detail{position:static}}
+  .grid h2{overflow-wrap:anywhere}
+  .detail{position:sticky;top:5.05rem;scroll-margin-top:5.05rem;border:1px solid var(--line);border-radius:.75rem;padding:1rem;background:var(--surface);min-width:0}
+  .detail-heading{display:flex;align-items:start;justify-content:space-between;gap:.5rem;margin-bottom:.65rem}
+  .detail-heading h2{margin:.26rem 0 0}
+  .timecode{margin:0;flex-shrink:0;font:small ui-monospace,monospace}
+  .card{display:grid;grid-template-columns:3.5rem minmax(0,1fr);align-items:center;gap:.62rem;text-align:start;width:100%;margin:.35rem 0}
+  .card-copy{display:grid;gap:.22rem;overflow-wrap:anywhere}
+  .card-copy>span{font-size:.78rem}
+  .thumbnail{position:relative;width:3.5rem;height:2.25rem;display:grid;place-items:center;border-radius:.3rem;overflow:hidden;background:var(--dark);color:var(--dark-ink);font:700 .95rem ui-monospace,monospace}
+  .thumbnail canvas:not([hidden]){position:absolute;inset:0;display:block;width:100%;height:100%}
+  .stage,.empty-stage{position:relative;border-radius:.5rem;background:var(--dark);color:var(--dark-ink);overflow:hidden}
+  .stage canvas{display:block;width:100%;height:auto}
+  .stage>p{position:absolute;inset:0;display:grid;place-items:center;text-align:center;margin:0;padding:1rem}
+  .stage-empty canvas{opacity:0}
+  .empty-stage{display:grid;place-content:center;min-height:9rem;text-align:center;padding:1rem}
+  .empty-stage p{margin:.3rem 0}
+  .transport,.segment-actions{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;margin-top:.7rem}
+  .transport:empty{display:none}
+  .transport>label:has(input[type=range]){display:grid;gap:.24rem;flex:1 0 8rem}
+  .transport input[type=range]{width:100%;accent-color:var(--accent)}
+  .segment-actions p,.segment-actions form{flex-basis:100%;margin:0}
+  .segment-actions p{font-size:.82rem}
+  .segment-actions .danger{border-color:var(--danger);color:var(--danger)}
+  :focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+  @media(max-width:760px){.overview-tools,.grid{grid-template-columns:1fr}.detail{position:static}.overview-tools{gap:.5rem}}
+  @media(max-width:340px){.privacy-note{display:none}.page-header{min-height:3.75rem}}
 </style>

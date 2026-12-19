@@ -25,3 +25,12 @@ test('rejects writes and unknown paths',async()=>{
   assert.equal((await fetch(base+'/login',{method:'POST'})).status,405);
   assert.equal((await fetch(base+'/not-exposed')).status,404);
 });
+
+test('serves the same fixture when a query and real heading anchor are used',async()=>{
+  const plain = await fetch(base+'/article');
+  const decorated = await fetch(base+'/article?tab=1#section-2');
+  assert.equal(decorated.status,200);
+  const body = await decorated.text();
+  assert.equal(body,await plain.text());
+  assert.doesNotMatch(body,/tab=1/);
+});

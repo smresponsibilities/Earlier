@@ -89,6 +89,32 @@ const safeText = (value: unknown, max: number) => typeof value === 'string' ? va
 const positive = (n: number | undefined) => typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 1;
 const offset = (n: number | null | undefined) => typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
 const DAY = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
+const manualCursorId = 'vault-manual-burst-v1';
+type ManualCursor = {id: string; frame: string};
+type OverviewEdits = {edits?: Record<string, unknown>; groups?: Record<string, string>};
+async function extendManualSegment(db: IDBDatabase, draft: Draft): Promise<Segment | undefined> {
+  const cursor = await readRequest<ManualCursor | undefined>(db.transaction('settings').objectStore('settings').get(manualCursorId));
+  if (!cursor) return;
+  const latest = await readRequest<Frame | undefined>(db.transaction('frames').objectStore('frames').get(cursor.frame));
+  if (!latest || latest.source !== 'browser' || latest.day !== draft.day || latest.url !== draft.url ||
+      draft.ts < latest.ts || draft.ts - latest.ts > 480_000) return;
+  const segment = await readRequest<Segment | undefined>(db.transaction('segments').objectStore('segments').get(latest.segment));
+  if (!segment || segment.pinned || segment.status !== 'ready' || segment.reelPath || segment.stripPath ||
+      segment.day !== draft.day || draft.ts < segment.start || draft.ts - segment.start > 2_700_000) return;
+  const edits = await readRequest<OverviewEdits | undefined>(db.transaction('settings').objectStore('settings').get('overview-edits-v1'));
+  if (edits?.edits?.['segment:' + segment.id + ':' + draft.day + ':' + new URL(draft.url).origin]) return;
+  const members = await forSegment(db, segment.id);
+  if (!members.length || members.length >= 120 || members.some(row =>
+    row.source !== 'browser' || row.url !== draft.url || row.day !== draft.day || edits?.groups?.[row.id])) return;
+  return segment;
+}
+function eligibleManual(input: Draft): boolean {
+  if (input.manualBurst !== true || input.id !== input.segment || input.source === 'desktop') return false;
+  try {
+    const url = new URL(input.url);
+    return (url.protocol === 'http:' || url.protocol === 'https:') && input.url === url.origin + '/';
+  } catch { return false; }
+}
 async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: {frame:Draft;buffer:ArrayBuffer}[], durability: 'strict' | 'relaxed', authorize?: () => Promise<boolean>) {
   if (!Array.isArray(items) || !items.length || items.length > 25 ||
       new Set(items.map(item => item.frame.id)).size !== items.length) throw new Error('Expected 1–25 distinct frames');
@@ -97,16 +123,21 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
   const protectedSegments = new Set<string>();
   const drafts: {frame:Draft;buffer:ArrayBuffer}[] = [];
   let freshSegment: Segment | undefined;
+  let acceptedManualFrame: string | undefined;
   for (const {frame:f, buffer} of items) {
     if (!f.id || !f.segment || !Number.isFinite(f.ts) || !(buffer instanceof ArrayBuffer) || !buffer.byteLength ||
         buffer.byteLength > 16 * 1024 * 1024 || !DAY.test(f.day) || [f.id,f.segment,f.domain,f.url].some(v => typeof v !== 'string')) throw new Error('Invalid frame');
     let parent = await readRequest(db.transaction('segments').objectStore('segments').get(f.segment)) as Segment | undefined;
+    if (!parent && authorize && eligibleManual(f)) {
+      parent = await extendManualSegment(db, f);
+      acceptedManualFrame = f.id;
+    }
     if (!parent && authorize && f.id === f.segment) {
       freshSegment = {id:f.segment,day:f.day,start:f.ts,status:'ready',pinned:false};
       parent = freshSegment;
     }
     if (!parent) throw new Error('Unknown segment');
-    protectedSegments.add(f.segment);
+    protectedSegments.add(parent.id);
     const before = await readRequest(db.transaction('frames').objectStore('frames').get(f.id)) as Frame | undefined;
     if (authorize && before) throw new Error('Guarded capture must use a fresh frame ID');
     const monthKey = f.day.slice(0, 7);
@@ -116,7 +147,7 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
       if (before.day.slice(0, 7) !== monthKey) changes.push({version:1,monthKey:before.day.slice(0,7),op:'delete',frameId:f.id});
     }
     const draft: Draft = {
-      id:f.id,ts:f.ts,day:f.day,segment:f.segment,domain:safeText(f.domain, 255),url:safeText(f.url, 4096),
+      id:f.id,ts:f.ts,day:f.day,segment:parent.id,domain:safeText(f.domain, 255),url:safeText(f.url, 4096),
       dpr:positive(f.dpr),zoomFactor:positive(f.zoomFactor),reelOffsetMs:offset(f.reelOffsetMs),stripIndex:offset(f.stripIndex),
       source:f.source === 'desktop' ? 'desktop' : 'browser',
     };
@@ -143,6 +174,7 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
       await commit(db, stores, tx => {
         for (const [month, before] of prepared) saveBase(tx, month, before);
         if (freshSegment) tx.objectStore('segments').add({...freshSegment,pinKey:0});
+        if (acceptedManualFrame) tx.objectStore('settings').put({id:manualCursorId,frame:acceptedManualFrame});
         invalidateCompactions(tx,protectedSegments);
         if (previous.length) staleMaintenanceReport(tx);
         for (const row of rows) tx.objectStore('frames').put(row);

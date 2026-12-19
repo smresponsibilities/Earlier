@@ -125,3 +125,33 @@ test('accepts exact localhost and IPv6 exclusions but not ports or wildcards on 
   for (const rule of ['*.localhost','*.[::1]','localhost:5173','[::1]:5173'])
     assert.throws(() => new PolicyEngine({block:[rule]}),/Invalid hostname/);
 });
+
+test('benign query/anchors are allowed without admitting known credential fields or routes', () => {
+  for (const url of [
+    'https://example.org/article?tab=1#section-2',
+    'https://example.org/search?q=login#toc',
+    'https://example.org/#/guide?sort=asc',
+  ]) assert.equal(check.shouldCapture({...valid,url}),true,url);
+  for (const url of [
+    'https://example.org/article?access_token=one',
+    'https://example.org/article#id_token=one',
+    'https://example.org/#/guide?%2574oken=one',
+    'https://example.org/#/%6Cogin',
+  ]) assert.equal(check.decide({...valid,url}),'sensitive',url);
+});
+
+test('keeps benign headings while screening all assigned fragment fields', () => {
+  for (const fragment of ['#code','#token','#reference','#heading?sort=1#section']) {
+    assert.equal(check.decide({...valid,url:'https://fixture.example/guide'+fragment}),'allowed');
+  }
+  for (const fragment of ['#/article?view=1?access_token=synthetic','#/article?view=1;token=synthetic','#/article%3Fview%3D1%3Fcode%3Dsynthetic','#prefs%5Bpassword%5D=synthetic']) {
+    assert.equal(check.decide({...valid,url:'https://fixture.example/guide'+fragment}),'sensitive');
+  }
+});
+test('normalizes trailing DNS dots consistently for exclusions and protected hosts', () => {
+  const restricted = new PolicyEngine({block:['example.com','*.fixture.example']});
+  assert.equal(restricted.decide({...valid,url:'https://example.com./guide'}),'user-block');
+  assert.equal(restricted.decide({...valid,url:'https://sub.fixture.example./guide'}),'user-block');
+  assert.equal(restricted.decide({...valid,url:'https://1password.com./guide'}),'sensitive');
+  assert.equal(restricted.decide({...valid,url:'https://example.com../guide'}),'unsafe-url');
+});

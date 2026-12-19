@@ -7,6 +7,7 @@ export interface Segment { id: string; day: string; start: number; status: strin
   reelPath?: string | null; reelCodec?: string | null; stripPath?: string | null; aiSummary?: string | null;
 }
 export interface Draft { id: string; day: string; ts: number; segment: string; domain: string; url: string;
+  manualBurst?: boolean;
   title?: string; headings?: readonly string[]; visibleText?: string; bucket?: string;
   reelOffsetMs?: number | null; stripIndex?: number | null; dpr?: number; zoomFactor?: number; source?: 'browser' | 'desktop';
 }

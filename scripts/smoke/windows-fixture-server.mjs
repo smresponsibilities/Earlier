@@ -13,7 +13,9 @@ const pages = new Map([
 ]);
 export function createFixture() {
   return http.createServer((req, res) => {
-    const path = req.url ?? '';
+    // Ignore query parameters for routing without echoing them or following redirects.
+    // Keep exact fixture paths; do not normalize arbitrary request targets.
+    const path = (req.url ?? '').split('?', 1)[0];
     const allowed = req.method === 'GET' || req.method === 'HEAD';
     const valid = pages.has(path) || path === '/api/health';
     const status = !allowed ? 405 : valid ? 200 : 404;

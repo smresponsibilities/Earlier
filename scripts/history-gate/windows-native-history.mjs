@@ -9,7 +9,8 @@ import {fileURLToPath} from 'node:url';
 import {launchRawSignedChromium} from '../smoke/raw-signed-chromium.mjs';
 
 const mode=process.argv[2];
-assert(['deny','grant'].includes(mode),'Select a single permission decision');
+assert(['deny','grant','revoke'].includes(mode),'Select a single permission decision');
+const grant=mode!=='deny';
 assert.equal(process.platform,'win32','Windows hosted fixture required');
 const sha=process.env.EARLIER_EXPECTED_SHA;
 const dir=process.env.EARLIER_HISTORY_RECEIPT_DIRECTORY;
@@ -34,7 +35,7 @@ async function eventually(check,message,ms=9000){
   throw Error(message);
 }
 function native(launched,action){
-  const res=spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-File',helper,'-ExpectedPid',
+  const res=spawnSync('pwsh.exe',['-STA','-NoProfile','-NonInteractive','-File',helper,'-ExpectedPid',
     String(launched.pid),'-ExpectedBinary',launched.executablePath,'-Mode',action],
   {encoding:'utf8',windowsHide:true,timeout:25000});
   if(res.status!==0||res.error){
@@ -70,6 +71,50 @@ const state=page=>run(page,async()=>{
     frames:await read('earlier-vault-v1','frames',s=>s.count())??0,
   };
 });
+
+// Seed one real, decodable OPFS WebP + committed IDB frame/segment in the
+// disposable extension. This is storage preservation evidence, not a user save.
+async function revocationFrame(page,seed){
+  return run(page,async seed=>{
+    const name='earlier-vault-v1',id='0f7d2314-7167-4c24-82b9-28d171fcfbd2',file='frame-'+id;
+    const read=request=>new Promise((resolve,reject)=>{
+      request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+    });
+    if(!(await indexedDB.databases()).some(x=>x.name===name))throw Error('Fixture vault not initialized');
+    const db=await read(indexedDB.open(name));
+    try{
+      const directory=await (await navigator.storage.getDirectory()).getDirectoryHandle(name,{create:seed});
+      if(seed){
+        const canvas=new OffscreenCanvas(32,32),ctx=canvas.getContext('2d');
+        ctx.fillStyle='#187f65';ctx.fillRect(0,0,32,32);
+        ctx.fillStyle='#f3e4d0';ctx.fillRect(2,2,12,12);
+        const encoded=await canvas.convertToBlob({type:'image/webp'});
+        if(encoded.type!=='image/webp'||encoded.size<25||encoded.size>8192)throw Error('Synthetic WebP unavailable');
+        const writer=await (await directory.getFileHandle(file,{create:true})).createWritable();
+        await writer.write(encoded);await writer.close();
+        const ts=Date.now(),d=new Date(ts);
+        const day=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+        await new Promise((resolve,reject)=>{
+          const tx=db.transaction(['frames','segments'],'readwrite',{durability:'strict'});
+          tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+          tx.objectStore('segments').add({id,day,start:ts,status:'ready',pinned:false,pinKey:0});
+          tx.objectStore('frames').add({id,ts,day,segment:id,url:'https://captured.test/',domain:'captured.test',
+            file,bytes:encoded.size,reelOffsetMs:null,stripIndex:null,dpr:1,zoomFactor:1,source:'browser'});
+        });
+      }
+      const tx=db.transaction(['frames','segments']);
+      const [frame,segment,count]=await Promise.all([read(tx.objectStore('frames').get(id)),
+        read(tx.objectStore('segments').get(id)),read(tx.objectStore('frames').count())]);
+      const stored=await (await directory.getFileHandle(file)).getFile();
+      const bytes=Array.from(new Uint8Array(await stored.arrayBuffer()));
+      if(bytes.length<25||bytes.length>8192||frame?.bytes!==bytes.length||frame?.segment!==segment?.id||count!==1)throw Error('Synthetic vault frame invariant failed');
+      const decoded=await createImageBitmap(stored);
+      const dimensions=[decoded.width,decoded.height];
+      decoded.close();
+      return {frame,segment,bytes,dimensions};
+    }finally{db.close();}
+  },seed);
+}
 
 try{
   await new Promise((resolve,reject)=>{fixture.once('error',reject);fixture.listen(0,'127.0.0.1',resolve)});
@@ -138,23 +183,23 @@ try{
   assert.equal(note.trustedRequestClicks,1);
   assert.equal(note.activeRequestClicks,1);
   phase='native-permission-prompt';
-  const decision=native(launched,mode);
+  const decision=native(launched,grant?'grant':'deny');
   note.nativePrompt=decision.nativeWarningAndTwoActions===true;
   note.exactPromptActionFocused=decision.exactPromptActionFocused===true;
   note.nativeDecision=decision.nativeDecisionKey===true;
   assert(note.nativePrompt&&note.exactPromptActionFocused&&note.nativeDecision);
   phase='decision-readback';
-  const expectedStatus=mode==='grant'?'Preview ready. Nothing has been saved.':'History access was declined. You can continue without it.';
+  const expectedStatus=grant?'Preview ready. Nothing has been saved.':'History access was declined. You can continue without it.';
   await eventually(async()=>await status(welcome)===expectedStatus,'History decision did not reach UI');
   note.permissionAfter=await hasHistory(welcome);
-  assert.equal(note.permissionAfter,mode==='grant');
-  assert.equal(await run(welcome,()=>!!document.querySelector('[aria-label="Seven-day preview"]')),mode==='grant');
+  assert.equal(note.permissionAfter,grant);
+  assert.equal(await run(welcome,()=>!!document.querySelector('[aria-label="Seven-day preview"]')),grant);
   const preview=await state(welcome);
   assert.equal(preview.record,undefined,'History was persisted before the save decision');
   assert.equal(preview.frames,0);
   note.previewNoPersistence=true;
   phase='finish-onboarding';
-  assert(await click(welcome,mode==='grant'?'Use this import':'Skip import'));
+  assert(await click(welcome,grant?'Use this import':'Skip import'));
   assert(await click(welcome,'Next'));
   assert(await click(welcome,'Start Visual Timeline'));
   await eventually(()=>run(welcome,()=>document.querySelector('h1')?.textContent==='Your timeline'),'Timeline did not open');
@@ -163,23 +208,57 @@ try{
   assert.equal(saved.settings?.captureEnabled,false);
   assert.equal(saved.frames,0);
   assert(!Object.hasOwn(saved.settings,'history'),'History unexpectedly written to capture settings');
-  note.captureDisabled=true;note.zeroFrames=true;
+  note.captureDisabled=true;note.zeroFramesBeforeSeed=true;note.zeroFrames=mode!=='revoke';
   const rows=saved.record.history;
   note.storedCount=rows.length;
-  if(mode==='grant'){
+  if(grant){
     assert.equal(rows.length,1,'Exactly one allowed synthetic visit must survive; login must not');
     assert.deepEqual(Object.keys(rows[0]).sort(),['origin','ts']);
     assert.equal(rows[0].origin,site);
     assert(Number.isFinite(rows[0].ts)&&rows[0].ts>=Date.now()-7*86400000&&rows[0].ts<=Date.now());
     note.minimized=true;
-    phase='delete-and-reload';
-    assert(await click(welcome,'Delete imported history'));
-    await eventually(async()=>(await state(welcome)).record?.history.length===0,'Delete did not persist');
+    let originalFrame;
+    if(mode==='revoke'){
+      phase='seed-revocation-vault-frame';
+      const overview=await browser.newPage(launched.origin+'/rewind.html');
+      await eventually(()=>run(overview,async()=>(await indexedDB.databases()).some(x=>x.name==='earlier-vault-v1')),'Vault database did not initialize');
+      originalFrame=await revocationFrame(overview,true);
+      assert.deepEqual(originalFrame.dimensions,[32,32]);
+      note.vaultFrameOrigin='seeded-test-only-opfs-idb-webp';
+      await overview.close();
+      await welcome.bringToFront();
+    }
+    phase=mode==='revoke'?'api-revoke-and-reload':'delete-and-reload';
+    if(mode==='revoke'){
+      // Exercise real permission revocation from this disposable extension only.
+      // Not native browser-settings UI: the fixture calls the documented add-on API.
+      assert.equal(await run(welcome,()=>chrome.permissions.remove({permissions:['history']})),true);
+      await eventually(async()=>await hasHistory(welcome)===false,'History permission still present');
+      note.revocationTransport='extension-api';
+      note.permissionAfterRevoke=false;
+    }else{
+      assert(await click(welcome,'Delete imported history'));
+    }
+    await eventually(async()=>(await state(welcome)).record?.history.length===0,'History purge not durable');
     await welcome.send('Page.reload');
     await eventually(()=>run(welcome,()=>document.querySelector('h1')?.textContent==='Your timeline'),'Timeline did not reopen');
     assert.equal((await state(welcome)).record.history.length,0);
     assert.equal(await run(welcome,()=>document.querySelector('main')?.textContent.includes('No imported history.')),true);
-    note.deleted=true;
+    const after=await state(welcome);
+    assert.equal(after.record.captureEnabled,false);
+    assert.equal(after.settings.captureEnabled,false);
+    if(mode==='revoke'){
+      assert.equal(await hasHistory(welcome),false);
+      assert.equal(after.frames,1);
+      const preserved=await revocationFrame(welcome,false);
+      assert.deepEqual(preserved,originalFrame);
+      note.revocationPurge=true;
+      note.vaultFramePreserved=true;
+      note.vaultFrameCountAfterRevoke=after.frames;
+    }else{
+      assert.equal(after.frames,0);
+      note.deleted=true;
+    }
   }else assert.equal(rows.length,0,'Declined History was persisted');
   phase='complete';note.passed=true;
 }catch(error){

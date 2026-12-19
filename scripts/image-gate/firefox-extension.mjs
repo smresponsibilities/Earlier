@@ -94,10 +94,31 @@ try {
   };
   await command('session.new',{capabilities:{alwaysMatch:{}}});
   const initial=(await command('browsingContext.getTree',{maxDepth:0})).contexts[0].context;
+  const extensionContexts=new Set();
+  const extensionRequests=[];
+  const positiveNetworkRequests=[];
+  let neutral;
+  if(!native){
+    // Subscribe before installation, including the automatically opened
+    // Welcome context. Never retain request URLs or headers in the report.
+    await command('session.subscribe',{events:['network.beforeRequestSent','browsingContext.contextCreated']});
+    ws.addEventListener('message',event=>{
+      const msg=JSON.parse(event.data);
+      if(msg.method==='browsingContext.contextCreated'&&msg.params.url.startsWith('moz-extension://'+uuid+'/')){
+        extensionContexts.add(msg.params.context);
+      }
+      if(msg.method!=='network.beforeRequestSent'||!/^https?:/.test(msg.params.request.url))return;
+      const owner=msg.params.context;
+      if(extensionContexts.has(owner)||[msg.params.request.initiator?.url,msg.params.initiator?.stackTrace?.callFrames?.[0]?.url].some(url=>typeof url==='string'&&url.startsWith('moz-extension://'+uuid+'/'))){
+        extensionRequests.push(true);
+      }else if(owner===neutral){
+        positiveNetworkRequests.push(true);
+      }
+    });
+  }
   const install=await command('webExtension.install',{extensionData:{type:'path',path}});
   assert.equal(install.extension,addonId);
   const tree=await command('browsingContext.getTree',{maxDepth:0});
-  const context=tree.contexts[0].context;
   if(native){
     const deny=process.env.EARLIER_NATIVE_DENIAL_ONLY==='1';
     const origin='moz-extension://'+uuid;
@@ -169,8 +190,59 @@ try {
     console.log(JSON.stringify(report));
     await command('webExtension.uninstall',{extension:addonId});
   } else {
-  await command('browsingContext.navigate',{context,url:'moz-extension://'+uuid+'/popup.html',wait:'complete'});
-  const x=await command('script.evaluate',{target:{context},awaitPromise:true,expression:`(async()=>{
+  const origin='moz-extension://'+uuid;
+  const welcome=tree.contexts.find(tab=>tab.url===origin+'/welcome.html');
+  assert(welcome,'Fresh Firefox installation did not open Welcome');
+  const setup=welcome.context;
+  extensionContexts.add(setup);
+  const evaluate=async (target,expression)=>{
+    const result=await command('script.evaluate',{target:{context:target},expression,awaitPromise:true});
+    assert.equal(result.type,'success','Firefox fixture script failed');
+    return result.result.value;
+  };
+  const poll=async (read,label)=>{
+    const deadline=Date.now()+10000;
+    do{const value=await read();if(value)return value;await new Promise(resolve=>setTimeout(resolve,100))}while(Date.now()<deadline);
+    throw Error(label);
+  };
+  const click=label=>poll(()=>evaluate(setup,`(()=>{
+    const buttons=[...document.querySelectorAll('main button')].filter(b=>b.textContent.trim()===${JSON.stringify(label)}&&!b.disabled&&b.getClientRects().length);
+    if(buttons.length!==1)return false;
+    buttons[0].click();return true;
+  })()`),'Expected unique Firefox Welcome control not available: '+label);
+  assert.equal(await evaluate(setup,"browser.permissions.contains({permissions:['history']})"),false);
+  await click('Next');
+  await click('Skip import');
+  await poll(()=>evaluate(setup,`(()=>{
+    const input=document.querySelector('#exclusion');
+    if(!input)return false;
+    input.value='private.example';
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    return true;
+  })()`),'Firefox exclusion input unavailable');
+  await click('Add');
+  await poll(()=>evaluate(setup,"document.body.textContent.includes('Remove private.example')"),'Firefox exclusion chip missing');
+  await click('30 days');
+  await click('Next');
+  await click('Start Visual Timeline');
+  await poll(()=>evaluate(setup,"document.body.textContent.includes('No imported history.')"),'Firefox did not finish skip-import setup');
+  await command('browsingContext.reload',{context:setup,wait:'complete'});
+  await poll(()=>evaluate(setup,"document.body.textContent.includes('No imported history.')"),'Firefox did not persist skip-import setup');
+  const settings=JSON.parse(await evaluate(setup,"browser.storage.local.get('earlier-privacy-v1').then(r=>JSON.stringify(r['earlier-privacy-v1']))"));
+  assert.deepEqual(settings,{onboardingCompleted:true,captureEnabled:false,retentionDays:30,excludedDomains:['private.example']});
+  assert.equal(await evaluate(setup,"browser.permissions.contains({permissions:['history']})"),false);
+  const testing=initial===setup?(await command('browsingContext.create',{type:'tab'})).context:initial;
+  // Separate positive visibility control; no network access is granted to the
+  // packaged extension. Observe one real HTTP(S) request from an ordinary tab.
+  neutral=testing;
+  server=createFixture();
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  await command('browsingContext.navigate',{context:neutral,url:'http://127.0.0.1:'+server.address().port+'/article',wait:'complete'});
+  assert(positiveNetworkRequests.length>0,'Firefox BiDi missed the ordinary request positive control');
+  extensionContexts.add(testing);
+  await command('browsingContext.navigate',{context:testing,url:origin+'/popup.html',wait:'complete'});
+  const x=await command('script.evaluate',{target:{context:testing},awaitPromise:true,expression:`(async()=>{
     const canvas=document.createElement('canvas'); canvas.width=96; canvas.height=64;
     const p=canvas.getContext('2d'); p.fillStyle='#7392bb'; p.fillRect(0,0,96,64);
     const jpeg=canvas.toDataURL('image/jpeg',0.9);
@@ -186,7 +258,21 @@ try {
   assert.equal(first.mime,'image/webp');
   assert.deepEqual(Object.keys(first).sort(),['bytes','duplicate','hash','height','mime','width']);
   assert.equal(second?.duplicate,true,JSON.stringify(second));
-  await verifyFirefoxReel({command,context,rewind:'moz-extension://'+uuid+'/rewind.html',downloads});
+  const whenConfirm=()=>new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{ws.removeEventListener('message',handle);reject(Error('Firefox delete confirmation did not open'));},8000);
+    function handle(event){
+      const msg=JSON.parse(event.data);
+      if(msg.method!=='browsingContext.userPromptOpened'||msg.params.context!==testing)return;
+      clearTimeout(timer);ws.removeEventListener('message',handle);
+      if(msg.params.type!=='confirm'||msg.params.message!=='Permanently delete this saved screenshot? This does not change your browser history.')return reject(Error('Unexpected Firefox confirmation prompt'));
+      resolve(msg.params);
+    }
+    ws.addEventListener('message',handle);
+  });
+  await command('session.subscribe',{events:['browsingContext.userPromptOpened']});
+  await verifyFirefoxReel({command,context:testing,rewind:origin+'/rewind.html',downloads,whenConfirm});
+  assert.equal(extensionRequests.length,0,'Firefox BiDi observed extension-attributed HTTP(S)');
+  console.log(JSON.stringify({firefoxFreshInstall:true,skipHistoryPersisted:true,excludedDomainPersisted:true,retentionDays:30,overviewDeletion:true,extensionContextHttpRequests:0,ordinaryHttpPositiveControl:true,networkScope:'BiDi browsing-context/available initiator attribution only'}));
   await command('webExtension.uninstall',{extension:addonId});
   console.log('Packaged Firefox MV3 event page returned WebP metadata, then a session duplicate.');
   }

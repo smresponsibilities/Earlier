@@ -676,7 +676,7 @@ try{
   const helper=spawn('pwsh.exe',['-STA','-NoProfile','-NonInteractive','-File',
     fileURLToPath(new URL('./windows-save-as.ps1',import.meta.url)),
     '-ExpectedBinary',launched.executablePath,'-ExpectedFile',nativeFile,'-ExpectedPid',String(launched.pid),
-    '-Browser',brand==='edge'?'Edge':'Chrome','-WaitForReadySignal',...(brand==='edge'?['-ObserveOnlyEdgeBrowserFlyout']:[])],
+    '-Browser',brand==='edge'?'Edge':'Chrome','-WaitForReadySignal'],
   {windowsHide:true,stdio:['pipe','pipe','pipe']});
   let stdout='',timeout=false;
   const readySignal='EARLIER_NATIVE_SAVE_AS_READY';

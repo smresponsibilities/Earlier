@@ -9,7 +9,7 @@ function fixture(action) {
     const db=await request(indexedDB.open('earlier-vault-v1'));
     const dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('earlier-vault-v1',{create:true});
     try {
-      if(action==='drop') { await dir.removeEntry('ff-reel-1.webp'); return true; }
+      if(action==='drop') { await dir.removeEntry('frame-00000000-0000-4000-8000-000000000001'); return true; }
       if(action==='read') {
         const keys=await request(db.transaction('frames').objectStore('frames').getAllKeys());
         const files={};
@@ -32,7 +32,7 @@ function fixture(action) {
         for(let j=0;j<11;j++) draw.fillRect(12+j*12,24+i*12,6,82-j);
         const image=await canvas.convertToBlob({type:'image/webp',quality:0.9});
         if(image.type!=='image/webp') throw new Error('Fixture browser failed to produce WebP');
-        const id='ff-reel-'+i, file=id+'.webp';
+        const id='ff-reel-'+i, file='frame-00000000-0000-4000-8000-00000000000'+i;
         const w=await (await dir.getFileHandle(file,{create:true})).createWritable();
         await w.write(image); await w.close();
         frames.push({id,file,day,ts:ts+i*1000,bytes:image.size,segment:'ff-reel',domain:'fixture.test',url:'https://fixture.test',source:'browser'});
@@ -53,7 +53,7 @@ function fixture(action) {
   })();
 }
 
-export async function verifyFirefoxReel({command, context, rewind, downloads}) {
+export async function verifyFirefoxReel({command, context, rewind, downloads, whenConfirm}) {
   const evaluate = async expression => {
     const result=await command('script.evaluate',{target:{context},awaitPromise:true,
       expression:'(async()=>JSON.stringify(await ('+expression+')))()'});
@@ -116,5 +116,26 @@ export async function verifyFirefoxReel({command, context, rewind, downloads}) {
   await poll(status,s=>s===refused,'Missing input did not fail closed');
   assert.deepEqual((await readdir(downloads)).sort(),existingDownloads,'Missing input produced a download');
   assert.deepEqual(await model('read'),missing,'Failure unexpectedly changed remaining captures');
+  if(whenConfirm){
+    const beforeDelete=await model('read');
+    const pendingPrompt=whenConfirm();
+    // Do not await a blocking renderer call before consuming the native
+    // confirmation. This is a disposable browser dialog, not permission UI.
+    await evaluate(`(()=>{
+      const button=[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='Delete selected screenshot'&&!e.disabled);
+      if(!button)return false;
+      setTimeout(()=>button.click(),0);
+      return true;
+    })()`).then(ok=>assert(ok,'Firefox selected screenshot delete control unavailable'));
+    await pendingPrompt;
+    await command('browsingContext.handleUserPrompt',{context,accept:true});
+    await poll(status,s=>s.startsWith('Saved screenshot deleted.'),'Firefox screenshot deletion did not finish');
+    await nav();
+    const afterDelete=await model('read');
+    assert.deepEqual(afterDelete.keys,beforeDelete.keys.filter(id=>id!=='ff-reel-0'));
+    const expected=structuredClone(beforeDelete.files);
+    delete expected['frame-00000000-0000-4000-8000-000000000000'];
+    assert.deepEqual(afterDelete.files,expected,'Firefox screenshot deletion did not persist or changed an unrelated file');
+  }
   console.log(JSON.stringify({firefoxWebM:bytes?'exported-and-decoded':'capability-unavailable-failed-closed',bytes,capability,missingInputFailedClosed:true,physicalAcceptance:false}));
 }

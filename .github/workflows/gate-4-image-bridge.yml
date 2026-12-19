@@ -27,6 +27,7 @@ jobs:
       - if: runner.os == 'Windows'
         run: node .test-tools/node_modules/playwright/cli.js install chromium firefox
       - run: node scripts/image-gate/browser.mjs
+      - uses: ./.github/actions/pnpm-store-cache
       - run: npm exec -y pnpm@11.25.0 -- install --frozen-lockfile
       - run: npm exec -y pnpm@11.25.0 -- build
       - run: node scripts/check-build.mjs

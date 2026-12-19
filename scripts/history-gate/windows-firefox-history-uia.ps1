@@ -60,9 +60,8 @@ $exclude=@(
  [System.Windows.Automation.ControlType]::Window,
  [System.Windows.Automation.ControlType]::Document
 )
-$labelKinds=@{'Earlier requests additional permissions'='title';'Access browsing history'='warning';'Allow'='allow';'Deny'='deny'}
 $result=[ordered]@{browserForeground=$false;browserProfileBound=$true;directLauncherOwner=($owner -eq $BrowserPid);
- titleSeen=$false;historyWarningSeen=$false;allowButtonSeen=$false;denyButtonSeen=$false;ownedPanelSeen=$false;titleInAggregatedText=$false;historyInAggregatedText=$false;exactBoundPanel=$false;scanCapped=$false;nativeDecision=$false;ocrAttempted=$false;ocrRead=$false;ocrTitle=$false;ocrWarning=$false;ocrAllow=$false;ocrDeny=$false}
+ titleSeen=$false;historyWarningSeen=$false;allowButtonSeen=$false;denyButtonSeen=$false;ownedPanelSeen=$false;titleInAggregatedText=$false;historyInAggregatedText=$false;exactBoundPanel=$false;scanCapped=$false;nativeDecision=$false;ocrAttempted=$false;ocrRead=$false;ocrTitle=$false;ocrWarning=$false;ocrAllow=$false;ocrDeny=$false;splitTitlePanel=$false;compositeCandidates=0}
 # Fixture-only request gesture. BiDi cannot send pointer input to the
 # privileged extension renderer, and Firefox UIA did not expose its focused
 # renderer control. Obtain a Chromium-independent real mouse gesture using
@@ -206,23 +205,31 @@ do {
           if ($caption -match 'Earlier\s+requests additional permissions') { $result.titleInAggregatedText=$true }
           if ($caption -match 'Access browsing history') { $result.historyInAggregatedText=$true }
         }
-        if ($state.ProcessId -eq $owner -and -not $state.IsOffscreen -and $labelKinds.ContainsKey($state.Name)) {
-          $kind=$labelKinds[$state.Name]
-          if (($kind -ne 'allow' -and $kind -ne 'deny') -or ($state.IsEnabled -and $state.ControlType -eq $button)) {
-            switch ($kind) {
-              'title' {$result.titleSeen=$true}
-              'warning' {$result.historyWarningSeen=$true}
-              'allow' {$result.allowButtonSeen=$true}
-              'deny' {$result.denyButtonSeen=$true}
-            }
+        if ($state.ProcessId -eq $owner -and -not $state.IsOffscreen -and $state.ControlType -ne [System.Windows.Automation.ControlType]::Document) {
+          $name=(([string]$state.Name) -replace '\s+',' ').Trim()
+          $kinds=@()
+          if ($state.ControlType -eq $button) {
+            if($state.IsEnabled -and $name -ceq 'Allow'){$kinds+=@('allow');$result.allowButtonSeen=$true}
+            if($state.IsEnabled -and $name -ceq 'Deny'){$kinds+=@('deny');$result.denyButtonSeen=$true}
+          } else {
+            # Mozilla's chrome notification can split the highlighted extension
+            # name from the extension permission heading into accessible nodes.
+            if ($caption -match '(?i)\bEarlier requests additional permissions\b') {$kinds+=@('title');$result.titleSeen=$true}
+            if ($name -ceq 'Earlier') {$kinds+=@('earlierPart')}
+            if ($name -ceq 'requests additional permissions') {$kinds+=@('titlePart')}
+            if ($caption -match '(?i)\bAccess browsing history\b') {$kinds+=@('warning');$result.historyWarningSeen=$true}
+          }
+          if ($kinds.Count) {
             $ancestor=$node
-            for ($i=0;$i -lt 5;$i++) {
-              $ancestor=$walker.GetParent($ancestor)
+            for ($i=0;$i -lt 12;$i++) {
+              $ancestor=$raw.GetParent($ancestor)
               if ($null -eq $ancestor -or $ancestor.Current.ProcessId -ne $owner -or $exclude -contains $ancestor.Current.ControlType) { break }
               $key=$ancestor.GetRuntimeId() -join ':'
-              if (-not $regions.ContainsKey($key)) { $regions[$key]=@{} }
-              if (-not $regions[$key].ContainsKey($kind)) { $regions[$key][$kind]=[Collections.Generic.HashSet[string]]::new() }
-              [void]$regions[$key][$kind].Add(($node.GetRuntimeId() -join ':'))
+              if (-not $regions.ContainsKey($key)) { $regions[$key]=@{anchor=$ancestor} }
+              foreach($kind in $kinds){
+                if (-not $regions[$key].ContainsKey($kind)) { $regions[$key][$kind]=@{} }
+                $regions[$key][$kind][($node.GetRuntimeId() -join ':')]=$node
+              }
             }
           }
         }
@@ -257,12 +264,27 @@ do {
       }
     }
     if ([EarlierFirefoxHistoryEvidence]::GetForegroundWindow() -eq $foreground) {
+      $candidates=@{}
       foreach ($group in $regions.Values) {
-        if ($group.Count -eq 4 -and @($group.Values | Where-Object { $_.Count -ne 1 }).Count -eq 0) {
-          $result.exactBoundPanel=$true
-          break
+        if ($group.allow.Count -ne 1 -or $group.deny.Count -ne 1 -or $group.warning.Count -lt 1) { continue }
+        $split=$group.earlierPart.Count -eq 1 -and $group.titlePart.Count -eq 1
+        if ($group.title.Count -lt 1 -and -not $split) {continue}
+        $bound=$false;$up=$group.anchor
+        for($level=0;$level -lt 24 -and $null -ne $up;$level++){
+          if($up.Current.ProcessId -ne $owner -or $up.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document){break}
+          foreach($root in $roots){
+            if($root -and [System.Windows.Automation.Automation]::Compare($root,$up)){$bound=$true;break}
+          }
+          if($bound){break}
+          $up=$raw.GetParent($up)
         }
+        if(-not $bound){continue}
+        $result.splitTitlePanel=$result.splitTitlePanel -or $split
+        $pair=(@($group.allow.Keys)[0])+'|'+(@($group.deny.Keys)[0])
+        $candidates[$pair]=$true
       }
+      $result.compositeCandidates=$candidates.Count
+      $result.exactBoundPanel=$candidates.Count -eq 1
     }
     if ($result.exactBoundPanel) { break }
   } catch [System.Windows.Automation.ElementNotAvailableException] {}

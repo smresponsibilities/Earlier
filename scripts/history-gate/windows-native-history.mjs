@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {createServer} from 'node:http';
+import {randomBytes} from 'node:crypto';
 import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -13,6 +14,7 @@ const brand=process.argv[3]??'chrome';
 assert(['deny','grant','revoke'].includes(mode),'Select a single permission scenario');
 assert(['chrome','edge'].includes(brand),'Unsupported signed Chromium browser');
 const grant=mode!=='deny';
+const fixtureTitle='Earlier CI consent '+randomBytes(12).toString('hex');
 assert.equal(process.platform,'win32','Windows hosted fixture required');
 const sha=process.env.EARLIER_EXPECTED_SHA;
 const dir=process.env.EARLIER_HISTORY_RECEIPT_DIRECTORY;
@@ -38,12 +40,12 @@ async function eventually(check,message,ms=9000){
 }
 function native(launched,action){
   const res=spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-File',helper,'-ExpectedPid',
-    String(launched.pid),'-ExpectedBinary',launched.executablePath,'-Mode',action],
+    String(launched.pid),'-ExpectedBinary',launched.executablePath,'-Mode',action,'-FixtureTitle',fixtureTitle],
   {encoding:'utf8',windowsHide:true,timeout:25000});
   if(res.status!==0||res.error){
     const stderr=(res.stderr??'').replace(/\x1b\[[0-9;]*m/g,'').replace(/\r?\n\s*\|\s*/g,'');
     note.nativeError=['no-interactive-desktop','foreground-not-signed-test-pid','prompt-foreground-changed',
-      'unique-native-history-prompt-not-found','prompt-action-not-focused'].find(reason=>stderr.includes('history-input:'+reason))??
+      'unique-native-history-prompt-not-found','prompt-action-not-focused','edge-fixture-title-invalid','edge-fixture-window-unattested','edge-exact-window-not-foreground'].find(reason=>stderr.includes('history-input:'+reason))??
       (res.error?.code==='ETIMEDOUT'?'helper-timeout':/ParserError|MissingEndCurlyBrace|ParserException/.test(stderr)?'helper-parser-error':'helper-failed');
     note.nativeExitCode=res.status;
     const diagnostic=(res.stdout??'').match(/^earlier-history-diagnostic (\{[^\r\n]+\})\r?$/m)?.[1];
@@ -173,6 +175,7 @@ try{
   await eventually(()=>click(welcome,'Next'),'Welcome screen did not advance');
   assert.equal(await hasHistory(welcome),false,'History permission existed without consent');
   note.permissionInitiallyAbsent=true;
+  if(brand==='edge') assert.equal(await run(welcome,title=>{document.title=title;return document.title},fixtureTitle),fixtureTitle);
   const initial=await state(welcome);
   assert.equal(initial.record,undefined,'Onboarding data existed before consent');
   assert.equal(initial.settings?.captureEnabled??false,false);
@@ -220,6 +223,7 @@ try{
   note.nativePrompt=decision.nativeWarningAndTwoActions===true;
   assert(['verified-edge-owned-panel','exact-foreground-prompt'].includes(decision.promptBinding));
   note.promptBinding=decision.promptBinding;
+  if(brand==='edge')note.edgeForegroundRetargeted=decision.edgeForegroundRetargeted===true;
   note.exactPromptActionFocused=decision.exactPromptActionFocused===true;
   note.nativeDecision=decision.nativeDecisionKey===true;
   assert(note.nativePrompt&&note.exactPromptActionFocused&&note.nativeDecision);

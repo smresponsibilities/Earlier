@@ -43,24 +43,6 @@ jobs:
           $errors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'scripts/history-gate/windows-history-input.ps1'), [ref]$tokens, [ref]$errors)
           if ($errors.Count) { throw ($errors | ForEach-Object { $_.ToString() } | Out-String) }
-      # Suppress Edge's unrelated first-run/sign-in overlay in this disposable
-      # hosted job only. These settings do not affect extension permission UI.
-      - name: Isolate signed Edge from first-run sign-in
-        if: matrix.browser == 'edge'
-        shell: pwsh
-        run: |
-          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
-            throw 'Requires disposable GitHub-hosted Windows runner'
-          }
-          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
-          New-Item $key -Force | Out-Null
-          New-ItemProperty $key HideFirstRunExperience -Value 1 -PropertyType DWord -Force | Out-Null
-          New-ItemProperty $key BrowserSignin -Value 0 -PropertyType DWord -Force | Out-Null
-          New-ItemProperty $key SyncDisabled -Value 1 -PropertyType DWord -Force | Out-Null
-          $readback = Get-ItemProperty $key
-          if ($readback.HideFirstRunExperience -ne 1 -or $readback.BrowserSignin -ne 0 -or $readback.SyncDisabled -ne 1) {
-            throw 'Disposable Edge first-run settings did not persist'
-          }
       - name: Verify native History consent in signed browser
         env:
           EARLIER_HISTORY_RECEIPT_DIRECTORY: ${{ runner.temp }}/earlier-history

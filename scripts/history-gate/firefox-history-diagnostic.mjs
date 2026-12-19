@@ -37,8 +37,9 @@ export async function diagnoseFirefoxHistory({setup,evalIn,poll,child,executable
     note.trustedRequestClicks=counts.trusted;note.activeRequestClicks=counts.active;
     assert.equal(counts.trusted,1);assert.equal(counts.active,1);
     for(const key of ['browserForeground','browserProfileBound','directLauncherOwner','titleSeen','historyWarningSeen',
-      'allowButtonSeen','denyButtonSeen','ownedPanelSeen','titleInAggregatedText','historyInAggregatedText','exactBoundPanel','scanCapped','ocrAttempted','ocrRead','ocrTitle','ocrWarning','ocrAllow','ocrDeny']) note[key]=evidence[key]===true;
+      'allowButtonSeen','denyButtonSeen','ownedPanelSeen','titleInAggregatedText','historyInAggregatedText','exactBoundPanel','scanCapped','ocrAttempted','ocrRead','ocrTitle','ocrWarning','ocrAllow','ocrDeny','splitTitlePanel']) note[key]=evidence[key]===true;
     assert.equal(evidence.nativeDecision,false);
+    if(Number.isInteger(evidence.compositeCandidates)&&evidence.compositeCandidates>=0&&evidence.compositeCandidates<=768)note.compositeCandidates=evidence.compositeCandidates;
     note.permissionAfterObservation=await permission();
     assert.equal(note.permissionAfterObservation,false,'Read-only diagnostic changed permission');
     note.verdict=note.browserForeground&&note.browserProfileBound&&note.exactBoundPanel?

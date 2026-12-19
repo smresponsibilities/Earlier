@@ -1,15 +1,24 @@
 param(
   [Parameter(Mandatory)][int]$ExpectedPid,
   [Parameter(Mandatory)][string]$ExpectedBinary,
-  [Parameter(Mandatory)][ValidateSet('deny','grant')][string]$Mode
+  [Parameter(Mandatory)][ValidateSet('deny','grant')][string]$Mode,
+  [string]$FixtureTitle
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms,UIAutomationClient,UIAutomationTypes
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class EarlierHistoryInput {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder message,int size);
+  public static string WindowCaption(IntPtr h) {
+    var caption = new StringBuilder(256);
+    GetWindowText(h,caption,caption.Capacity);
+    return caption.ToString();
+  }
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h,uint flags);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumCallback cb, IntPtr ignored);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
@@ -45,6 +54,36 @@ $warningLong = 'Read and change your browsing history on all your signed-in devi
 $warningShort = 'Read and change your browsing history'
 $hwnd = Get-ExactForeground
 if ($hwnd -eq [IntPtr]::Zero) { throw 'history-input:foreground-not-signed-test-pid' }
+$edgeRoot = $hwnd
+$edgeForegroundRetargeted = $false
+if ($isEdge) {
+  if ($FixtureTitle -cnotmatch '^Earlier CI consent [a-f0-9]{24}$') {
+    throw 'history-input:edge-fixture-title-invalid'
+  }
+  # A hosted first-run/profile popup can own overall foreground and share the
+  # signed Edge PID. Bind by the per-run synthetic welcome tab title, then
+  # focus that exact same-process browser HWND without dismissing any popup.
+  $prefix='^'+[regex]::Escape($FixtureTitle)+'(?:$| - )'
+  $targetRoots=@([EarlierHistoryInput]::VisibleOwned([uint32]$ExpectedPid) | Where-Object {
+    [EarlierHistoryInput]::GetAncestor($_,3) -eq $_ -and
+    [EarlierHistoryInput]::WindowCaption($_) -cmatch $prefix
+  })
+  if ($targetRoots.Count -ne 1) { throw 'history-input:edge-fixture-window-unattested' }
+  $edgeRoot=$targetRoots[0]
+  if ($hwnd -ne $edgeRoot -and [EarlierHistoryInput]::GetAncestor($hwnd,3) -ne $edgeRoot) {
+    [void][EarlierHistoryInput]::SetForegroundWindow($edgeRoot)
+    $deadline=[DateTime]::UtcNow.AddSeconds(2)
+    do {
+      Start-Sleep -Milliseconds 50
+      $hwnd=Get-ExactForeground
+      if($hwnd -ne [IntPtr]::Zero -and ($hwnd -eq $edgeRoot -or [EarlierHistoryInput]::GetAncestor($hwnd,3) -eq $edgeRoot)){break}
+    } while([DateTime]::UtcNow -lt $deadline)
+    if ($hwnd -eq [IntPtr]::Zero -or ($hwnd -ne $edgeRoot -and [EarlierHistoryInput]::GetAncestor($hwnd,3) -ne $edgeRoot)) {
+      throw 'history-input:edge-exact-window-not-foreground'
+    }
+    $edgeForegroundRetargeted=$true
+  }
+}
 function Get-PromptCandidate($root) {
   $warningCondition = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty,$warningLong)
   $warnings = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$warningCondition)

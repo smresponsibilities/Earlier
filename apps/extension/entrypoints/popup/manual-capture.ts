@@ -67,19 +67,25 @@ export function mountManualCapture(target: HTMLElement) {
   checked.addEventListener('change', () => { changed(); button.disabled = !checked.checked || running; });
 
   button.addEventListener('click', event => {
-    if (!event.isTrusted || !navigator.userActivation?.isActive || !checked.checked || running || !alive) return;
+    if (!event.isTrusted || !checked.checked || running || !alive) return;
+    if (!navigator.userActivation) {
+      status.textContent = 'This browser does not support the controls required for manual screenshots.';
+      return;
+    }
+    if (!navigator.userActivation.isActive) return;
     running = true;
     checked.disabled = true;
     button.disabled = true;
     const clickedEpoch = epoch;
     let phase: Phase = 'tab';
     let rateLimited = false;
+    let eligibleSnapshot = false;
     void (async () => {
-      if (!navigator.locks || !browser.storage.session) return 'unavailable';
+      if (!navigator.locks || !browser.storage.session || typeof browser.tabs.captureVisibleTab !== 'function') return 'unsupported';
       return navigator.locks.request(LOCK, { ifAvailable:true }, async lock => {
         if (!lock || !alive || epoch !== clickedEpoch) return 'busy';
         const pinned = await initial;
-        if (!pinned) return 'blocked';
+        if (!pinned) return 'no-tab';
         let options: Settings = {};
         const snapshot = async (): Promise<CaptureSnapshot | null> => {
           const priorPhase = phase;
@@ -91,6 +97,7 @@ export function mountManualCapture(target: HTMLElement) {
           if (!tab || !alive || epoch !== clickedEpoch || tab.tabId !== pinned.tabId ||
               tab.windowId !== pinned.windowId || tab.url !== pinned.url) return null;
           phase = priorPhase;
+          eligibleSnapshot = true;
           return {...tab,captureEnabled:true,foregroundGesture:true,focused:true,incognito:false,idleState:'active',
             consentGeneration:clickedEpoch,navigationGeneration:clickedEpoch,focusGeneration:clickedEpoch,now:Date.now()};
         };
@@ -149,7 +156,10 @@ export function mountManualCapture(target: HTMLElement) {
     })().then(result => {
       if (result === 'stored') status.textContent = 'Screenshot saved in this browser.';
       else if (rateLimited || result === 'rate-limited') status.textContent = 'Wait a moment before saving another screenshot.';
-      else if (result === 'blocked') status.textContent = 'Screenshot was not saved. Reopen on a permitted tab and try again.';
+      else if (result === 'unsupported') status.textContent = 'This browser does not support the controls required for manual screenshots.';
+      else if (result === 'no-tab' || (result === 'blocked' && !eligibleSnapshot)) {
+        status.textContent = 'No eligible tab was found. Keep a normal web page focused and reopen Earlier from the toolbar.';
+      } else if (result === 'blocked') status.textContent = 'Screenshot was not saved. Reopen on a permitted tab and try again.';
       else if (result === 'invalidated') status.textContent = 'The tab or capture permission changed. Reopen Earlier and try again.';
       else if (result === 'busy') status.textContent = 'Earlier could not start this save. Reopen it and try again.';
       else if (result === 'duplicate') status.textContent = failureMessage.encode;

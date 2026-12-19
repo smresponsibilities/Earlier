@@ -34,7 +34,7 @@ for (const browser of ['chrome', 'edge', 'firefox']) {
   assert.equal(manifest.content_security_policy.extension_pages, csp);
   for (const key of blocked) assert(!manifest[key]?.length && (Array.isArray(manifest[key]) || manifest[key] === undefined), browser + ': unexpected ' + key);
   assert.deepEqual((manifest.permissions ?? []).toSorted(), firefox ? ['activeTab', 'storage'] : ['activeTab', 'offscreen', 'storage'], browser + ': unexpected mandatory permission');
-  assert.deepEqual(manifest.optional_permissions?.toSorted(), firefox ? ['history'] : ['history', 'tabGroups']);
+  assert.deepEqual(manifest.optional_permissions?.toSorted(), firefox ? ['history'] : ['history', 'tabCapture', 'tabGroups']);
   assert.deepEqual(JSON.parse(await readFile(new URL('_locales/en/messages.json', folder), 'utf8')), locale);
   const background = manifest.background;
   if (firefox) {
@@ -46,13 +46,23 @@ for (const browser of ['chrome', 'edge', 'firefox']) {
     assert.ok(background.service_worker);
     assert.equal(background.scripts, undefined);
   }
+  if (firefox) assert.equal(manifest.commands, undefined, 'Firefox must not expose a recording command');
+  else assert.deepEqual(manifest.commands, {
+    'stop-session': { description: 'Stop the active Earlier recording session' },
+  }, browser + ': stop-session must be the only command and must ship unbound');
   const scripts = background.scripts ?? [background.service_worker];
   let gzip = 0;
+  let tabUpdates = 0;
   for (const script of scripts) {
     const bytes = await readFile(new URL(script, folder));
-    assert.doesNotMatch(bytes.toString(), /captureVisibleTab|registerContentScripts|permissions\.request|onUpdated\.addListener/);
+    const source = bytes.toString();
+    assert.doesNotMatch(source, /captureVisibleTab|registerContentScripts|permissions\.request/);
+    // Chromium may watch one tab-update stream to invalidate an explicitly
+    // started session. Firefox remains manual-only with no passive watcher.
+    tabUpdates += Array.from(source.matchAll(/onUpdated\.addListener/g)).length;
     gzip += gzipSync(bytes).length;
   }
+  assert(tabUpdates <= (firefox ? 0 : 1), browser + ': unexpected tab-update listeners');
   assert(gzip <= maxBackgroundBytes);
   assert(await stat(new URL(manifest.action.default_popup, folder)));
   const dirs = await readdir(folder);

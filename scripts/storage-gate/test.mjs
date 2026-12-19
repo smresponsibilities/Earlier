@@ -207,12 +207,29 @@ try {
         });
         const originalFrames = (await framesOnDay(db,day)).length;
         const beforeDeltas = await readCount('search_deltas');
-        const denied = await client.guardedPut(draft, new ArrayBuffer(32), async () => false).then(() => '', error => error.message);
+        const stagedNames = async () => { const names = []; for await (const name of dir.keys()) names.push(name); return names.sort().join(','); };
+        const priorNames = await stagedNames();
+        const phases = [];
+        const preDenied = await client.guardedPut(draft, new ArrayBuffer(32), async () => {
+          phases.push('commit'); return true;
+        }, {beforeStage:async () => {
+          phases.push(await stagedNames() === priorNames ? 'stage' : 'stage-already-written');
+          return false;
+        }}).then(() => '', error => error.message);
+        if (preDenied !== 'Capture staging authorization invalidated' || phases.join(',') !== 'stage' ||
+            await stagedNames() !== priorNames) throw new Error('Denied pre-stage guard touched the vault');
+        phases.length = 0;
+        const denied = await client.guardedPut(draft, new ArrayBuffer(32), async () => {
+          phases.push('commit'); return false;
+        }, {beforeStage:async () => { phases.push('stage'); return true; }}).then(() => '', error => error.message);
+        if (phases.join(',') !== 'stage,commit' || await stagedNames() !== priorNames)
+          throw new Error('Staged commit denial skipped a phase or left a payload');
         if (denied !== 'Capture authorization invalidated' || (await framesOnDay(db,day)).length !== originalFrames ||
             (await readCount('search_shards')) !== 0 || (await readCount('search_deltas')) !== beforeDeltas ||
             (await client.request({kind:'repair'})).pruned) throw new Error('Denied capture altered durable state or left staged data');
       }
-      await client.guardedPut(draft, new ArrayBuffer(32), async () => true);
+      await client.guardedPut(draft, new ArrayBuffer(32), async () => true,
+        i === 50 ? {beforeStage:async () => true} : undefined);
     }
     const readStore = (store, key) => readRequest(db.transaction(store).objectStore(store).get(key));
     const deltaCount = await readRequest(db.transaction('search_deltas').objectStore('search_deltas').index('by_month').count(month));

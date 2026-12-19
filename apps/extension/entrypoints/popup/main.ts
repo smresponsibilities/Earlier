@@ -7,6 +7,7 @@ import Popup from './Popup.svelte';
 import { resolveActiveTab } from './active-tab';
 import { exclusionHost } from './exclusion';
 import { mountManualCapture } from './manual-capture';
+import { mountForegroundSession } from './foreground-session';
 import { mountRecovery } from './recovery';
 
 const KEY = 'earlier-privacy-v1';
@@ -26,6 +27,7 @@ const domain = anchor('popup-domain');
 const actions = anchor('popup-controls');
 const drawer = anchor('popup-recovery-drawer') as HTMLDetailsElement;
 const controls: HTMLButtonElement[] = [];
+const setSessionScope = mountForegroundSession(anchor('popup-foreground-session'));
 const action = (label: string, fn: () => Promise<void>) => {
   const button = document.createElement('button');
   button.type = 'button';
@@ -74,6 +76,7 @@ async function refresh() {
   domain.textContent = url ? canonicalCaptureHost(url) : 'Switch to a web tab to save';
   state.dataset.mode = paused ? 'paused' : result === 'user-block' ? 'excluded'
     : result === 'allowed' ? 'ready' : result ? 'restricted' : 'unavailable';
+  setSessionScope(tab, !paused && result === 'allowed');
   state.textContent = paused ? 'Screenshot saving paused until '+new Date(prior.pauseUntil!).toLocaleTimeString()
     : result === 'user-block' ? 'Excluded site'
     : result === 'allowed' ? 'Ready for manual saves'

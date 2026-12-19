@@ -33,7 +33,7 @@ export function mountManualCapture(target: HTMLElement) {
   button.type = 'button';
   button.textContent = 'Save current tab';
   const privacy = document.createElement('p');
-  privacy.textContent = 'Saves the visible tab locally on this device. Nothing runs in the background.';
+  privacy.textContent = 'Manual Save takes one screenshot of the visible tab and stores it on this device.';
   const status = document.createElement('p');
   status.setAttribute('role','status');
   const openSaved = document.createElement('a');

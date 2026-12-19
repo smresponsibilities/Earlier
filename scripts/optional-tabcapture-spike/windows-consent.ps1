@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory)][int]$ExpectedPid,
   [Parameter(Mandatory)][string]$ExpectedBinary,
+  [Parameter(Mandatory)][ValidateSet('chrome','edge')][string]$Engine,
   [Parameter(Mandatory)][ValidateSet('deny','grant','toolbar','stop')][string]$Mode
 )
 $ErrorActionPreference = 'Stop'
@@ -11,6 +12,21 @@ using System.Runtime.InteropServices;
 public static class EarlierSpikeInput {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+  private delegate bool Callback(IntPtr hwnd, IntPtr param);
+  [DllImport("user32.dll")] private static extern bool EnumWindows(Callback fn, IntPtr param);
+  public static IntPtr[] SameOwnerWindows(uint pid, IntPtr ownerRoot) {
+    var found = new System.Collections.Generic.List<IntPtr>();
+    EnumWindows((hwnd,_) => {
+      if (found.Count >= 8) return false;
+      uint p;
+      GetWindowThreadProcessId(hwnd,out p);
+      if (p == pid && IsWindowVisible(hwnd) && GetAncestor(hwnd,3) == ownerRoot) found.Add(hwnd);
+      return true;
+    }, IntPtr.Zero);
+    return found.ToArray();
+  }
 }
 '@
 if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
@@ -79,28 +95,91 @@ function Get-PromptCandidate($root) {
   }
   return $null
 }
+function Get-ExactEdgeTitle($windowRoot) {
+  # No arbitrary labels or pixel bytes enter the receipt. This counts only
+  # the literal synthetic extension name in the same browser-owned tree.
+  $fixtureTitle=@()
+  foreach ($label in @('Earlier Optional Tab Capture Fixture','"Earlier Optional Tab Capture Fixture" has requested additional permissions.','Earlier Optional Tab Capture Fixture has requested additional permissions.')) {
+    $condition=[System.Windows.Automation.PropertyCondition]::new($element::NameProperty,$label)
+    $fixtureTitle += @($windowRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition))
+  }
+  foreach ($node in $fixtureTitle) {
+    if ($node.Current.IsOffscreen) { continue }
+    $child = $node
+    for ($d=0;$d -lt 18 -and $null -ne $child;$d++) {
+      if ($child.Current.ProcessId -ne $ExpectedPid -or $child.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document) { break }
+      if ([System.Windows.Automation.Automation]::Compare($child,$windowRoot)) { return $true }
+      $child = $walker.GetParent($child)
+    }
+  }
+  return $false
+}
+$edgeRoots=0
+$edgeTitleSeen=$false
+$edgeCandidates=0
+$edgeOwner=[IntPtr]::Zero
+if ($Engine -eq 'edge' -and $hwnd -ne [IntPtr]::Zero) { $edgeOwner=[EarlierSpikeInput]::GetAncestor($hwnd,3) }
 $deadline = [DateTime]::UtcNow.AddSeconds(10)
 $prompt = $null
 do {
   $hwnd = Get-ExactForeground
   if ($hwnd -ne [IntPtr]::Zero) {
     $script:SeenExactForeground = $true
-    $root = $element::FromHandle($hwnd)
-    try { $prompt = Get-PromptCandidate $root } catch [System.Windows.Automation.ElementNotAvailableException] {}
+    if ($Engine -eq 'edge') {
+      $foregroundOwner=[EarlierSpikeInput]::GetAncestor($hwnd,3)
+      if ($edgeOwner -eq [IntPtr]::Zero) { $edgeOwner=$foregroundOwner }
+      if ($edgeOwner -ne [IntPtr]::Zero -and $foregroundOwner -eq $edgeOwner) {
+        $roots = @([EarlierSpikeInput]::SameOwnerWindows([uint32]$ExpectedPid,$edgeOwner))
+        $edgeRoots=[Math]::Max($edgeRoots,$roots.Count)
+        $candidates=@()
+        # Exact same-process, same root-owner window only. Fail on ambiguity.
+        if ($roots.Count -lt 8) {
+          foreach ($peer in $roots) {
+            try {
+              $peerRoot = $element::FromHandle($peer)
+              $candidate = Get-PromptCandidate $peerRoot
+              $title = Get-ExactEdgeTitle $peerRoot
+              if ($title) { $edgeTitleSeen=$true }
+              if ($title -and $null -ne $candidate) {
+                $candidates += [PSCustomObject]@{Hwnd=$peer;Prompt=$candidate}
+              }
+            } catch [System.Windows.Automation.ElementNotAvailableException] {}
+          }
+        }
+        $edgeCandidates=[Math]::Max($edgeCandidates,$candidates.Count)
+        if ($candidates.Count -eq 1) {
+          $hwnd = $candidates[0].Hwnd
+          $prompt = $candidates[0].Prompt
+        }
+      }
+    } else {
+      $root = $element::FromHandle($hwnd)
+      try { $prompt = Get-PromptCandidate $root } catch [System.Windows.Automation.ElementNotAvailableException] {}
+    }
   }
   if ($null -eq $prompt) { Start-Sleep -Milliseconds 120 }
 } while ($null -eq $prompt -and [DateTime]::UtcNow -lt $deadline)
 if ($null -eq $prompt) {
   $diagnostic = if (-not $script:SeenExactForeground) {'NO_FOREGROUND'} elseif (-not $script:SeenExactWarning) {'NO_WARNING'} else {'NO_ATTESTED_ACTIONS'}
   [Console]::Error.WriteLine('EARLIER_CONSENT_' + $diagnostic)
+  if ($Engine -eq 'edge') {
+    [Console]::Error.WriteLine('EARLIER_EDGE_SCOPE roots=' + $edgeRoots + ' title=' + [int]$edgeTitleSeen + ' candidates=' + $edgeCandidates)
+  }
   throw 'host-consent:unique-native-host-prompt-not-found'
 }
 $key = if ($Mode -eq 'grant') {'Allow'} else {'Deny'}
 $target = $prompt[$key]
 $target.SetFocus()
-$recheck = Get-PromptCandidate ($element::FromHandle($hwnd))
+$root = $element::FromHandle($hwnd)
+$recheck = Get-PromptCandidate $root
 $focused = $element::FocusedElement
-if ((Get-ExactForeground) -ne $hwnd -or $null -eq $recheck -or $null -eq $focused -or
+$actualForeground=Get-ExactForeground
+$foregroundMatches=$actualForeground -eq $hwnd
+if ($Engine -eq 'edge') {
+  $foregroundMatches=$actualForeground -ne [IntPtr]::Zero -and
+    [EarlierSpikeInput]::GetAncestor($actualForeground,3) -eq $edgeOwner -and (Get-ExactEdgeTitle $root)
+}
+if (-not $foregroundMatches -or $null -eq $recheck -or $null -eq $focused -or
     -not $focused.Current.HasKeyboardFocus -or -not [System.Windows.Automation.Automation]::Compare($target,$focused) -or
     -not [System.Windows.Automation.Automation]::Compare($target,$recheck[$key])) {
       [Console]::Error.WriteLine('EARLIER_CONSENT_FOCUS_CHANGED')

@@ -198,7 +198,7 @@ async function sampleHeap() {
   return {worker:await measure(worker),renderer:await measure(main),offscreen};
 }
 const input=(mode)=>execFileSync('pwsh.exe',['-STA','-NoProfile','-File',join(here,'windows-consent.ps1'),
-  '-ExpectedPid',String(launched.pid),'-ExpectedBinary',launched.executablePath,'-Mode',mode],
+  '-ExpectedPid',String(launched.pid),'-ExpectedBinary',launched.executablePath,'-Engine',engine,'-Mode',mode],
   {encoding:'utf8',timeout:20000,windowsHide:true,stdio:['ignore','pipe','pipe']});
 async function nativeAction(page,mode='toolbar'){await page.focus();input(mode);}
 async function clickRequest(page){
@@ -229,6 +229,8 @@ async function nativeConsent(mode,{knownPriorGrant=false}={}) {
   catch(e){
     const code=String(e?.stderr??'').split(/\r?\n/).map(x=>x.trim()).find(x=>/^EARLIER_CONSENT_(?:NO_FOREGROUND|NO_WARNING|NO_ATTESTED_ACTIONS|FOCUS_CHANGED)$/.test(x));
     record('nativeFailure',code??'HELPER_UNCLASSIFIED');
+    const scoped=String(e?.stderr??'').match(/EARLIER_EDGE_SCOPE roots=([0-8]) title=([01]) candidates=([0-8])/);
+    if(scoped)record('edgeNativeSearch',{ownedWindowCount:+scoped[1],fixtureTitleSeen:scoped[2]==='1',attestedCandidateCount:+scoped[3]});
     throw new Error('native-tabcapture-consent-not-attested');
   }finally{
     const terminal=await state().catch(()=>null);

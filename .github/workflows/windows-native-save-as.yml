@@ -1,0 +1,47 @@
+name: Windows Native Save As
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-native-save-as.yml'
+      - 'scripts/backup-gate/**'
+      - 'scripts/smoke/official-edge.mjs'
+      - 'apps/extension/**'
+      - 'packages/**'
+      - 'pnpm-lock.yaml'
+permissions:
+  contents: read
+jobs:
+  signed-edge-native-save-as:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      EARLIER_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.EARLIER_EXPECTED_SHA }}
+      - name: Verify exact candidate SHA
+        shell: pwsh
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EARLIER_EXPECTED_SHA) { throw 'Save As candidate SHA mismatch.' }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:edge
+      - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2
+      - name: Hold, accept and round-trip the native Edge Save As dialog
+        env:
+          EARLIER_SAVE_AS_RECEIPT_DIRECTORY: ${{ runner.temp }}/earlier-native-save-as
+        run: node scripts/backup-gate/packaged.mjs native-edge-save-as
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: earlier-signed-edge-native-save-as
+          path: ${{ runner.temp }}/earlier-native-save-as/*.json
+          if-no-files-found: warn
+          retention-days: 14

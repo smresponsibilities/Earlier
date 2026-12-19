@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,rm,stat,writeFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -7,20 +8,34 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {launchOfficialEdge} from '../smoke/official-edge.mjs';
 const {chromium} = await import(new URL('../../.test-tools/node_modules/playwright/index.mjs',import.meta.url).href);
 const mode=process.argv[2]??'chromium';
-assert(['chromium','official-edge'].includes(mode),'Expected chromium or official-edge');
-const build=mode==='official-edge'?'edge-mv3':'chrome-mv3';
+assert(['chromium','official-edge','native-edge-save-as'].includes(mode),'Unknown backup gate mode');
+const nativeSaveAs=mode==='native-edge-save-as';
+const build=mode==='chromium'?'chrome-mv3':'edge-mv3';
 const dist=fileURLToPath(new URL('../../apps/extension/.output/'+build+'/',import.meta.url));
 const profile = await mkdtemp(join(tmpdir(),'earlier-backup-smoke-'));
+const downloads=join(profile,'synthetic-downloads');
 let context;
 try {
-  let origin, version;
-  if(mode==='official-edge'){
-    const result=await launchOfficialEdge(chromium,profile,dist);
+  let origin, version, executablePath;
+  if(mode!=='chromium'){
+    if (nativeSaveAs) {
+      const preferences=join(profile,'Default');
+      await mkdir(preferences,{recursive:true});
+      await mkdir(downloads,{recursive:true});
+      await writeFile(join(preferences,'Preferences'),JSON.stringify({download:{prompt_for_download:true,default_directory:downloads,directory_upgrade:true}}),{flag:'wx'});
+    }
+    const result=await launchOfficialEdge(chromium,profile,dist,{native:nativeSaveAs});
+    if(nativeSaveAs) assert(!result.blocked,result.blocked);
     if(result.blocked){
       console.log(result.blocked+(result.version?' ('+result.version+')':''));
       process.exitCode=2;
     }else{
-      ({context,origin,version}=result);
+      ({context,origin,version,executablePath}=result);
+      if(nativeSaveAs){
+        const nativeSession=await context.browser().newBrowserCDPSession();
+        try { await nativeSession.send('Browser.setDownloadBehavior',{behavior:'default'}); }
+        finally { await nativeSession.detach(); }
+      }
     }
   }else{
     const executablePath=process.env.EARLIER_CHROMIUM_EXECUTABLE;
@@ -30,10 +45,10 @@ try {
     origin='chrome-extension://'+new URL(sw.url()).host;
     version=context.browser()?.version();
   }
-  if(context)await checkBackup(context,origin,version);
-}finally{await context?.close();await rm(profile,{recursive:true,force:true});}
+  if(context)await checkBackup(context,origin,version,executablePath);
+}finally{try { await context?.close(); } finally { await rm(profile,{recursive:true,force:true,maxRetries:4,retryDelay:250}); }}
 
-async function checkBackup(context,origin,version){
+async function checkBackup(context,origin,version,executablePath){
   const p=await context.newPage();
   await p.goto(origin+'/rewind.html');
   const storage=p.locator('details.storage');
@@ -105,6 +120,28 @@ async function checkBackup(context,origin,version){
   await p.getByText('Imported metadata: 1 exclusions added, 1 labels and 1 pins matched, 2 unmatched.',{exact:true}).waitFor();
   await p.getByRole('button',{name:/Restored label.*Pinned/}).waitFor();
 
+  let payload, delayedMs, nativeFile;
+  const exportButton=p.getByRole('button',{name:'Export metadata backup'});
+  if(nativeSaveAs) {
+    nativeFile=join(downloads,'earlier-metadata-v1.json');
+    await p.bringToFront();
+    await exportButton.focus();
+    assert.equal(await exportButton.evaluate(node=>document.hasFocus()&&document.activeElement===node),true);
+    // DOM focus is setup only. The PowerShell helper sends both real Windows keys,
+    // checks the same native dialog before and after the delay, and then confirms.
+    const inputProof=JSON.parse(execFileSync('pwsh.exe',['-STA','-NoProfile','-File',
+      fileURLToPath(new URL('./windows-save-as.ps1',import.meta.url)),
+      '-ExpectedBinary',executablePath,'-ExpectedFile',nativeFile],
+    {encoding:'utf8',timeout:35000,windowsHide:true}));
+    delayedMs=inputProof.heldMs;
+    assert(inputProof.nativeSaveAs&&delayedMs>2200,'Native dialog was not proven to remain open');
+    const deadline=Date.now()+8000;
+    while(Date.now()<deadline) {
+      try { if ((await stat(nativeFile)).size>0) break; } catch(error) { if(error.code!=='ENOENT')throw error; }
+      await delay(100);
+    }
+    payload=await readFile(nativeFile,'utf8');
+  } else {
   // Observe the real blob without changing its URL, download or revoke behavior.
   await p.evaluate(()=>{
     const create=URL.createObjectURL.bind(URL);
@@ -115,16 +152,12 @@ async function checkBackup(context,origin,version){
     };
   });
   const download=p.waitForEvent('download');
-  const exportButton=p.getByRole('button',{name:'Export metadata backup'});
   await exportButton.focus();
   await exportButton.press('Enter');
   const first=await download;
   assert.equal(first.suggestedFilename(),'earlier-metadata-v1.json');
   assert.equal(await first.failure(),null);
-  const payload=await readFile(await first.path(),'utf8');
-  assert.deepEqual(JSON.parse(payload),{version:1,exclusions:['https://example.com','https://existing.test'],labels:[{frameId:id,title:'Restored label'}],pins:[id]});
-  assert.ok(!payload.includes('captured.test')&&!payload.includes('fixture.webp'));
-  assert.equal((await storageState()).options.pauseUntil,1234);
+  payload=await readFile(await first.path(),'utf8');
 
   // A trusted keyboard activation requests the same blob after a real delay.
   // This is browser download evidence, not a native Save As dialog test.
@@ -143,8 +176,13 @@ async function checkBackup(context,origin,version){
   assert.equal(second.suggestedFilename(),'earlier-delayed-fixture.json');
   assert.equal(await second.failure(),null);
   assert.equal(await readFile(await second.path(),'utf8'),payload);
-  const delayedMs=Math.floor(performance.now()-before);
+  delayedMs=Math.floor(performance.now()-before);
   assert(delayedMs>=2400,'Delayed fixture download did not occur after the expected delay');
+  }
+  assert.deepEqual(JSON.parse(payload),{version:1,exclusions:['https://example.com','https://existing.test'],labels:[{frameId:id,title:'Restored label'}],pins:[id]});
+  assert.ok(!payload.includes('captured.test')&&!payload.includes('fixture.webp'));
+  assert.equal((await storageState()).options.pauseUntil,1234);
+
 
   // Clear only synthetic edits, not screenshots, then round-trip the actual file.
   await p.evaluate(async id=>{
@@ -166,10 +204,19 @@ async function checkBackup(context,origin,version){
   },id);
   await p.reload();
   await openStorage();
-  await input.setInputFiles({name:'downloaded.json',mimeType:'application/json',buffer:Buffer.from(payload)});
+  await input.setInputFiles(nativeFile ?? {name:'downloaded.json',mimeType:'application/json',buffer:Buffer.from(payload)});
   await p.getByText('Imported metadata: 1 exclusions added, 1 labels and 1 pins matched, 0 unmatched.',{exact:true}).waitFor();
   await p.getByRole('button',{name:/Restored label.*Pinned/}).waitFor();
   assert.equal((await storageState()).frameCount,1);
-  console.log(JSON.stringify({status:'PASS',mode,version,build,negativePolicy:true,cancelUnchanged:true,
-    keyboardExport:true,backupRoundtrip:true,delayedMs,nativeSaveAs:false}));
+  const receipt={status:'PASS',mode,version,build,negativePolicy:true,cancelUnchanged:true,
+    keyboardExport:true,backupRoundtrip:true,delayedMs,nativeSaveAs,physicalWindows:false};
+  if(nativeSaveAs) {
+    const sha=process.env.EARLIER_EXPECTED_SHA;
+    assert(/^[0-9a-f]{40}$/.test(sha??''),'Receipt requires exact checkout SHA');
+    const dir=process.env.EARLIER_SAVE_AS_RECEIPT_DIRECTORY;
+    assert(dir,'Missing Save As evidence directory');
+    await mkdir(dir,{recursive:true});
+    await writeFile(join(dir,'signed-edge-save-as.json'),JSON.stringify({...receipt,testedSha:sha},null,2)+'\n',{flag:'wx'});
+  }
+  console.log(JSON.stringify(receipt));
 }

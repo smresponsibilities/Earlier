@@ -53,7 +53,14 @@ if(native){
   await writeFile(join(receiptDirectory,'browser.json'),JSON.stringify({testedSha,...signedFile,temporarilyInstalledTestManifest:true},null,2)+'\n');
 }
 const exec=executable || (await import(new URL('../../.test-tools/node_modules/playwright/index.mjs', import.meta.url).href)).firefox.executablePath();
-const child=spawn(exec,[...(native?[]:['--headless']),'--no-remote','--profile',profile,'--remote-debugging-port','0','about:blank'],{stdio:['ignore','pipe','pipe']});
+// Mozilla documents this child-only switch for automation of privileged
+// browser pages. Use it only in the isolated hosted native-test profile to
+// set up onboarding and inspect the local vault; the Save still uses OS input.
+// https://source.firefox.dev/docs/remote/Security.html
+const childEnv={...process.env};
+if(native) childEnv.MOZ_REMOTE_ALLOW_SYSTEM_ACCESS='1';
+const child=spawn(exec,[...(native?[]:['--headless']),'--no-remote','--profile',profile,'--remote-debugging-port','0','about:blank'],
+  {stdio:['ignore','pipe','pipe'],env:childEnv});
 let ws,timer,server,command;
 try {
   const endpoint=await new Promise((resolve,reject)=>{
@@ -108,7 +115,13 @@ try {
       throw new Error(label);
     };
     const contexts=async()=>(await command('browsingContext.getTree',{maxDepth:0})).contexts;
-    const navigate=(context,url)=>command('browsingContext.navigate',{context,url,wait:'complete'});
+    const navigate=(context,url)=>{
+      const allowedExtensionPage=url===origin+'/welcome.html'||url===origin+'/rewind.html';
+      const fixtureBase=server?.listening?'http://127.0.0.1:'+server.address().port:null;
+      const allowedFixturePage=fixtureBase && (url===fixtureBase+'/login'||url===fixtureBase+'/article?tab=1#section-2');
+      assert(allowedExtensionPage||allowedFixturePage,'Native Firefox driver only navigates to known test pages');
+      return command('browsingContext.navigate',{context,url,wait:'complete'});
+    };
     const welcome=tree.contexts.find(tab=>tab.url===origin+'/welcome.html');
     const setup=welcome?.context??(await command('browsingContext.create',{type:'tab'})).context;
     if(!welcome) await navigate(setup,origin+'/welcome.html');
@@ -116,8 +129,7 @@ try {
       await poll(()=>evalIn(setup,'(()=>{const target=[...document.querySelectorAll("button")].find(e=>e.textContent.trim()==='+JSON.stringify(caption)+'&&!e.disabled&&e.getClientRects().length);if(!target)return false;target.click();return true})()'),'Welcome fixture step not available');
     }
     const overviewURL=await poll(()=>evalIn(setup,'[...document.querySelectorAll("a")].find(e=>e.textContent.trim()==="Open full overview")?.href??""'),'Onboarding did not finish');
-    assert.equal(new URL(overviewURL).protocol,'moz-extension:');
-    assert.equal(new URL(overviewURL).hostname,uuid);
+    assert.equal(overviewURL,origin+'/rewind.html','Onboarding did not link to this addon’s own Overview');
     await navigate(setup,overviewURL);
     await poll(()=>evalIn(setup,'document.body?.innerText.includes("No saved moments yet.")'),'Fresh vault was not empty');
     server=createFixture();

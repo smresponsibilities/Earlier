@@ -52,28 +52,80 @@ async function verifyNativeDownloadPrompt(context) {
   const settings=await context.newPage();
   try {
     await settings.goto('edge://settings/downloads',{waitUntil:'domcontentloaded'});
-    const label=/^(Ask me what to do with each download|Ask where to save each file before downloading)\.?$/i;
-    const toggles=settings.getByRole('switch',{name:label}).or(settings.getByRole('checkbox',{name:label}));
-    const locate=async()=>{
-      await toggles.first().waitFor({state:'visible',timeout:10000});
-      const visible=await toggles.all();
-      assert.equal(visible.length,1,'Exactly one signed Edge download prompt preference must be exposed');
-      return visible[0];
+    const label=/ask (?:me )?(?:what to do with (?:each|every) download|where to save (?:each|every) file|where to save (?:downloaded files|downloads))/i;
+    const discovery=async()=>{
+      const screenshotFreeShape=await settings.evaluate(async ()=>{
+        const counts={shadowHosts:0,roleToggles:0,customToggles:0,knownPromptPref:null};
+        const roots=[document];
+        while(roots.length && counts.shadowHosts<=100){
+          for(const entry of roots.shift().querySelectorAll('*')){
+            if(entry.shadowRoot){roots.push(entry.shadowRoot);counts.shadowHosts++;}
+            if(entry.matches('[role=switch],[role=checkbox]'))counts.roleToggles++;
+            if(entry.matches('settings-toggle-button,edge-toggle-button,cr-toggle,fluent-switch,mwc-switch'))counts.customToggles++;
+          }
+        }
+        if(globalThis.chrome?.settingsPrivate?.getPref){
+          counts.knownPromptPref=await Promise.race([
+            new Promise(resolve=>chrome.settingsPrivate.getPref('download.prompt_for_download',pref=>resolve(typeof pref?.value==='boolean'?pref.value:null))),
+            new Promise(resolve=>setTimeout(()=>resolve(null),500)),
+          ]);
+        }
+        return counts;
+      }).catch(()=>({shadowHosts:0,roleToggles:0,customToggles:0,knownPromptPref:null}));
+      return {...screenshotFreeShape,internalDownloadsPage:settings.url().startsWith('edge://settings/downloads')};
     };
+    const role=settings.getByRole('switch',{name:label}).or(settings.getByRole('checkbox',{name:label}));
+    const custom=settings.locator('settings-toggle-button,edge-toggle-button,fluent-switch,mwc-switch')
+      .filter({hasText:label});
     const state=toggle=>toggle.evaluate(node=>{
-      const roleState=node.getAttribute('aria-checked');
-      return roleState==='true'||roleState==='false'
-        ? roleState==='true'
-        : typeof node.checked==='boolean' ? node.checked : null;
+      const read=element=>{
+        const aria=element.getAttribute('aria-checked');
+        if(aria==='true'||aria==='false')return aria==='true';
+        return typeof element.checked==='boolean'?element.checked:null;
+      };
+      return read(node)??Array.from(node.shadowRoot?.querySelectorAll('[role=switch],[role=checkbox],cr-toggle,input[type=checkbox]')??[])
+        .map(read).find(value=>value!==null)??null;
     });
-    const toggle=await locate();
-    const before=await state(toggle);
+    const candidates=async locator=>{
+      const hits=[];
+      for(const match of (await locator.all()).slice(0,16)){
+        if(await match.isVisible()&&await state(match)!==null) hits.push(match);
+      }
+      return hits;
+    };
+    const locate=async budget=>{
+      const deadline=Date.now()+budget;
+      do {
+        const primary=await candidates(role);
+        if(primary.length===1)return {toggle:primary[0],method:'accessible-toggle'};
+        if(primary.length>1)return {multiple:true};
+        const secondary=await candidates(custom);
+        if(secondary.length===1)return {toggle:secondary[0],method:'associated-custom-toggle'};
+        if(secondary.length>1)return {multiple:true};
+        await delay(150);
+      } while(Date.now()<deadline);
+      return {};
+    };
+    const first=await locate(9000);
+    const info=await discovery();
+    assert(info.internalDownloadsPage,'Signed Edge internal downloads settings were not reached');
+    if(first.multiple)throw new Error('Multiple Edge download prompt controls matched; no browser setting was changed');
+    if(!first.toggle){
+      console.log(JSON.stringify({phase:'native-download-settings',observation:'no-visible-prompt-toggle',...info}));
+      // Exact known pref read from the browser is only an admission diagnostic.
+      // It never substitutes for the signed native dialog and file hold proof.
+      assert.equal(info.knownPromptPref,true,'Edge download prompt configuration could not be verified');
+      return;
+    }
+    const before=await state(first.toggle);
     assert.notEqual(before,null,'Edge did not expose readable download prompt state');
-    if(!before) await toggle.click();
+    if(!before) await first.toggle.click({timeout:4000});
     await settings.reload({waitUntil:'domcontentloaded'});
-    const after=await locate();
-    assert.equal(await state(after),true,'Edge download prompt setting did not persist');
-    console.log(JSON.stringify({phase:'native-download-settings',promptEnabledBefore:before,promptEnabledAfter:true}));
+    const after=await locate(9000);
+    const afterInfo=await discovery();
+    const persisted=!after.multiple && (after.toggle?await state(after.toggle):afterInfo.knownPromptPref)===true;
+    console.log(JSON.stringify({phase:'native-download-settings',method:first.method,promptEnabledBefore:before,promptEnabledAfter:persisted,...afterInfo}));
+    assert(persisted,'Edge download prompt setting did not persist');
   } finally { await settings.close(); }
 }
 

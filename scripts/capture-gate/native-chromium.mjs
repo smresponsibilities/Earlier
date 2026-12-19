@@ -27,6 +27,7 @@ if (visuals) await mkdir(visuals, {recursive:true});
 function desktopShot(name) {
   const path = join(visuals,name + '.png');
   execFileSync('import',['-window','root',path],{timeout:6000});
+  return path;
 }
 async function shot(page, name) {
   if (!visuals) return;
@@ -34,7 +35,16 @@ async function shot(page, name) {
   await page.waitForFunction(() => document.hasFocus() && document.visibilityState === 'visible');
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches),theme === 'dark');
-  desktopShot(name);
+  // A focused DOM and completed rAF can precede the first X11 compositor
+  // paint. Wait for actual non-blank product pixels, retrying screenshots
+  // only. Never repeat a save or relax the artifact validator.
+  await until(() => {
+    const path = desktopShot(name);
+    const spread = Number(execFileSync('convert', [path, '-crop', '992x740+224+160',
+      '+repage', '-filter', 'Box', '-resize', '192x144!', '-colorspace', 'Gray', '-format', '%[fx:standard_deviation*255]', 'info:'],
+    {timeout:6000, encoding:'utf8'}));
+    return Number.isFinite(spread) && spread >= 3;
+  }, 'X11 did not paint product pixels for ' + name, 6000);
 }
 async function popupShot(popup,name) {
   if (!visuals) return;
@@ -226,6 +236,19 @@ try {
   const setup = context.pages().find(p => p.url().endsWith('/welcome.html')) ?? await context.newPage();
   await setup.goto('chrome-extension://' + id + '/welcome.html');
   await setup.getByRole('heading',{name:'Find the moment you remember.'}).waitFor();
+  if (visuals) {
+    await setup.getByRole('img',{name:/Illustrated sample timeline frame/}).evaluate(async element => {
+      const css = getComputedStyle(element).backgroundImage;
+      const match = /^url\(["']?(.*?)["']?\)$/.exec(css);
+      const url = match && new URL(match[1], location.href);
+      if (!url || url.protocol !== location.protocol || url.host !== location.host) {
+        throw new Error('Sample art must be packaged locally');
+      }
+      const sample = new Image();
+      sample.src = url.href;
+      await sample.decode();
+    });
+  }
   await shot(setup,'03-welcome-preview');
   const next = setup.getByRole('button',{name:'Next',exact:true});
   await next.focus();

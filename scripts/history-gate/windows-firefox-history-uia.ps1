@@ -5,7 +5,7 @@ param(
   [Parameter(Mandatory)][string]$ProfileDirectory
 )
 $ErrorActionPreference='Stop'
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -37,6 +37,29 @@ $exclude=@(
 $labelKinds=@{'Earlier requests additional permissions'='title';'Access browsing history'='warning';'Allow'='allow';'Deny'='deny'}
 $result=[ordered]@{browserForeground=$false;browserProfileBound=$true;directLauncherOwner=($owner -eq $BrowserPid);
  titleSeen=$false;historyWarningSeen=$false;allowButtonSeen=$false;denyButtonSeen=$false;exactBoundPanel=$false;scanCapped=$false;nativeDecision=$false}
+$requestWindow=[EarlierFirefoxHistoryEvidence]::GetForegroundWindow()
+[uint32]$requestOwner=0
+[void][EarlierFirefoxHistoryEvidence]::GetWindowThreadProcessId($requestWindow,[ref]$requestOwner)
+$focus=[System.Windows.Automation.AutomationElement]::FocusedElement
+if ($requestWindow -ne $main -or $requestOwner -ne $owner -or $null -eq $focus -or
+    $focus.Current.Name -cne 'Allow history and preview' -or $focus.Current.ControlType -ne $button -or
+    -not $focus.Current.IsEnabled -or $focus.Current.IsOffscreen -or -not $focus.Current.HasKeyboardFocus) {
+  throw 'firefox-history:exact-request-not-focused'
+}
+$element=$focus
+$bound=$false
+$raw=[System.Windows.Automation.TreeWalker]::RawViewWalker
+for($i=0;$i -lt 40 -and $null -ne $element;$i++){
+  if($element.Current.NativeWindowHandle -eq $main.ToInt64() -and $element.Current.ProcessId -eq $owner) { $bound=$true; break }
+  $element=$raw.GetParent($element)
+}
+$focusNow=[System.Windows.Automation.AutomationElement]::FocusedElement
+if (-not $bound -or [EarlierFirefoxHistoryEvidence]::GetForegroundWindow() -ne $main -or
+    -not [System.Windows.Automation.Automation]::Compare($focus,$focusNow)) {
+  throw 'firefox-history:exact-request-not-focused'
+}
+# Only opens the browser's prompt. It never selects or dismisses consent.
+[System.Windows.Forms.SendKeys]::SendWait(' ')
 $deadline=[DateTime]::UtcNow.AddSeconds(7)
 do {
   $foreground=[EarlierFirefoxHistoryEvidence]::GetForegroundWindow()

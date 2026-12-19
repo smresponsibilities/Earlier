@@ -50,7 +50,8 @@ function native(launched,action){
     if(diagnostic) {
       try {
         const seen=JSON.parse(diagnostic);
-        const keys=['historyLong','historyShort','historyReadOnly','allow','deny','cancel','notNow','addExtension'];
+        const keys=['historyLong','historyShort','historyReadOnly','allow','deny','cancel','notNow','addExtension','ownerWindowCount',
+          'historyToken','extensionConsentToken','signInToken','syncToken','confirmToken','cancelToken','notNowSecondary','scanCapped'];
         if(keys.every(key=>Number.isSafeInteger(seen[key])&&seen[key]>=0)) {
           note.nativeDiagnostic=Object.fromEntries(keys.map(key=>[key,seen[key]]));
         }

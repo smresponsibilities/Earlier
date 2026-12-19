@@ -157,6 +157,17 @@ async function openPopup(page, id) {
       // as proof that login policy ran. Every actual Save runs only once.
       console.log('Native test display did not focus the action before any Save. Reopening the real toolbar action.');
       osKey('Escape');
+      // An unfocused X11 popup may not receive the Escape. Move focus to the
+      // already-attested fixture tab and require the old native target to die
+      // before sending another OS shortcut. Never retry after a Save click.
+      if (!signedWindows && (await popupTargets(id)).length) {
+        await page.bringToFront();
+        const changed = await page.evaluate(() => document.hasFocus());
+        if (changed && (await popupTargets(id)).length) {
+          const position = await page.evaluate(() => ({x: Math.floor(innerWidth / 2), y: Math.floor(innerHeight / 2)}));
+          await page.mouse.click(position.x,position.y);
+        }
+      }
       await until(async () => !(await popupTargets(id)).length,'Unfocused popup did not close.');
     }
   }

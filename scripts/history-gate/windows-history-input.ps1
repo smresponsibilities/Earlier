@@ -10,6 +10,18 @@ using System;
 using System.Runtime.InteropServices;
 public static class EarlierHistoryInput {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumCallback cb, IntPtr ignored);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+  delegate bool EnumCallback(IntPtr hwnd, IntPtr ignored);
+  public static IntPtr[] VisibleOwned(uint expected) {
+    var result=new System.Collections.Generic.List<IntPtr>();
+    EnumWindows((hwnd, ignored)=>{
+      uint pid; GetWindowThreadProcessId(hwnd,out pid);
+      if(pid==expected && IsWindowVisible(hwnd) && result.Count<8) result.Add(hwnd);
+      return true;
+    },IntPtr.Zero);
+    return result.ToArray();
+  }
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
 }
 '@
@@ -102,6 +114,83 @@ if ($null -eq $prompt) {
         foreach ($item in $found) {
           if ($item.Current.ProcessId -eq $ExpectedPid -and -not $item.Current.IsOffscreen) { $summary[$entry.Key]++ }
         }
+      }
+      # Failure-only, no native input: report fixed categories, never raw AX
+      # labels, HWND values, URLs, window titles, or machine-specific paths.
+      $all = @([EarlierHistoryInput]::VisibleOwned([uint32]$ExpectedPid))
+      $summary.ownerWindowCount=$all.Count
+      $summary.historyToken=0
+      $summary.extensionConsentToken=0
+      $summary.signInToken=0
+      $summary.syncToken=0
+      $summary.confirmToken=0
+      $summary.cancelToken=0
+      $summary.notNowSecondary=0
+      $summary.scanCapped=0
+      $ui = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+      foreach ($candidateHwnd in $all) {
+        $branch = $element::FromHandle($candidateHwnd)
+        $stack = [Collections.Generic.Queue[object]]::new()
+        $stack.Enqueue($branch)
+        $count=0
+        while ($stack.Count -gt 0 -and $count -lt 220) {
+          $item=$stack.Dequeue();$count++
+          try {
+            $cur=$item.Current
+            if ($cur.ProcessId -ne $ExpectedPid -or $cur.ControlType -eq [System.Windows.Automation.ControlType]::Document) { continue }
+            if (-not $cur.IsOffscreen) {
+              if ($cur.Name -match '(?i)\b(?:browsing|browser) history\b') {$summary.historyToken++}
+              if ($cur.Name -match '(?i)\b(?:additional permissions|extension permissions|earlier wants)\b') {$summary.extensionConsentToken++}
+              if ($cur.Name -match '(?i)\b(?:sign[ -]?in|microsoft account)\b') {$summary.signInToken++}
+              if ($cur.Name -match '(?i)\b(?:sync|signed-in devices)\b') {$summary.syncToken++}
+              if ($cur.ControlType -eq $buttonType -and $cur.IsEnabled) {
+                if ($cur.Name -match '^(?:Continue|Confirm|Accept|Allow|Yes|OK)
+    } catch {
+      [Console]::Error.WriteLine('history-input:edge-diagnostic-read-failed')
+    }
+  }
+  throw 'history-input:unique-native-history-prompt-not-found'
+}
+$key = if ($Mode -eq 'grant') {'Allow'} else {'Deny'}
+$target = $prompt[$key]
+$target.SetFocus()
+$recheck = Get-PromptCandidate ($element::FromHandle($hwnd))
+$focused = $element::FocusedElement
+if ((Get-ExactForeground) -ne $hwnd -or $null -eq $recheck -or $null -eq $focused -or
+    -not $focused.Current.HasKeyboardFocus -or -not [System.Windows.Automation.Automation]::Compare($target,$focused) -or
+    -not [System.Windows.Automation.Automation]::Compare($target,$recheck[$key])) { throw 'history-input:prompt-action-not-focused' }
+[Windows.Forms.SendKeys]::SendWait(' ')
+'{"nativeWarningAndTwoActions":true,"exactPromptActionFocused":true,"nativeDecisionKey":true}'
+) {$summary.confirmToken++}
+                if ($cur.Name -match '^(?:Cancel|Deny|Decline|No thanks)
+    } catch {
+      [Console]::Error.WriteLine('history-input:edge-diagnostic-read-failed')
+    }
+  }
+  throw 'history-input:unique-native-history-prompt-not-found'
+}
+$key = if ($Mode -eq 'grant') {'Allow'} else {'Deny'}
+$target = $prompt[$key]
+$target.SetFocus()
+$recheck = Get-PromptCandidate ($element::FromHandle($hwnd))
+$focused = $element::FocusedElement
+if ((Get-ExactForeground) -ne $hwnd -or $null -eq $recheck -or $null -eq $focused -or
+    -not $focused.Current.HasKeyboardFocus -or -not [System.Windows.Automation.Automation]::Compare($target,$focused) -or
+    -not [System.Windows.Automation.Automation]::Compare($target,$recheck[$key])) { throw 'history-input:prompt-action-not-focused' }
+[Windows.Forms.SendKeys]::SendWait(' ')
+'{"nativeWarningAndTwoActions":true,"exactPromptActionFocused":true,"nativeDecisionKey":true}'
+) {$summary.cancelToken++}
+                if ($cur.Name -ieq 'Not now' -and $candidateHwnd -ne $hwnd) {$summary.notNowSecondary++}
+              }
+            }
+            $child = $ui.GetFirstChild($item); $siblings=0
+            while ($null -ne $child -and $stack.Count -lt 220 -and $siblings -lt 64) {
+              $stack.Enqueue($child);$siblings++;$child=$ui.GetNextSibling($child)
+            }
+            if ($null -ne $child) {$summary.scanCapped=1}
+          } catch [System.Windows.Automation.ElementNotAvailableException] {continue}
+        }
+        if ($stack.Count -gt 0) {$summary.scanCapped=1}
       }
       Write-Output ('earlier-history-diagnostic ' + ($summary | ConvertTo-Json -Compress))
     } catch {

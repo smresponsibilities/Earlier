@@ -48,3 +48,18 @@ physical-device behavior or store acceptance.
 References: [Chrome tabCapture](https://developer.chrome.com/docs/extensions/reference/api/tabCapture)
 [Chrome offscreen](https://developer.chrome.com/docs/extensions/reference/api/offscreen),
 and [Chrome activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab).
+
+### Startup attestation and recovery (draft)
+
+Chromium does not always attach a `MessageSender.documentId` to a native
+action popup. The packaged popup must prove its own window is a browser action
+view and provide the unique browser-reported popup document ID. The worker
+independently verifies that ID on the current native popup and rejects messages
+without the exact same-extension, tabless popup sender. If Chromium supplies a
+sender document ID, it must also match. Other extension tabs are not popups.
+
+A dormant optional grant is not a recording. A one-bit local crash marker is
+set before touching media and cleared after successful teardown/revocation. If
+it survives a worker or browser restart, the fresh worker revokes the grant;
+it never restores a recording or target. The media watchdog still tears down
+the stream independently of startup recovery.

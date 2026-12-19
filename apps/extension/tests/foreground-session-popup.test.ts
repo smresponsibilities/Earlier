@@ -17,3 +17,10 @@ test('consent cannot silently switch tabs, windows, or documents', () => {
     assert.equal(sameForegroundSessionTarget(before,after),false);
   }
 });
+
+test('startup replies retain only finite phase and reason labels across rollback', () => {
+  assert.deepEqual(parseSessionReply({status:'stopping',startStage:'stream-id',reason:'capture-error'}),
+    {status:'stopping',startStage:'stream-id',reason:'capture-error'});
+  assert.deepEqual(parseSessionReply({status:'off',startStage:'https://private.example/path',reason:'private'}),
+    {status:'off'});
+});

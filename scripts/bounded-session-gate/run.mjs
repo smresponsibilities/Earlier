@@ -236,7 +236,11 @@ async function uiClick(page,label,region,requireNativePopup=false){
 
 }
 const sessionText=page=>call(page,()=>document.querySelector('#popup-foreground-session')?.textContent??'');
-const sessionStatus=page=>call(page,()=>chrome.runtime.sendMessage({kind:'foreground-session/status'}));
+const sessionStatus=page=>call(page,async()=>{
+  const rows=await chrome.runtime.getContexts({contextTypes:['POPUP'],documentUrls:[location.href]});
+  if(rows.length!==1)return null;
+  return chrome.runtime.sendMessage({kind:'foreground-session/status',popupDocumentId:rows[0].documentId});
+});
 async function begin(parent,{decision='grant',requirePrompt=false}={}){
   const gatePhase=result.phase;
   phase(gatePhase+'-toolbar-open');
@@ -275,7 +279,10 @@ async function begin(parent,{decision='grant',requirePrompt=false}={}){
   } catch(error) {
     const state=await sessionStatus(popup).catch(()=>null);
     const status=['off','starting','running','stopping'].includes(state?.status)?state.status:null;
-    const startStage=['popup','foreground','policy','offscreen','recheck','stream-id','badge','media','ready'].includes(state?.startStage)?state.startStage:null;
+    const popupStage=await call(popup,()=>document.querySelector('#popup-foreground-session')?.dataset.startStage).catch(()=>null);
+    const allowedStages=['popup-active-tab','popup-sender-context','popup-request','popup-transport','foreground',
+      'permission-check','policy','recovery-marker','offscreen','recheck','stream-id','badge','media','ready'];
+    const startStage=allowedStages.includes(popupStage)?popupStage:allowedStages.includes(state?.startStage)?state.startStage:null;
     const reason=['unavailable','permission-required','not-foreground','restricted','context-changed','expired','limit','explicit','worker-lost','capture-error'].includes(state?.reason)?state.reason:null;
     result.startFailure={status,startStage,reason,permissionPresent:await permission().catch(()=>null),
       popupRetained:(await popupTargets()).some(t=>t.targetId===popup.targetId),tracks:await tracks().catch(()=>null)};
@@ -505,10 +512,33 @@ try{
   }else{
     phase('positive-sampling');
     result.livePopupImages={};
+    result.livePopupLayout={};
     for(const scheme of ['light','dark']){
       try{
         await firstPopup.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
         assert.equal(await call(firstPopup,scheme=>matchMedia('(prefers-color-scheme: '+scheme+')').matches,scheme),true);
+        result.livePopupLayout[scheme]=await call(firstPopup,()=>{
+          const card=document.querySelector('#popup-foreground-session');
+          const status=card?.querySelector('p:nth-of-type(2)');
+          const stop=[...(card?.querySelectorAll('button')??[])].find(b=>b.textContent==='Stop session now');
+          if(!card||!status||!stop)return null;
+          const box=stop.getBoundingClientRect(), viewport=document.documentElement;
+          const value=(css)=>{
+            const rgb=css.match(/[\d.]+/g)?.slice(0,3).map(Number);
+            if(!rgb||rgb.length!==3)return null;
+            return rgb.map(n=>n/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4)
+              .reduce((sum,n,i)=>sum+n*[.2126,.7152,.0722][i],0);
+          };
+          const contrast=(a,b)=>{
+            const x=value(a),y=value(b);
+            return x===null||y===null?null:(Math.max(x,y)+.05)/(Math.min(x,y)+.05);
+          };
+          const surface=getComputedStyle(card),button=getComputedStyle(stop);
+          return {liveText:status.textContent.startsWith('Recording this tab'),stopVisible:!stop.hidden&&box.width>0&&box.height>0,
+            noHorizontalOverflow:viewport.scrollWidth<=viewport.clientWidth&&box.left>=0&&box.right<=viewport.clientWidth+1,
+            liveTextContrast:contrast(getComputedStyle(status).color,surface.backgroundColor),
+            stopTextContrast:contrast(button.color,button.backgroundColor)};
+        });
         await wait(80);
         const capture=await firstPopup.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
         const png=Buffer.from(capture.data,'base64');
@@ -518,6 +548,11 @@ try{
         await writeFile(join(process.env.OUT,engine+'-live-popup-'+scheme+'.png'),png);
         result.livePopupImages[scheme]='captured-synthetic-native-popup';
       }catch{result.livePopupImages[scheme]='native-popup-image-unavailable';}
+    }
+    for(const scheme of ['light','dark']){
+      const visual=result.livePopupLayout[scheme];
+      assert(visual?.liveText&&visual.stopVisible&&visual.noHorizontalOverflow&&
+        visual.liveTextContrast>=4.5&&visual.stopTextContrast>=4.5,'live-popup-layout-or-contrast-'+scheme);
     }
     await endPopup(sameTab);
     const positive=await until(vault,x=>x?.rows?.length>=2,'expected-at-least-two-real-app-frames',24000);

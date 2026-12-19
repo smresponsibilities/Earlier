@@ -5,9 +5,12 @@ export const FOREGROUND_OFFSCREEN = 'image-offscreen.html';
 export const FOREGROUND_LEASE_MS = 2500;
 export const PRIVACY_KEY = 'earlier-privacy-v1';
 
-export type ForegroundReason = 'unavailable' | 'permission-required' | 'not-foreground' |
-  'restricted' | 'context-changed' | 'expired' | 'limit' | 'explicit' | 'worker-lost' | 'capture-error';
-export type ForegroundStartStage = 'popup' | 'foreground' | 'policy' | 'offscreen' | 'recheck' | 'stream-id' | 'badge' | 'media' | 'ready';
+export const FOREGROUND_REASONS = ['unavailable','permission-required','not-foreground','restricted',
+  'context-changed','expired','limit','explicit','worker-lost','capture-error'] as const;
+export const FOREGROUND_START_STAGES = ['popup-active-tab','popup-sender-context','popup-request','popup-transport',
+  'foreground','permission-check','policy','recovery-marker','offscreen','recheck','stream-id','badge','media','ready'] as const;
+export type ForegroundReason = typeof FOREGROUND_REASONS[number];
+export type ForegroundStartStage = typeof FOREGROUND_START_STAGES[number];
 export type ForegroundStatus = {
   status: 'off' | 'starting' | 'running' | 'stopping';
   reason?: ForegroundReason;

@@ -1,20 +1,21 @@
 import {browser} from 'wxt/browser';
 import {BoundedCaptureSession,SESSION_LIMITS,type SessionObservation,type SessionToken,type SampleTicket} from '../../../packages/core/src/bounded-capture-session.ts';
 import {isExactRecord} from './sender';
+import {verifyPopupDocument,type PopupSender as Sender} from './foreground-popup-proof';
 import {FOREGROUND_OFFSCREEN,FOREGROUND_PERMISSION,FOREGROUND_POPUP,PRIVACY_KEY,type ForegroundReason,type ForegroundStartStage,type ForegroundStatus} from './foreground-protocol';
 
-type Sender={id?:string;url?:string;frameId?:number;documentId?:string;tab?:unknown};
 type API={
-  runtime?:{getContexts(filter:{contextTypes:string[];documentIds:string[]}):Promise<{documentId?:string;documentUrl?:string;windowId?:number}[]>};
+  runtime?:{getContexts(filter:{contextTypes:['POPUP'];documentUrls:string[]}):Promise<{documentId?:string;documentUrl?:string;windowId?:number;tabId?:number;incognito?:boolean}[]>};
   tabCapture?:{getMediaStreamId(input:{targetTabId:number}):Promise<string>};
 };
-type Active={id:string;tabId:number;windowId:number;popup?:{sender:Sender;until:number};focusEpoch:number;sampleEpoch?:number;focusPendingUntil:number;focusTimer?:ReturnType<typeof setTimeout>;sampled:boolean;token?:SessionToken;ticket?:SampleTicket;frames:number;
-  attempts:number;expiresAt:number;ready:boolean;initiated:boolean;mediaRequested?:boolean;timer?:ReturnType<typeof setTimeout>};
+type Active={id:string;tabId:number;windowId:number;popup?:{sender:Sender;documentId:string;until:number};focusEpoch:number;sampleEpoch?:number;focusPendingUntil:number;focusTimer?:ReturnType<typeof setTimeout>;sampled:boolean;token?:SessionToken;ticket?:SampleTicket;frames:number;
+  attempts:number;expiresAt:number;ready:boolean;initiated:boolean;mediaRequested?:boolean;marking?:Promise<void>;timer?:ReturnType<typeof setTimeout>};
+const CRASH_MARKER='earlier-tab-session-crash-v1';
 const POPUP_LEASE_MS=650;
 const FOCUS_GRACE_MS=450;
 const clock=()=>({wall:Date.now(),mono:performance.now()});
 const senderAt=(sender:Sender,page:string)=>sender.id===browser.runtime.id &&
-  sender.url===new URL(page,browser.runtime.getURL('/')).href && !sender.tab && (sender.frameId===undefined || sender.frameId===0);
+  sender.url===new URL(page,browser.runtime.getURL('/')).href && sender.tab===undefined && (sender.frameId===undefined || sender.frameId===0);
 
 export function registerForegroundCapture(ensureDocument:()=>Promise<void>,closeIdleDocument:()=>Promise<void>) {
   const api=(globalThis as unknown as {chrome?:API}).chrome;
@@ -27,7 +28,7 @@ export function registerForegroundCapture(ensureDocument:()=>Promise<void>,close
     if(active)void stop(active,active.attempts>=SESSION_LIMITS.frames?'limit':'context-changed');
   });
   const status=():ForegroundStatus=>active ?
-    {status:active.ready?'running':'starting',expiresAt:active.expiresAt,frames:active.frames,sampled}:
+    {status:active.ready?'running':'starting',expiresAt:active.expiresAt,frames:active.frames,sampled,...(startStage?{startStage}:{})}:
     {status:draining?'stopping':'off',sampled,...(reason?{reason}:{}),...(startStage?{startStage}:{})};
   const send=(kind:string,s:Active,fields:Record<string,unknown>={})=>
     browser.runtime.sendMessage({kind:'foreground-offscreen/'+kind,id:s.id,...fields});
@@ -35,17 +36,30 @@ export function registerForegroundCapture(ensureDocument:()=>Promise<void>,close
     try {await browser.permissions.remove(FOREGROUND_PERMISSION);return !await browser.permissions.contains(FOREGROUND_PERMISSION);}
     catch {return false;}
   }
-  const startup=revoke();
+  const startup=(async()=>{
+    const stored=await browser.storage.local.get(CRASH_MARKER);
+    if(stored[CRASH_MARKER]!==true)return true; // a dormant consent grant belongs to the next explicit Start
+    if(!await revoke())return false;
+    await browser.storage.local.remove(CRASH_MARKER);
+    return true;
+  })().catch(()=>false);
   function stop(s:Active,why:ForegroundReason) {
     if(active!==s)return draining??Promise.resolve();
     active=undefined;reason=why;clearTimeout(s.timer);clearTimeout(s.focusTimer);
     if(s.token)gate.stop(s.token);
     draining=(async()=>{
       const clear=browser.action.setBadgeText({text:''}).catch(()=>{});
-      const removed=revoke();
+      const removed=(async()=>{
+        await s.marking?.catch(()=>{});
+        return revoke();
+      })();
       const quiet=!s.initiated || await send('stop',s).catch(()=>false)===true;
       await clear;
-      if(!quiet || !await removed){reason='capture-error';drainBlocked=true;}
+      const revoked=await removed;
+      if(!quiet||!revoked){reason='capture-error';drainBlocked=true;}
+      else if(s.marking)await browser.storage.local.remove(CRASH_MARKER).catch(()=>{
+        reason='capture-error';drainBlocked=true;
+      });
       if(s.mediaRequested&&quiet)await closeIdleDocument().catch(()=>{});
     })().finally(()=>{draining=undefined;});
     return draining;
@@ -75,11 +89,8 @@ export function registerForegroundCapture(ensureDocument:()=>Promise<void>,close
   browser.storage.onChanged.addListener((changes,area)=>{if(active&&area==='local'&&Object.hasOwn(changes,PRIVACY_KEY))void stop(active,'context-changed');});
   browser.commands.onCommand.addListener(command=>{if(command==='stop-session'&&active)void stop(active,'explicit');});
   browser.permissions.onRemoved.addListener(({permissions})=>{if(active&&permissions?.includes('tabCapture'))void stop(active,'permission-required');});
-  async function popupProof(sender:Sender) {
-    if(!senderAt(sender,FOREGROUND_POPUP)||!sender.documentId)return false;
-    const rows=await runtime.getContexts({contextTypes:['POPUP'],documentIds:[sender.documentId]});
-    return rows.length===1&&rows[0]?.documentId===sender.documentId&&rows[0]?.documentUrl===sender.url; // Chromium gives actual action POPUP contexts windowId=-1.
-  }
+  const popupProof=(sender:Sender,documentId:unknown)=>verifyPopupDocument(runtime,sender,browser.runtime.id,
+    browser.runtime.getURL(`/${FOREGROUND_POPUP}`),documentId);
   async function observe(s:Active,allowOwnPopup=false):Promise<SessionObservation|null> {
     if(active!==s)return null;
     const [win,tabs,permitted,stored]=await Promise.all([
@@ -90,7 +101,7 @@ export function registerForegroundCapture(ensureDocument:()=>Promise<void>,close
     const native=win.focused===true;
     const proof=allowOwnPopup?s.popup:undefined;
     let ownPopup=false;
-    if(!native&&proof&&performance.now()<proof.until&&await popupProof(proof.sender)){
+    if(!native&&proof&&performance.now()<proof.until&&await popupProof(proof.sender,proof.documentId)){
       const last=await browser.windows.getLastFocused({windowTypes:['normal']});
       ownPopup=last.id===s.windowId&&last.type==='normal'&&last.incognito===false&&!!last.state&&last.state!=='minimized'&&
         performance.now()<proof.until;
@@ -102,21 +113,24 @@ export function registerForegroundCapture(ensureDocument:()=>Promise<void>,close
     return {binding:{tabId:s.tabId,windowId:s.windowId,url:tab.url,documentId:s.id},permitted,focused,
       incognito:tab.incognito!==false,captureEnabled:true,idleState:'active',policy:{pauseUntil:raw?.pauseUntil,block:raw?.excludedDomains}};
   }
-  async function launch(s:Active,sender:Sender):Promise<ForegroundStatus> {
+  async function launch(s:Active,sender:Sender,documentId:string):Promise<ForegroundStatus> {
     try {
-      const reset=await startup;
-      if(!reset){drainBlocked=true;reason='capture-error';}
-      startStage='popup';
-      if(!await popupProof(sender))throw new Error('popup');
-      s.popup={sender,until:performance.now()+POPUP_LEASE_MS};
+      startStage='popup-sender-context';
+      if(!await popupProof(sender,documentId))throw new Error('popup');
+      s.popup={sender,documentId,until:performance.now()+POPUP_LEASE_MS};
       startStage='foreground';
       const before=await observe(s,true);
       if(!before||!before.focused){void stop(s,'not-foreground');return status();}
+      startStage='permission-check';
       if(!before.permitted){void stop(s,'permission-required');return status();}
       startStage='policy';
       const token=gate.start(before,clock(),true);
       if(!token){void stop(s,'restricted');return status();}
       s.token=token;
+      startStage='recovery-marker';
+      s.marking=browser.storage.local.set({[CRASH_MARKER]:true});
+      await s.marking;
+      if(active!==s)return status();
       s.mediaRequested=true;
       startStage='offscreen';
       await ensureDocument();
@@ -196,19 +210,24 @@ export function registerForegroundCapture(ensureDocument:()=>Promise<void>,close
         m.kind.startsWith('foreground-worker/')&&senderAt(sender,FOREGROUND_OFFSCREEN)){
       void offscreen(m.kind.slice('foreground-worker/'.length),m).then(reply,()=>reply(false));return true;
     }
-    if(!senderAt(sender,FOREGROUND_POPUP)||!isExactRecord(m,['kind'],['tabId','windowId','popupFocused'])||
+    if(!senderAt(sender,FOREGROUND_POPUP)||!isExactRecord(m,['kind'],['tabId','windowId','popupFocused','popupDocumentId'])||
         typeof m.kind!=='string'||!m.kind.startsWith('foreground-session/'))return;
+    const failure=(stage:ForegroundStartStage):ForegroundStatus=>({status:'off',reason:'unavailable',startStage:stage});
+    let requestStage:ForegroundStartStage='popup-sender-context';
     void(async()=>{
+      const documentId=m.popupDocumentId;
+      if(typeof documentId!=='string'||!await popupProof(sender,documentId))return failure(requestStage);
+      requestStage='recovery-marker';
       const reset=await startup;
       if(!reset){drainBlocked=true;reason='capture-error';}
-      if(!await popupProof(sender))return {status:'off',reason:'unavailable'} as const;
+      requestStage='popup-request';
       if(m.kind==='foreground-session/status'){
         const s=active;
         if(s&&m.popupFocused===true&&m.tabId===s.tabId&&m.windowId===s.windowId){
           // Chromium's popup has its own document, not a windowId. The packaged
           // popup verifies visibility and focus, then the worker verifies exact
           // document, normal-window focus history, and active tab before every lease.
-          s.popup={sender,until:performance.now()+POPUP_LEASE_MS};
+          s.popup={sender,documentId,until:performance.now()+POPUP_LEASE_MS};
         }
         return status();
       }
@@ -218,15 +237,16 @@ export function registerForegroundCapture(ensureDocument:()=>Promise<void>,close
         else if(!await revoke())reason='capture-error';
         return status();
       }
-      if(m.kind!=='foreground-session/start'||drainBlocked||!Number.isSafeInteger(m.tabId)||!Number.isSafeInteger(m.windowId))
-        return {status:'off',reason:'unavailable'} as const;
+      if(drainBlocked)return failure('recovery-marker');
+      if(m.kind!=='foreground-session/start'||!Number.isSafeInteger(m.tabId)||!Number.isSafeInteger(m.windowId))
+        return failure(requestStage);
       if(active||draining)return status();
       const s:Active={id:crypto.randomUUID(),tabId:m.tabId as number,windowId:m.windowId as number,
         expiresAt:Date.now()+SESSION_LIMITS.durationMs,frames:0,attempts:0,ready:false,initiated:false,focusEpoch:0,focusPendingUntil:0,sampled:false};
       active=s;
       s.timer=setTimeout(()=>void stop(s,'expired'),SESSION_LIMITS.durationMs);
-      return launch(s,sender);
-    })().then(reply,()=>reply({status:'off',reason:'unavailable'}));
+      return launch(s,sender,documentId);
+    })().then(reply,()=>reply(failure(requestStage)));
     return true;
   });
   // No resurrection after restart. The older media document independently expires if its lease is lost.

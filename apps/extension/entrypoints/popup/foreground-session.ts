@@ -1,6 +1,7 @@
 import { browser } from 'wxt/browser';
 import { resolveActiveTab, type ActiveTab } from './active-tab';
-import { FOREGROUND_PERMISSION as permission } from '../../media/foreground-protocol';
+import {uniquePopupDocument} from '../../media/foreground-popup-proof';
+import { FOREGROUND_POPUP, FOREGROUND_PERMISSION as permission, type ForegroundStartStage } from '../../media/foreground-protocol';
 
 import { parseSessionReply, sameForegroundSessionTarget, type SessionReply } from './foreground-session-state';
 
@@ -31,8 +32,19 @@ export function mountForegroundSession(target: HTMLElement) {
   let generation = 0;
   let polling = false;
   let disposed = false;
+  let attempt: ForegroundStartStage | undefined;
+  const isOwnPopup = () => browser.extension?.getViews?.({type:'popup'})?.some(view=>view===window)===true;
+  async function documentProof() {
+    if(!isOwnPopup())return undefined;
+    const runtime=(globalThis as unknown as {chrome?:{runtime:Parameters<typeof uniquePopupDocument>[0]}}).chrome?.runtime;
+    if(!runtime?.getContexts)return undefined;
+    const id=await uniquePopupDocument(runtime,browser.runtime.getURL(`/${FOREGROUND_POPUP}`));
+    return isOwnPopup() ? id : undefined;
+  }
 
   function render() {
+    if(attempt)target.dataset.startStage=attempt;
+    else delete target.dataset.startStage;
     const knownRunning = snapshot?.status === 'running';
     const canStop = operation === 'start' || knownRunning || snapshot?.status === 'starting' || snapshot?.status === 'stopping' || !snapshot;
     start.hidden = canStop;
@@ -63,10 +75,16 @@ export function mountForegroundSession(target: HTMLElement) {
       const tab = visible ? await resolveActiveTab(true) : null;
       const focused = tab && document.visibilityState === 'visible' && document.hasFocus();
       const permissionNow = await browser.permissions.contains(permission);
-      const reply = parseSessionReply(await browser.runtime.sendMessage({kind:'foreground-session/status',
+      const popupDocumentId=await documentProof();
+      if(!popupDocumentId)throw new Error('popup-sender-context');
+      const reply = parseSessionReply(await browser.runtime.sendMessage({kind:'foreground-session/status',popupDocumentId,
         ...(focused ? {tabId:tab.tabId,windowId:tab.windowId,popupFocused:true} : {}),
       }));
-      if (generation === current && !disposed && !operation) { snapshot = reply; granted = permissionNow; }
+      if (generation === current && !disposed && !operation) {
+        snapshot = reply; granted = permissionNow;
+        if(attempt&&reply?.startStage&&attempt!=='popup-active-tab'&&attempt!=='popup-transport'&&attempt!=='popup-sender-context')
+          attempt=reply.startStage;
+      }
     } catch {
       if (generation === current && !disposed && !operation) { snapshot = null; granted = null; }
     } finally {
@@ -75,10 +93,11 @@ export function mountForegroundSession(target: HTMLElement) {
     }
   }
   start.addEventListener('click', event => {
-    const actionPopup = browser.extension?.getViews?.({type:'popup'})?.some(view => view === window) === true;
+    const actionPopup = isOwnPopup();
     if (!event.isTrusted || !navigator.userActivation?.isActive || !actionPopup || start.disabled || !scope || operation || snapshot?.status !== 'off') return;
     const current = ++generation;
     notice = '';
+    attempt = undefined;
     if (granted !== true) {
       operation = 'grant';
       // Browser consent commonly destroys the action popup. This handler can
@@ -103,6 +122,7 @@ export function mountForegroundSession(target: HTMLElement) {
     }
     const intended = scope;
     operation = 'start';
+    attempt = 'popup-active-tab';
     render();
     void (async () => {
       const after = await resolveActiveTab(true);
@@ -110,18 +130,24 @@ export function mountForegroundSession(target: HTMLElement) {
           !sameForegroundSessionTarget(intended,active) || !sameForegroundSessionTarget(intended,scope)) {
         if (current === generation && !disposed) {
           notice = 'Tab changed. Reopen Earlier on that tab to start.';
-          await browser.permissions.remove({permissions:['tabCapture']}).catch(() => false);
+
         }
         return;
       }
-      const reply = parseSessionReply(await browser.runtime.sendMessage({kind:'foreground-session/start',tabId:intended.tabId,windowId:intended.windowId}));
+      attempt='popup-sender-context';
+      const popupDocumentId=await documentProof();
+      if(!popupDocumentId||disposed||current!==generation||!document.hasFocus()||document.visibilityState!=='visible'){
+        notice='Could not verify the action popup. Reopen Earlier to retry.';
+        return;
+      }
+      attempt='popup-transport';
+      const reply = parseSessionReply(await browser.runtime.sendMessage({kind:'foreground-session/start',
+        popupDocumentId,tabId:intended.tabId,windowId:intended.windowId}));
       if (current === generation && !disposed) {
         snapshot = reply;
         if (!reply) notice = 'Could not verify the session. Use Stop session now.';
-        if (reply?.status === 'off') {
-          notice = 'Could not start the session.';
-          await browser.permissions.remove({permissions:['tabCapture']}).catch(() => false);
-        }
+        if(reply?.startStage)attempt=reply.startStage;
+        if(reply?.status==='off'||reply?.status==='stopping')notice='Could not start the session.';
       }
     })().catch(() => {
       if (current === generation && !disposed) {
@@ -139,7 +165,9 @@ export function mountForegroundSession(target: HTMLElement) {
     notice = '';
     render();
     void (async () => {
-      const reply = parseSessionReply(await browser.runtime.sendMessage({kind:'foreground-session/stop'}));
+      const popupDocumentId=await documentProof();
+      if(!popupDocumentId)throw new Error('popup-sender-context');
+      const reply = parseSessionReply(await browser.runtime.sendMessage({kind:'foreground-session/stop',popupDocumentId}));
       if (current === generation && !disposed) snapshot = reply;
     })().catch(() => {
       if (current === generation && !disposed) snapshot = null;

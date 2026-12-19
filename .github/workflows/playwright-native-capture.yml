@@ -286,3 +286,69 @@ jobs:
           path: ${{ runner.temp }}/earlier-firefox-native/*.json
           if-no-files-found: warn
           retention-days: 14
+
+  windows-signed-chrome-dpr:
+    name: Hosted Windows signed Chrome DPI (guest observed and browser-forced)
+    needs: windows-native-input-feasibility
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      EARLIER_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      EARLIER_NATIVE_SIGNED_CHROME: '1'
+      EARLIER_NATIVE_DPR_ONLY: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.EARLIER_EXPECTED_SHA }}
+      - name: Verify the exact candidate SHA
+        shell: pwsh
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EARLIER_EXPECTED_SHA) { throw 'Signed Chrome DPI candidate SHA mismatch.' }
+          "EARLIER_SIGNED_RECEIPT_DIRECTORY=$(Join-Path $env:RUNNER_TEMP 'earlier-chrome-windows-dpr')" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:chrome
+      - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2
+      - name: Observe native Windows guest DPI without a browser scale override
+        env:
+          EARLIER_NATIVE_DPR_SOURCE: guest-observed
+        run: node scripts/capture-gate/native-chromium.mjs
+      - name: Exercise native Windows browser-forced 2× layout and capture
+        env:
+          EARLIER_NATIVE_DPR_SOURCE: browser-forced
+          EARLIER_NATIVE_DPR: '2'
+        run: node scripts/capture-gate/native-chromium.mjs
+      - name: Verify exact hosted DPI receipts without inferring physical scaling
+        shell: pwsh
+        run: |
+          foreach ($mode in @('guest-observed','browser-forced')) {
+            $record = Get-Content -Raw -LiteralPath (Join-Path $env:EARLIER_SIGNED_RECEIPT_DIRECTORY "native-dpr-$mode.json") | ConvertFrom-Json
+            if ($record.testedSha -cne $env:EARLIER_EXPECTED_SHA -or $record.engine -cne 'signed-google-chrome' -or
+                $record.dprSource -cne $mode -or $record.nativeInput -cne 'OS-keyboard' -or
+                $record.actionWidthCss -ne 360 -or $record.durableRows -ne 1 -or
+                $record.physicalWindows -ne $false -or $record.osScalingChanged -ne $false -or
+                $record.windowsWindowDpi -le 0 -or $record.windowsWindowDpiAwareness -notin @(0,1,2) -or
+                $record.decodedWidth -lt 16 -or $record.decodedHeight -lt 16 -or
+                ($record.decodedWidth % 16) -ne 0 -or ($record.decodedHeight % 16) -ne 0) { throw "Incomplete $mode evidence." }
+            if ($mode -ceq 'browser-forced') {
+              if ($record.requestedBrowserDpr -ne 2 -or $record.observedBrowserDpr -ne 2 -or
+                  $record.unforcedGuest200Percent -ne $false) { throw 'Browser forced DPR cannot count as guest 200% scaling.' }
+            } else {
+              if ($null -ne $record.requestedBrowserDpr) { throw 'Guest observation unexpectedly requested a browser scale override.' }
+              $isGuest200 = $record.windowsWindowDpiAwareness -eq 2 -and $record.windowsWindowDpi -eq 192 -and $record.observedBrowserDpr -eq 2
+              if ($record.unforcedGuest200Percent -ne $isGuest200) { throw 'Guest 200% proof mismatch.' }
+              if (-not $isGuest200) { Write-Host 'Actual guest 200% scaling not observed; forced DPR result is separately labelled.' }
+            }
+          }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: earlier-signed-chrome-windows-dpr-receipts
+          path: ${{ runner.temp }}/earlier-chrome-windows-dpr/*.json
+          if-no-files-found: warn
+          retention-days: 14

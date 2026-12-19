@@ -26,6 +26,11 @@ const denialOnly = process.env.EARLIER_NATIVE_DENIAL_ONLY === '1';
 const visuals = denialOnly ? undefined : process.env.EARLIER_VISUAL_DIR;
 const dpr = Number(process.env.EARLIER_NATIVE_DPR ?? '1');
 const dprOnly = process.env.EARLIER_NATIVE_DPR_ONLY === '1';
+const dpiSource = process.env.EARLIER_NATIVE_DPR_SOURCE;
+assert(!dpiSource || signedWindows && dprOnly && ['guest-observed','browser-forced'].includes(dpiSource),'Unknown signed Windows DPR evidence mode');
+assert(!signedWindows || !dprOnly || dpiSource,'Signed Windows DPR evidence requires an explicit source');
+assert(dpiSource!=='browser-forced' || dpr===2,'Windows browser-forced DPR must be 2×');
+let windowsDpi, observedDpr, actionWidthCss;
 assert(!(dprOnly && denialOnly),'DPR screenshot checks require the positive fixture');
 assert([1, 2].includes(dpr), 'Native test DPR must be 1 or 2');
 const theme = process.env.EARLIER_VISUAL_THEME === 'dark' ? 'dark' : 'light';
@@ -113,7 +118,7 @@ async function pressNativeSave(session, expression) {
 const osKey = key => {
   if (!signedWindows) return execFileSync('xdotool', ['key','--clearmodifiers',key], {timeout:3000});
   assert(edge?.executablePath,'Signed Edge path unavailable');
-  const action = {'ctrl+shift+y':'open',space:'save',Escape:'close'}[key];
+  const action = {'ctrl+shift+y':'open',space:'save',Escape:'close',dpi:'dpi'}[key];
   assert(action,'Unexpected Windows fixture key');
   return execFileSync('pwsh.exe',['-STA','-NoProfile','-File',
     fileURLToPath(new URL('./windows-edge-key.ps1',import.meta.url)),
@@ -158,8 +163,28 @@ async function attempt(page, id, url, options = {}) {
     await page.evaluate(() => history.replaceState(null,'','/article?tab=1#section-2'));
     assert.equal(page.url(),url + '?tab=1#section-2');
   }
-  assert.equal(await page.evaluate(() => window.devicePixelRatio), dpr, 'Fixture must actually render at the requested DPR');
+  if(dpiSource){
+    await page.bringToFront();
+    await page.waitForFunction(()=>document.hasFocus(),{timeout:5000});
+    windowsDpi=JSON.parse(osKey('dpi').toString('utf8'));
+    assert(Number.isInteger(windowsDpi.windowDpi) && windowsDpi.windowDpi>0);
+    assert([0,1,2].includes(windowsDpi.awareness));
+  }
+  observedDpr=await page.evaluate(()=>window.devicePixelRatio);
+  if(dpiSource==='guest-observed'){
+    assert(Number.isFinite(observedDpr) && observedDpr>0);
+    if(windowsDpi.awareness===2){
+      assert(Math.abs(observedDpr-windowsDpi.windowDpi/96)<0.01,'Fresh unforced browser DPR must match the per-monitor-aware window DPI');
+    }
+  }else{
+    assert.equal(observedDpr,dpr,'Fixture must actually render at the requested DPR');
+  }
   const popup = await openPopup(page, id);
+  if(dpiSource){
+    actionWidthCss=await evaluate(popup,'document.body.getBoundingClientRect().width');
+    assert.equal(actionWidthCss,360,'Actual native action popup should retain its 360 CSS px width');
+    assert.equal(await evaluate(popup,'window.devicePixelRatio'),observedDpr,'Native action and active fixture must agree on DPR');
+  }
   if (url.endsWith('/login')) {
     try {
       await until(() => evaluate(popup, 'document.querySelector("#popup-status")?.dataset.mode === "restricted"'),
@@ -228,7 +253,7 @@ try {
   const secondUrl = 'http://127.0.0.1:' + alternate.address().port;
   if (signedWindows) {
     const launcher = officialEdge ? launchOfficialEdge : launchOfficialChrome;
-    edge = await launcher(chromium,profile,extension,{native:true});
+    edge = await launcher(chromium,profile,extension,{native:true,nativeDeviceScaleFactor:dpiSource==='browser-forced'?2:undefined});
     assert(!edge.blocked,edge.blocked);
   }
   context = edge?.context ?? await chromium.launchPersistentContext(profile, {
@@ -385,16 +410,12 @@ try {
   if (denialOnly) {
     assert.equal(saved.length,0,'A genuine trusted Login action must persist zero rows');
     await report({nativeChromeAction:'keyboard-shortcut',playwright:true,theme,engine,version:edge?.version,hostedWindows:signedWindows,nativeInput:'OS-keyboard',scenario:'policy-denial',durableRows:saved.length,sensitiveDenied:true,fixtureDpr:dpr,physicalWindows:false});
-  } else if (signedWindows) {
-    assert.equal(saved.length,1,'Exactly one real Windows Edge action must persist');
-    assert.equal(saved[0].url,simpleUrl+'/','Only the fixture origin may persist');
-    assert(saved[0].bytes > 0,'Saved Edge fixture frame must have pixels');
-    await report({engine,version:edge.version,hostedWindows:true,nativeInput:'OS-keyboard',scenario:'query-anchor-save',durableRows:saved.length,localPopupThumbnail:true,originOnly:true,physicalWindows:false});
   } else if (dprOnly) {
-    assert.equal(dpr,2,'This lane must render the fixture at exactly 2×');
+    if (dpiSource!=='guest-observed') assert.equal(observedDpr,2,'This lane must render the fixture at exactly 2×');
     assert.equal(saved.length,1,'One real action must write exactly one frame');
     const row = saved[0];
     assert.equal(row.url,simpleUrl+'/');
+    assert(row.bytes>0,'A durable DPR fixture frame must contain pixels');
     const dims = await setup.evaluate(async filename => {
       const root = await navigator.storage.getDirectory();
       const vault = await root.getDirectoryHandle('earlier-vault-v1');
@@ -403,7 +424,25 @@ try {
       try { return [image.width,image.height]; } finally { image.close(); }
     },row.file);
     assert(dims.every(n => n >= 16 && n % 16 === 0),'Decoded OPFS screenshot must be 16-pixel aligned');
-    console.log(JSON.stringify({scenario:'native-dpr-positive',requestedAndObservedDpr:dpr,decodedWidth:dims[0],decodedHeight:dims[1],durableRows:saved.length,physicalWindows:false}));
+    if(dpiSource){
+      const guestMonitorEvidence=windowsDpi.awareness!==2?'not-per-monitor-aware':
+        dpiSource==='guest-observed'?'observed-unforced-guest-display':'observed-guest-display-with-browser-override';
+      await report({engine,version:edge.version,hostedWindows:true,nativeInput:'OS-keyboard',
+        scenario:'native-dpr-'+dpiSource,dprSource:dpiSource,
+        requestedBrowserDpr:dpiSource==='browser-forced'?2:null,observedBrowserDpr:observedDpr,
+        windowsWindowDpi:windowsDpi.windowDpi,windowsWindowDpiAwareness:windowsDpi.awareness,
+        guestMonitorEvidence,unforcedGuest200Percent:dpiSource==='guest-observed' &&
+          windowsDpi.awareness===2 && windowsDpi.windowDpi===192 && observedDpr===2,
+        osScalingChanged:false,actionWidthCss,decodedWidth:dims[0],decodedHeight:dims[1],
+        durableRows:saved.length,localPopupThumbnail:true,physicalWindows:false});
+    } else {
+      console.log(JSON.stringify({scenario:'native-dpr-positive',requestedAndObservedDpr:observedDpr,decodedWidth:dims[0],decodedHeight:dims[1],durableRows:saved.length,physicalWindows:false}));
+    }
+  } else if (signedWindows) {
+    assert.equal(saved.length,1,'Exactly one real Windows Edge action must persist');
+    assert.equal(saved[0].url,simpleUrl+'/','Only the fixture origin may persist');
+    assert(saved[0].bytes > 0,'Saved Edge fixture frame must have pixels');
+    await report({engine,version:edge.version,hostedWindows:true,nativeInput:'OS-keyboard',scenario:'query-anchor-save',durableRows:saved.length,localPopupThumbnail:true,originOnly:true,physicalWindows:false});
   } else {
     assert.equal(saved.length,3,'Three trusted actions and no automatic or background-tab capture');
     assert.equal(new Set(saved.map(row => row.id)).size,3,'Saves must create distinct durable frame IDs');

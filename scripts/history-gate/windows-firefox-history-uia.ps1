@@ -5,7 +5,8 @@ param(
   [Parameter(Mandatory)][string]$ProfileDirectory,
   [Parameter(Mandatory)][int]$TestClientX,
   [Parameter(Mandatory)][int]$TestClientY,
-  [Parameter(Mandatory)][double]$TestDpr
+  [Parameter(Mandatory)][double]$TestDpr,
+  [ValidateSet('observe','deny','grant')][string]$Decision = 'observe'
 )
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms,System.Drawing
@@ -150,7 +151,7 @@ function Get-OwnedPanelText($panel,[uint32]$panelPid,[IntPtr]$foreground) {
     $parsed=& $await ($engine.RecognizeAsync($software)) ([Windows.Media.Ocr.OcrResult])
     if([EarlierFirefoxHistoryEvidence]::GetForegroundWindow() -ne $foreground){return $null}
     $text=([string]$parsed.Text -replace '\s+',' ').Trim()
-    return [ordered]@{title=($text -match '(?i)\bEarlier requests additional permissions\b');
+    return [ordered]@{title=($text -match '(?i)\bEarlier requests additional (?:permissions|settings)\b');
       warning=($text -match '(?i)\bAccess browsing history\b');
       allow=($text -match '(?i)\bAllow\b');deny=($text -match '(?i)\bDeny\b')}
   } catch { return $null }
@@ -173,6 +174,7 @@ do {
   try {
     $handles=@($foreground,$main)+@([EarlierFirefoxHistoryEvidence]::VisibleOwned($main,$owner))
     $result.ownedPanelSeen=(@($handles | Select-Object -Unique).Count -gt 1)
+    $ocrExactPanel=@{}
     if(-not $result.ocrRead){
       foreach($panel in ($handles | Select-Object -Unique)){
         if($panel -eq $main){continue}
@@ -184,13 +186,23 @@ do {
           $result.ocrWarning=$result.ocrWarning -or $read.warning
           $result.ocrAllow=$result.ocrAllow -or $read.allow
           $result.ocrDeny=$result.ocrDeny -or $read.deny
+          if($read.title -and $read.warning -and $read.allow -and $read.deny){
+            $ocrExactPanel[$panel.ToInt64()]=$true
+          }
         }
       }
     }
     $roots=@()
+    $ocrRoots=@{}
     # Visit dedicated owned panels first so main-window chrome cannot exhaust the scan budget.
     foreach($h in ($handles | Select-Object -Unique | Sort-Object @{Expression={if($_ -eq $main){1}else{0}}})){
-      if($h -ne [IntPtr]::Zero){$roots+=@([System.Windows.Automation.AutomationElement]::FromHandle($h))}
+      if($h -ne [IntPtr]::Zero){
+        $root=[System.Windows.Automation.AutomationElement]::FromHandle($h)
+        if($root){
+          $roots+=@($root)
+          if($ocrExactPanel.ContainsKey($h.ToInt64())){$ocrRoots[($root.GetRuntimeId() -join ':')]=$true}
+        }
+      }
     }
     $regions=@{}
     $todo=[Collections.Generic.Queue[object]]::new()
@@ -202,7 +214,7 @@ do {
         $state=$node.Current
         if ($state.ProcessId -eq $owner -and -not $state.IsOffscreen -and $state.ControlType -ne [System.Windows.Automation.ControlType]::Document) {
           $caption=((([string]$state.Name)+' '+([string]$state.HelpText)+' '+([string]$state.LabeledBy.Current.Name)) -replace '\s+',' ').Trim()
-          if ($caption -match 'Earlier\s+requests additional permissions') { $result.titleInAggregatedText=$true }
+          if ($caption -match 'Earlier\s+requests additional (?:permissions|settings)') { $result.titleInAggregatedText=$true }
           if ($caption -match 'Access browsing history') { $result.historyInAggregatedText=$true }
         }
         if ($state.ProcessId -eq $owner -and -not $state.IsOffscreen -and $state.ControlType -ne [System.Windows.Automation.ControlType]::Document) {
@@ -214,9 +226,9 @@ do {
           } else {
             # Mozilla's chrome notification can split the highlighted extension
             # name from the extension permission heading into accessible nodes.
-            if ($caption -match '(?i)\bEarlier requests additional permissions\b') {$kinds+=@('title');$result.titleSeen=$true}
+            if ($caption -match '(?i)\bEarlier requests additional (?:permissions|settings)\b') {$kinds+=@('title');$result.titleSeen=$true}
             if ($name -ceq 'Earlier') {$kinds+=@('earlierPart')}
-            if ($name -ceq 'requests additional permissions') {$kinds+=@('titlePart')}
+            if ($name -cin @('requests additional permissions','requests additional settings')) {$kinds+=@('titlePart')}
             if ($caption -match '(?i)\bAccess browsing history\b') {$kinds+=@('warning');$result.historyWarningSeen=$true}
           }
           if ($kinds.Count) {
@@ -248,7 +260,7 @@ do {
     # Count them for diagnosis only; a disconnected hit cannot satisfy attestation.
     foreach($root in $roots){
       if(-not $root){continue}
-      foreach($caption in @('Earlier requests additional permissions','Access browsing history')){
+      foreach($caption in @('Earlier requests additional permissions','Earlier requests additional settings','Access browsing history')){
         $condition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$caption)
         foreach($entry in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)){
           if($entry.Current.ProcessId -ne $owner -or $entry.Current.IsOffscreen){continue}
@@ -258,7 +270,7 @@ do {
             if([System.Windows.Automation.Automation]::Compare($parent,$root)){$isChrome=$true;break}
             $parent=$raw.GetParent($parent)
           }
-          if($isChrome -and $caption -ceq 'Earlier requests additional permissions'){$result.titleSeen=$true}
+          if($isChrome -and $caption -cin @('Earlier requests additional permissions','Earlier requests additional settings')){$result.titleSeen=$true}
           if($isChrome -and $caption -ceq 'Access browsing history'){$result.historyWarningSeen=$true}
         }
       }
@@ -266,27 +278,50 @@ do {
     if ([EarlierFirefoxHistoryEvidence]::GetForegroundWindow() -eq $foreground) {
       $candidates=@{}
       foreach ($group in $regions.Values) {
-        if ($group.allow.Count -ne 1 -or $group.deny.Count -ne 1 -or $group.warning.Count -lt 1) { continue }
+        if ($group.allow.Count -ne 1 -or $group.deny.Count -ne 1) { continue }
         $split=$group.earlierPart.Count -eq 1 -and $group.titlePart.Count -eq 1
-        if ($group.title.Count -lt 1 -and -not $split) {continue}
-        $bound=$false;$up=$group.anchor
+        $uiaComplete=($group.title.Count -ge 1 -or $split) -and $group.warning.Count -ge 1
+        $bound=$false;$ocrBound=$false;$up=$group.anchor
         for($level=0;$level -lt 24 -and $null -ne $up;$level++){
           if($up.Current.ProcessId -ne $owner -or $up.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document){break}
           foreach($root in $roots){
-            if($root -and [System.Windows.Automation.Automation]::Compare($root,$up)){$bound=$true;break}
+            if($root -and [System.Windows.Automation.Automation]::Compare($root,$up)){
+              $bound=$true;$ocrBound=$ocrRoots.ContainsKey(($root.GetRuntimeId() -join ':'));break
+            }
           }
           if($bound){break}
           $up=$raw.GetParent($up)
         }
-        if(-not $bound){continue}
+        if(-not $bound -or (-not $uiaComplete -and -not $ocrBound)){continue}
         $result.splitTitlePanel=$result.splitTitlePanel -or $split
         $pair=(@($group.allow.Keys)[0])+'|'+(@($group.deny.Keys)[0])
-        $candidates[$pair]=$true
+        $candidates[$pair]=@{allow=@($group.allow.Values)[0];deny=@($group.deny.Values)[0]}
       }
       $result.compositeCandidates=$candidates.Count
       $result.exactBoundPanel=$candidates.Count -eq 1
     }
-    if ($result.exactBoundPanel) { break }
+    if ($result.exactBoundPanel) {
+      if($Decision -ne 'observe'){
+        $pair=@($candidates.Values)[0]
+        $action=if($Decision -eq 'grant'){'allow'}else{'deny'}
+        $target=$pair[$action]
+        $target.SetFocus()
+        $fresh=[EarlierFirefoxHistoryEvidence]::GetForegroundWindow()
+        [uint32]$freshOwner=0
+        [void][EarlierFirefoxHistoryEvidence]::GetWindowThreadProcessId($fresh,[ref]$freshOwner)
+        $focused=[System.Windows.Automation.AutomationElement]::FocusedElement
+        if($freshOwner -ne $owner -or ($fresh -ne $main -and [EarlierFirefoxHistoryEvidence]::GetAncestor($fresh,3) -ne $main) -or
+            $null -eq $focused -or $focused.Current.ProcessId -ne $owner -or -not $focused.Current.HasKeyboardFocus -or
+            -not $focused.Current.IsEnabled -or $focused.Current.IsOffscreen -or
+            -not [System.Windows.Automation.Automation]::Compare($target,$focused) -or
+            [EarlierFirefoxHistoryEvidence]::GetForegroundWindow() -ne $fresh){
+          throw 'firefox-history:attested-prompt-action-not-focused'
+        }
+        [Windows.Forms.SendKeys]::SendWait(' ')
+        $result.nativeDecision=$true
+      }
+      break
+    }
   } catch [System.Windows.Automation.ElementNotAvailableException] {}
   Start-Sleep -Milliseconds 150
 } while ([DateTime]::UtcNow -lt $deadline)

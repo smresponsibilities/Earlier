@@ -8,7 +8,9 @@ import { verifyFirefoxReel } from './firefox-reel.mjs';
 import { createFixture } from '../smoke/windows-fixture-server.mjs';
 import { fileURLToPath } from 'node:url';
 const native=process.env.EARLIER_WINDOWS_NATIVE_FIREFOX==='1';
-const historyDiagnostic=process.env.EARLIER_WINDOWS_FIREFOX_HISTORY_DIAGNOSTIC==='1';
+const historyMode=process.env.EARLIER_WINDOWS_FIREFOX_HISTORY_MODE;
+const historyDiagnostic=process.env.EARLIER_WINDOWS_FIREFOX_HISTORY_DIAGNOSTIC==='1'||Boolean(historyMode);
+assert(!historyMode||['deny','grant','revoke'].includes(historyMode),'Invalid Firefox native History scenario');
 assert(!historyDiagnostic || native,'Firefox History diagnostics require the signed Windows lane');
 const evidenceKey = 'earlier-native-fixture-inline-thumbnail';
 const thumbnailProbe = `
@@ -162,9 +164,20 @@ try {
     const setup=welcome?.context??(await command('browsingContext.create',{type:'tab'})).context;
     if(!welcome) await navigate(setup,origin+'/welcome.html');
     if(historyDiagnostic){
+      let fixtureSite;
+      if(historyMode){
+        server=createFixture();
+        server.listen(0,'127.0.0.1');
+        await once(server,'listening');
+        fixtureSite='http://127.0.0.1:'+server.address().port;
+        await navigate(setup,fixtureSite+'/article?tab=1#section-2');
+        await navigate(setup,fixtureSite+'/login');
+        await navigate(setup,origin+'/welcome.html');
+      }
       await poll(()=>evalIn(setup,'(()=>{const b=[...document.querySelectorAll("main button")].find(b=>b.textContent.trim()==="Next"&&!b.disabled&&b.getClientRects().length);if(!b)return false;b.click();return true})()'),'Firefox Welcome History step did not open');
       const { diagnoseFirefoxHistory } = await import('../history-gate/firefox-history-diagnostic.mjs');
-      await diagnoseFirefoxHistory({setup,evalIn,poll,command,child,executable,profile,testedSha,receiptDirectory});
+      await diagnoseFirefoxHistory({setup,evalIn,poll,command,child,executable,profile,testedSha,receiptDirectory,
+        navigate,origin,fixtureSite,mode:historyMode??'observe'});
     } else {
     for(const caption of ['Next','Skip import','Next','Start Visual Timeline']){
       await poll(()=>evalIn(setup,'(()=>{const target=[...document.querySelectorAll("button")].find(e=>e.textContent.trim()==='+JSON.stringify(caption)+'&&!e.disabled&&e.getClientRects().length);if(!target)return false;target.click();return true})()'),'Welcome fixture step not available');

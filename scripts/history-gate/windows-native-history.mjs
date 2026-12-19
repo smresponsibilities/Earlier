@@ -37,22 +37,25 @@ async function eventually(check,message,ms=9000){
   throw Error(message);
 }
 function native(launched,action){
-  const res=spawnSync('pwsh.exe',['-STA','-NoProfile','-NonInteractive','-File',helper,'-ExpectedPid',
-    String(launched.pid),'-ExpectedBinary',launched.executablePath,'-Mode',action,'-Browser',brand],
+  const res=spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-File',helper,'-ExpectedPid',
+    String(launched.pid),'-ExpectedBinary',launched.executablePath,'-Mode',action],
   {encoding:'utf8',windowsHide:true,timeout:25000});
   if(res.status!==0||res.error){
-    const diagnostic = (res.stdout??'').match(/^earlier-history-diagnostic (\{[^\r\n]+\})\r?$/m)?.[1];
-    if (diagnostic) {
+    const stderr=(res.stderr??'').replace(/\x1b\[[0-9;]*m/g,'').replace(/\r?\n\s*\|\s*/g,'');
+    note.nativeError=['no-interactive-desktop','foreground-not-signed-test-pid','prompt-foreground-changed',
+      'unique-native-history-prompt-not-found','prompt-action-not-focused'].find(reason=>stderr.includes('history-input:'+reason))??
+      (res.error?.code==='ETIMEDOUT'?'helper-timeout':/ParserError|MissingEndCurlyBrace|ParserException/.test(stderr)?'helper-parser-error':'helper-failed');
+    note.nativeExitCode=res.status;
+    const diagnostic=(res.stdout??'').match(/^earlier-history-diagnostic (\{[^\r\n]+\})\r?$/m)?.[1];
+    if(diagnostic) {
       try {
-        const summary = JSON.parse(diagnostic);
-        const keys = ['historyLong','historyShort','historyReadOnly','allow','deny','cancel','notNow','addExtension'];
-        if (keys.every(key=>Number.isSafeInteger(summary[key])&&summary[key]>=0)) {
-          note.nativeDiagnostic = Object.fromEntries(keys.map(key=>[key,summary[key]]));
+        const seen=JSON.parse(diagnostic);
+        const keys=['historyLong','historyShort','historyReadOnly','allow','deny','cancel','notNow','addExtension'];
+        if(keys.every(key=>Number.isSafeInteger(seen[key])&&seen[key]>=0)) {
+          note.nativeDiagnostic=Object.fromEntries(keys.map(key=>[key,seen[key]]));
         }
       } catch {}
     }
-    note.nativeError=['no-interactive-desktop','foreground-not-signed-test-pid','prompt-foreground-changed',
-      'unique-native-history-prompt-not-found','prompt-action-not-focused'].find(reason=>(res.stderr??'').includes('history-input:'+reason))??'helper-failed';
     throw Error('Native input did not complete');
   }
   return JSON.parse(res.stdout.trim());
@@ -199,7 +202,6 @@ try{
   let decision;
   try { decision=native(launched,grant?'grant':'deny'); }
   catch(error) {
-    // Only report known fixture UI states, not DOM text, URLs, or process details.
     const current=await status(welcome).catch(()=>null);
     note.rendererStatusAfterNativeFailure=current==='History access was declined. You can continue without it.'?'declined':
       current==='Preview ready. Nothing has been saved.'?'preview':'no-terminal-status';

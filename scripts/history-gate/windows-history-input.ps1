@@ -1,8 +1,7 @@
 param(
   [Parameter(Mandatory)][int]$ExpectedPid,
   [Parameter(Mandatory)][string]$ExpectedBinary,
-  [Parameter(Mandatory)][ValidateSet('deny','grant')][string]$Mode,
-  [ValidateSet('chrome','edge')][string]$Browser = 'chrome'
+  [Parameter(Mandatory)][ValidateSet('deny','grant')][string]$Mode
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms,UIAutomationClient,UIAutomationTypes
@@ -28,19 +27,23 @@ function Get-ExactForeground {
 $element = [System.Windows.Automation.AutomationElement]
 $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
 $buttonType = [System.Windows.Automation.ControlType]::Button
+$isEdge = [IO.Path]::GetFileName($ExpectedBinary) -ieq 'msedge.exe'
+$warningLong = 'Read and change your browsing history on all your signed-in devices'
+$warningShort = 'Read and change your browsing history'
 $hwnd = Get-ExactForeground
 if ($hwnd -eq [IntPtr]::Zero) { throw 'history-input:foreground-not-signed-test-pid' }
-$longWarning = 'Read and change your browsing history on all your signed-in devices'
-$shortWarning = 'Read and change your browsing history'
-function Find-Label($root,[string]$label) {
-  $condition = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty,$label)
-  $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition) | ForEach-Object { $_ }
-}
 function Get-PromptCandidate($root) {
-  $warnings = @(Find-Label $root $longWarning)
-  if ($Browser -ceq 'edge') { $warnings += @(Find-Label $root $shortWarning) }
-  if ($warnings.Count -ne 1) { return $null }
-  $cursor = $warnings[0]
+  $warningCondition = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty,$warningLong)
+  $warnings = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$warningCondition)
+  if ($isEdge) {
+    $edgeCondition = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty,$warningShort)
+    $shortWarnings = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$edgeCondition)
+    if (($warnings.Count + $shortWarnings.Count) -ne 1) { return $null }
+    $cursor = if ($warnings.Count -eq 1) { $warnings[0] } else { $shortWarnings[0] }
+  } else {
+    if ($warnings.Count -ne 1) { return $null }
+    $cursor = $warnings[0]
+  }
   for ($depth = 0; $depth -lt 8 -and $null -ne $cursor; $depth++) {
     if ($cursor.Current.ProcessId -ne $ExpectedPid -or $cursor.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document) { return $null }
     $parent = $walker.GetParent($cursor)
@@ -84,13 +87,26 @@ do {
   if ($null -eq $prompt) { Start-Sleep -Milliseconds 120 }
 } while ($null -eq $prompt -and [DateTime]::UtcNow -lt $deadline)
 if ($null -eq $prompt) {
-  if ($Browser -ceq 'edge' -and (Get-ExactForeground) -eq $hwnd) {
-    $root = $element::FromHandle($hwnd)
-    $summary = [ordered]@{}
-    foreach ($entry in [ordered]@{historyLong=$longWarning;historyShort=$shortWarning;historyReadOnly='Read your browsing history';allow='Allow';deny='Deny';cancel='Cancel';notNow='Not now';addExtension='Add extension'}.GetEnumerator()) {
-      $summary[$entry.Key] = @((Find-Label $root $entry.Value) | Where-Object { $_.Current.ProcessId -eq $ExpectedPid -and -not $_.Current.IsOffscreen }).Count
+  if ($isEdge -and (Get-ExactForeground) -eq $hwnd) {
+    try {
+      $root = $element::FromHandle($hwnd)
+      $labels = @{
+        historyLong=$warningLong; historyShort=$warningShort; historyReadOnly='Read your browsing history'
+        allow='Allow'; deny='Deny'; cancel='Cancel'; notNow='Not now'; addExtension='Add extension'
+      }
+      $summary = @{}
+      foreach ($entry in $labels.GetEnumerator()) {
+        $label = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty,[string]$entry.Value)
+        $found = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$label)
+        $summary[$entry.Key] = 0
+        foreach ($item in $found) {
+          if ($item.Current.ProcessId -eq $ExpectedPid -and -not $item.Current.IsOffscreen) { $summary[$entry.Key]++ }
+        }
+      }
+      Write-Output ('earlier-history-diagnostic ' + ($summary | ConvertTo-Json -Compress))
+    } catch {
+      [Console]::Error.WriteLine('history-input:edge-diagnostic-read-failed')
     }
-    Write-Output ('earlier-history-diagnostic ' + ($summary | ConvertTo-Json -Compress))
   }
   throw 'history-input:unique-native-history-prompt-not-found'
 }

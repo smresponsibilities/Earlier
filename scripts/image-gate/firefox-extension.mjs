@@ -8,6 +8,8 @@ import { verifyFirefoxReel } from './firefox-reel.mjs';
 import { createFixture } from '../smoke/windows-fixture-server.mjs';
 import { fileURLToPath } from 'node:url';
 const native=process.env.EARLIER_WINDOWS_NATIVE_FIREFOX==='1';
+const historyDiagnostic=process.env.EARLIER_WINDOWS_FIREFOX_HISTORY_DIAGNOSTIC==='1';
+assert(!historyDiagnostic || native,'Firefox History diagnostics require the signed Windows lane');
 const evidenceKey = 'earlier-native-fixture-inline-thumbnail';
 const thumbnailProbe = `
   (() => {
@@ -70,6 +72,10 @@ if(native){
   const manifest=JSON.parse(await readFile(manifestPath,'utf8'));
   assert((manifest.permissions??[]).includes('activeTab'));
   assert.equal((manifest.host_permissions??[]).length,0);
+  if(historyDiagnostic){
+    assert(!(manifest.permissions??[]).includes('history'),'History must not be granted standing permission');
+    assert.deepEqual(manifest.optional_permissions,['history']);
+  }
   manifest.commands??={};
   manifest.commands._execute_action??={suggested_key:{default:'Ctrl+Shift+Y'}};
   assert.equal(manifest.commands._execute_action.suggested_key?.default,'Ctrl+Shift+Y');
@@ -155,6 +161,11 @@ try {
     const welcome=tree.contexts.find(tab=>tab.url===origin+'/welcome.html');
     const setup=welcome?.context??(await command('browsingContext.create',{type:'tab'})).context;
     if(!welcome) await navigate(setup,origin+'/welcome.html');
+    if(historyDiagnostic){
+      await poll(()=>evalIn(setup,'(()=>{const b=[...document.querySelectorAll("main button")].find(b=>b.textContent.trim()==="Next"&&!b.disabled&&b.getClientRects().length);if(!b)return false;b.click();return true})()'),'Firefox Welcome History step did not open');
+      const { diagnoseFirefoxHistory } = await import('../history-gate/firefox-history-diagnostic.mjs');
+      await diagnoseFirefoxHistory({setup,evalIn,poll,command,child,executable,profile,testedSha,receiptDirectory});
+    } else {
     for(const caption of ['Next','Skip import','Next','Start Visual Timeline']){
       await poll(()=>evalIn(setup,'(()=>{const target=[...document.querySelectorAll("button")].find(e=>e.textContent.trim()==='+JSON.stringify(caption)+'&&!e.disabled&&e.getClientRects().length);if(!target)return false;target.click();return true})()'),'Welcome fixture step not available');
     }
@@ -204,6 +215,7 @@ try {
     const report={engine:'signed-mozilla-firefox',nativeInput,scenario:deny?'policy-denial':'query-anchor-save',durableRows:rows.length,preClickProtectedPage:deny,inlineThumbnailEvidence,testedSha,temporarilyInstalledTestManifest:true,physicalWindows:false};
     await writeFile(join(receiptDirectory,report.scenario+'.json'),JSON.stringify(report,null,2)+'\n',{flag:'wx'});
     console.log(JSON.stringify(report));
+    }
     await command('webExtension.uninstall',{extension:addonId});
   } else {
   await command('browsingContext.navigate',{context,url:'moz-extension://'+uuid+'/popup.html',wait:'complete'});

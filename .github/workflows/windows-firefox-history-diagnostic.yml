@@ -1,0 +1,49 @@
+name: Windows Firefox History Prompt Diagnostic
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-firefox-history-diagnostic.yml'
+      - 'scripts/history-gate/**'
+      - 'scripts/image-gate/firefox-extension.mjs'
+      - 'apps/extension/**'
+      - 'packages/**'
+      - 'pnpm-lock.yaml'
+permissions:
+  contents: read
+jobs:
+  signed-firefox-history-diagnostic:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      EARLIER_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      EARLIER_WINDOWS_NATIVE_FIREFOX: '1'
+      EARLIER_WINDOWS_FIREFOX_HISTORY_DIAGNOSTIC: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ env.EARLIER_EXPECTED_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:firefox
+      - name: Observe exact native prompt without making a decision
+        continue-on-error: true
+        env:
+          EARLIER_FIREFOX_RECEIPT_DIRECTORY: ${{ runner.temp }}/earlier-history-firefox
+        shell: pwsh
+        run: |
+          $env:EARLIER_FIREFOX_EXECUTABLE = Join-Path $env:ProgramFiles 'Mozilla Firefox\firefox.exe'
+          node scripts/image-gate/firefox-extension.mjs
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: earlier-native-history-firefox-diagnostic-only
+          path: ${{ runner.temp }}/earlier-history-firefox/*.json
+          if-no-files-found: warn
+          retention-days: 14

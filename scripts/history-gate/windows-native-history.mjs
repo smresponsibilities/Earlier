@@ -1,0 +1,200 @@
+import assert from 'node:assert/strict';
+import {execFileSync,spawnSync} from 'node:child_process';
+import {createServer} from 'node:http';
+import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {fileURLToPath} from 'node:url';
+import {launchRawSignedChromium} from '../smoke/raw-signed-chromium.mjs';
+
+const mode=process.argv[2];
+assert(['deny','grant'].includes(mode),'Select a single permission decision');
+assert.equal(process.platform,'win32','Windows hosted fixture required');
+const sha=process.env.EARLIER_EXPECTED_SHA;
+const dir=process.env.EARLIER_HISTORY_RECEIPT_DIRECTORY;
+assert(/^[0-9a-f]{40}$/.test(sha??'')&&dir,'Missing exact candidate SHA or receipt directory');
+assert.equal(execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),sha);
+const dist=fileURLToPath(new URL('../../apps/extension/.output/chrome-mv3/',import.meta.url));
+const helper=fileURLToPath(new URL('./windows-history-input.ps1',import.meta.url));
+let profile=await mkdtemp(join(tmpdir(),'earlier-history-'));
+const fixture=createServer((_request,response)=>{
+  response.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
+  response.end('<meta charset=utf-8><title>earlier-synthetic-title</title><h1>Synthetic History fixture</h1>');
+});
+const note={schema:1,sha,mode,browser:'chrome',hostedWindows:true,physicalWindows:false,
+  requestTransport:'target-scoped-cdp-mouse',trustedRequestClicks:0,nativePrompt:false,exactPromptActionFocused:false,nativeDecision:false,
+  permissionInitiallyAbsent:false,permissionAfter:null,previewNoPersistence:false,
+  captureDisabled:false,zeroFrames:false,storedCount:null,minimized:false,deleted:false,passed:false};
+let browser,phase='listen';
+const run=(page,fn,...args)=>page.evaluate('('+fn.toString()+')('+args.map(value=>JSON.stringify(value)).join(',')+')');
+async function eventually(check,message,ms=9000){
+  const limit=Date.now()+ms;
+  do{const value=await check();if(value)return value;await delay(100)}while(Date.now()<limit);
+  throw Error(message);
+}
+function native(launched,action){
+  const res=spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-File',helper,'-ExpectedPid',
+    String(launched.pid),'-ExpectedBinary',launched.executablePath,'-Mode',action],
+  {encoding:'utf8',windowsHide:true,timeout:25000});
+  if(res.status!==0||res.error){
+    note.nativeError=(res.stderr??'').match(/history-input:[a-z-]+/)?.[0]??'history-input:helper-failed';
+    throw Error('Native input did not complete');
+  }
+  return JSON.parse(res.stdout.trim());
+}
+const status=page=>run(page,()=>document.querySelector('main [role=status]')?.textContent.trim());
+const hasHistory=page=>run(page,()=>chrome.permissions.contains({permissions:['history']}));
+const click=(page,label)=>run(page,label=>{
+  const found=[...document.querySelectorAll('main button')].filter(x=>x.textContent.trim()===label&&x.checkVisibility()&&!x.disabled);
+  if(found.length!==1)return false;
+  found[0].click();return true;
+},label);
+const state=page=>run(page,async()=>{
+  const names=(await indexedDB.databases()).map(d=>d.name);
+  async function read(name,store,op){
+    if(!names.includes(name))return undefined;
+    const db=await new Promise((resolve,reject)=>{
+      const req=indexedDB.open(name);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+    });
+    try{
+      return await new Promise((resolve,reject)=>{
+        const request=op(db.transaction(store).objectStore(store));
+        request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+      });
+    }finally{db.close()}
+  }
+  return {
+    record:await read('earlier-onboarding','settings',s=>s.get('earlier-privacy-v1')),
+    settings:(await chrome.storage.local.get('earlier-privacy-v1'))['earlier-privacy-v1'],
+    frames:await read('earlier-vault-v1','frames',s=>s.count())??0,
+  };
+});
+
+try{
+  await new Promise((resolve,reject)=>{fixture.once('error',reject);fixture.listen(0,'127.0.0.1',resolve)});
+  const site='http://127.0.0.1:'+fixture.address().port;
+  phase='signed-browser';
+  let launched;
+  for(let i=0;i<2;i++){
+    try{launched=await launchRawSignedChromium(profile,dist,'chrome');break;}
+    catch(error){
+      const msg=String(error?.message??'');
+      note.launchError=/Raw CDP Extensions\.loadUnpacked rejected/.test(msg)?'unpacked-load-rejected':
+        /Raw CDP Browser\.getVersion/.test(msg)?'version-transport':
+        /signature|signed|Authenticode|signing organization/i.test(msg)?'signature-or-identity':
+        /pipe closed/i.test(msg)?'pipe-closed':'other';
+      // Retry only an observed startup timeout, not identity errors, CDP
+      // rejections, or failures loading the extension.
+      if(i===1||msg!=='Raw CDP Browser.getVersion timed out')throw error;
+      note.launchRetry='version-timeout';
+      await rm(profile,{recursive:true,force:true,maxRetries:4}).catch(()=>{});
+      profile=await mkdtemp(join(tmpdir(),'earlier-history-'));
+      await delay(400);
+    }
+  }
+
+  ({browser}=launched);note.version=launched.version;
+  phase='fixture-history-navigation';
+  await browser.newPage(site+'/article?private=synthetic-query#synthetic-fragment');
+  await browser.newPage(site+'/login?private=synthetic-login');
+  const welcome=await browser.newPage(launched.origin+'/welcome.html');
+  await welcome.bringToFront();
+  await eventually(()=>click(welcome,'Next'),'Welcome screen did not advance');
+  assert.equal(await hasHistory(welcome),false,'History permission existed without consent');
+  note.permissionInitiallyAbsent=true;
+  const initial=await state(welcome);
+  assert.equal(initial.record,undefined,'Onboarding data existed before consent');
+  assert.equal(initial.settings?.captureEnabled??false,false);
+  assert.equal(initial.frames,0);
+  phase='trusted-request';
+  const label='Allow history and preview';
+  const point=await eventually(()=>run(welcome,label=>{
+    const buttons=[...document.querySelectorAll('main button')].filter(b=>b.textContent.trim()===label&&b.checkVisibility()&&!b.disabled);
+    if(buttons.length!==1||!document.hasFocus()||document.visibilityState!=='visible')return false;
+    const button=buttons[0];
+    button.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+    const rect=button.getBoundingClientRect();
+    const x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+    if(!button.contains(document.elementFromPoint(x,y)))return false;
+    window.__earlierHistoryTest={trusted:0,activated:0};
+    button.addEventListener('click',e=>{
+      if(e.isTrusted)window.__earlierHistoryTest.trusted++;
+      if(e.isTrusted&&navigator.userActivation.isActive)window.__earlierHistoryTest.activated++;
+    });
+    return {x,y};
+  },label),'History request control could not be attested');
+  phase='trusted-request-input';
+  // Target-scoped, browser-trusted renderer gesture; not native OS click.
+  await welcome.send('Input.dispatchMouseEvent',{...point,type:'mousePressed',button:'left',buttons:1,clickCount:1});
+  await welcome.send('Input.dispatchMouseEvent',{...point,type:'mouseReleased',button:'left',buttons:0,clickCount:1});
+  phase='trusted-request-readback';
+  const counts=await eventually(async()=>{
+    const value=await welcome.evaluate('window.__earlierHistoryTest');
+    return value?.trusted?value:null;
+  },'No browser-trusted request click');
+  note.trustedRequestClicks=counts.trusted;
+  note.activeRequestClicks=counts.activated;
+  assert.equal(note.trustedRequestClicks,1);
+  assert.equal(note.activeRequestClicks,1);
+  phase='native-permission-prompt';
+  const decision=native(launched,mode);
+  note.nativePrompt=decision.nativeWarningAndTwoActions===true;
+  note.exactPromptActionFocused=decision.exactPromptActionFocused===true;
+  note.nativeDecision=decision.nativeDecisionKey===true;
+  assert(note.nativePrompt&&note.exactPromptActionFocused&&note.nativeDecision);
+  phase='decision-readback';
+  const expectedStatus=mode==='grant'?'Preview ready. Nothing has been saved.':'History access was declined. You can continue without it.';
+  await eventually(async()=>await status(welcome)===expectedStatus,'History decision did not reach UI');
+  note.permissionAfter=await hasHistory(welcome);
+  assert.equal(note.permissionAfter,mode==='grant');
+  assert.equal(await run(welcome,()=>!!document.querySelector('[aria-label="Seven-day preview"]')),mode==='grant');
+  const preview=await state(welcome);
+  assert.equal(preview.record,undefined,'History was persisted before the save decision');
+  assert.equal(preview.frames,0);
+  note.previewNoPersistence=true;
+  phase='finish-onboarding';
+  assert(await click(welcome,mode==='grant'?'Use this import':'Skip import'));
+  assert(await click(welcome,'Next'));
+  assert(await click(welcome,'Start Visual Timeline'));
+  await eventually(()=>run(welcome,()=>document.querySelector('h1')?.textContent==='Your timeline'),'Timeline did not open');
+  const saved=await state(welcome);
+  assert.equal(saved.record?.captureEnabled,false);
+  assert.equal(saved.settings?.captureEnabled,false);
+  assert.equal(saved.frames,0);
+  assert(!Object.hasOwn(saved.settings,'history'),'History unexpectedly written to capture settings');
+  note.captureDisabled=true;note.zeroFrames=true;
+  const rows=saved.record.history;
+  note.storedCount=rows.length;
+  if(mode==='grant'){
+    assert.equal(rows.length,1,'Exactly one allowed synthetic visit must survive; login must not');
+    assert.deepEqual(Object.keys(rows[0]).sort(),['origin','ts']);
+    assert.equal(rows[0].origin,site);
+    assert(Number.isFinite(rows[0].ts)&&rows[0].ts>=Date.now()-7*86400000&&rows[0].ts<=Date.now());
+    note.minimized=true;
+    phase='delete-and-reload';
+    assert(await click(welcome,'Delete imported history'));
+    await eventually(async()=>(await state(welcome)).record?.history.length===0,'Delete did not persist');
+    await welcome.send('Page.reload');
+    await eventually(()=>run(welcome,()=>document.querySelector('h1')?.textContent==='Your timeline'),'Timeline did not reopen');
+    assert.equal((await state(welcome)).record.history.length,0);
+    assert.equal(await run(welcome,()=>document.querySelector('main')?.textContent.includes('No imported history.')),true);
+    note.deleted=true;
+  }else assert.equal(rows.length,0,'Declined History was persisted');
+  phase='complete';note.passed=true;
+}catch(error){
+  const msg=String(error?.message??'');
+  note.stop=/^Raw CDP Input\.dispatchMouseEvent rejected/.test(msg)?'renderer-input-rejected':
+    /could not be attested/.test(msg)?'request-control-unattested':
+    /No browser-trusted request click/.test(msg)?'trusted-click-not-seen':
+    /Windows|Native input/.test(msg)?'native-helper-rejected':'assertion-or-transport';
+  process.exitCode=1;
+}finally{
+  note.phase=phase;
+  await browser?.close();
+  fixture.close();
+  await rm(profile,{recursive:true,force:true,maxRetries:4}).catch(()=>{});
+  await mkdir(dir,{recursive:true});
+  await writeFile(join(dir,mode+'.json'),JSON.stringify(note,null,2)+'\n');
+  console.log(JSON.stringify(note));
+}

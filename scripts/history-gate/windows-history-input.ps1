@@ -149,14 +149,14 @@ function Find-EdgePanel($main) {
     }
     if($seen.Count){continue}
     foreach($panel in $regions.Values){
-      if($panel.Count -ne 4 -or $panel['title'].Count -ne 1 -or $panel['warning'].Count -ne 1 -or
+      if($panel.Count -ne 4 -or $panel['title'].Count -lt 1 -or $panel['warning'].Count -ne 1 -or
           $panel['Allow'].Count -ne 1 -or $panel['Deny'].Count -ne 1){continue}
       $allow=@($panel['Allow'].Values)[0];$deny=@($panel['Deny'].Values)[0]
       if([System.Windows.Automation.Automation]::Compare($allow,$deny)){continue}
       # Re-attest Raw View ancestry to this exact signed foreground or owned
       # HWND. A node inside a web document can never qualify.
       $bound=$true
-      foreach($candidate in @($allow,$deny,@($panel['title'].Values)[0],@($panel['warning'].Values)[0])){
+      foreach($candidate in (@($allow,$deny,@($panel['warning'].Values)[0])+@($panel['title'].Values))){
         $entry=$candidate;$verified=$false
         for($depth=0;$depth -lt 24 -and $null -ne $entry;$depth++){
           if($entry.Current.ProcessId -ne $ExpectedPid -or $entry.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document){break}

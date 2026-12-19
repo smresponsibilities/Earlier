@@ -8,7 +8,7 @@ param(
   [Parameter(Mandatory)][double]$TestDpr
 )
 $ErrorActionPreference='Stop'
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms,System.Drawing
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -22,6 +22,7 @@ public static class EarlierFirefoxHistoryEvidence {
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h,out Rect r);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h,ref Point p);
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point p);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd,out Rect r);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
   [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr mode);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumCallback cb, IntPtr ignored);
@@ -61,7 +62,7 @@ $exclude=@(
 )
 $labelKinds=@{'Earlier requests additional permissions'='title';'Access browsing history'='warning';'Allow'='allow';'Deny'='deny'}
 $result=[ordered]@{browserForeground=$false;browserProfileBound=$true;directLauncherOwner=($owner -eq $BrowserPid);
- titleSeen=$false;historyWarningSeen=$false;allowButtonSeen=$false;denyButtonSeen=$false;ownedPanelSeen=$false;titleInAggregatedText=$false;historyInAggregatedText=$false;exactBoundPanel=$false;scanCapped=$false;nativeDecision=$false}
+ titleSeen=$false;historyWarningSeen=$false;allowButtonSeen=$false;denyButtonSeen=$false;ownedPanelSeen=$false;titleInAggregatedText=$false;historyInAggregatedText=$false;exactBoundPanel=$false;scanCapped=$false;nativeDecision=$false;ocrAttempted=$false;ocrRead=$false;ocrTitle=$false;ocrWarning=$false;ocrAllow=$false;ocrDeny=$false}
 # Fixture-only request gesture. BiDi cannot send pointer input to the
 # privileged extension renderer, and Firefox UIA did not expose its focused
 # renderer control. Obtain a Chromium-independent real mouse gesture using
@@ -94,6 +95,72 @@ if ([EarlierFirefoxHistoryEvidence]::GetForegroundWindow() -ne $main -or
 }
 [EarlierFirefoxHistoryEvidence]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
 [EarlierFirefoxHistoryEvidence]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+# Firefox may omit the formatted heading and list text from UIA names. Read
+# text from a bounded, dedicated same-owner popup as a second observation.
+# The bitmap and recognized text never leave RAM. The only output is booleans.
+function Get-OwnedPanelText($panel,[uint32]$panelPid,[IntPtr]$foreground) {
+  if ($panel -eq $main -or [EarlierFirefoxHistoryEvidence]::GetAncestor($panel,3) -ne $main) { return $null }
+  $box=[EarlierFirefoxHistoryEvidence+Rect]::new()
+  if(-not [EarlierFirefoxHistoryEvidence]::GetWindowRect($panel,[ref]$box)){return $null}
+  $w=$box.R-$box.L; $h=$box.B-$box.T
+  if($w -lt 200 -or $w -gt 880 -or $h -lt 84 -or $h -gt 680){return $null}
+  $screen=[Windows.Forms.SystemInformation]::VirtualScreen
+  if($box.L -lt $screen.Left -or $box.T -lt $screen.Top -or $box.R -gt $screen.Right -or $box.B -gt $screen.Bottom){return $null}
+  foreach($nx in @(12,[int]($w/2),($w-12))){
+    foreach($ny in @(12,[int]($h/2),($h-12))){
+      $xy=[EarlierFirefoxHistoryEvidence+Point]::new()
+      $xy.X=$box.L+$nx;$xy.Y=$box.T+$ny
+      $hit=[EarlierFirefoxHistoryEvidence]::WindowFromPoint($xy)
+      [uint32]$hitPid=0
+      [void][EarlierFirefoxHistoryEvidence]::GetWindowThreadProcessId($hit,[ref]$hitPid)
+      if($hitPid -ne $panelPid -or ($hit -ne $panel -and [EarlierFirefoxHistoryEvidence]::GetAncestor($hit,2) -ne $panel)){return $null}
+    }
+  }
+  if([EarlierFirefoxHistoryEvidence]::GetForegroundWindow() -ne $foreground){return $null}
+  $bmp=$null;$graphics=$null;$memory=$null;$stream=$null;$software=$null
+  try{
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
+    $null=[Windows.Graphics.Imaging.SoftwareBitmap,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
+    $null=[Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime]
+    $null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]
+    $null=[Windows.Media.Ocr.OcrResult,Windows.Foundation,ContentType=WindowsRuntime]
+    $asTask=@([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+      $_.Name -eq 'AsTask' -and $_.IsGenericMethodDefinition -and $_.GetGenericArguments().Length -eq 1 -and
+      $_.GetParameters().Length -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq ('IAsyncOperation' + [char]96 + '1')
+    })
+    if($asTask.Count -ne 1){return $null}
+    $await={
+      param($operation,[type]$type)
+      $task=$asTask[0].MakeGenericMethod($type).Invoke($null,@($operation))
+      if(-not $task.Wait(1500)){throw 'firefox-history:ocr-timeout'}
+      $task.Result
+    }
+    $engine=[Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('en-US'))
+    if($null -eq $engine){return $null}
+    $bmp=[Drawing.Bitmap]::new($w,$h)
+    $graphics=[Drawing.Graphics]::FromImage($bmp)
+    $graphics.CopyFromScreen($box.L,$box.T,0,0,[Drawing.Size]::new($w,$h))
+    if([EarlierFirefoxHistoryEvidence]::GetForegroundWindow() -ne $foreground){return $null}
+    $memory=[IO.MemoryStream]::new()
+    $bmp.Save($memory,[Drawing.Imaging.ImageFormat]::Png)
+    $memory.Position=0
+    $stream=[System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($memory)
+    $decoder=& $await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $software=& $await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $parsed=& $await ($engine.RecognizeAsync($software)) ([Windows.Media.Ocr.OcrResult])
+    if([EarlierFirefoxHistoryEvidence]::GetForegroundWindow() -ne $foreground){return $null}
+    $text=([string]$parsed.Text -replace '\s+',' ').Trim()
+    return [ordered]@{title=($text -match '(?i)\bEarlier requests additional permissions\b');
+      warning=($text -match '(?i)\bAccess browsing history\b');
+      allow=($text -match '(?i)\bAllow\b');deny=($text -match '(?i)\bDeny\b')}
+  } catch { return $null }
+  finally {
+    foreach($item in @($software,$stream,$memory,$graphics,$bmp)){
+      if($item -is [IDisposable]){$item.Dispose()}
+    }
+  }
+}
 $deadline=[DateTime]::UtcNow.AddSeconds(7)
 do {
   $foreground=[EarlierFirefoxHistoryEvidence]::GetForegroundWindow()
@@ -107,6 +174,20 @@ do {
   try {
     $handles=@($foreground,$main)+@([EarlierFirefoxHistoryEvidence]::VisibleOwned($main,$owner))
     $result.ownedPanelSeen=(@($handles | Select-Object -Unique).Count -gt 1)
+    if(-not $result.ocrRead){
+      foreach($panel in ($handles | Select-Object -Unique)){
+        if($panel -eq $main){continue}
+        $result.ocrAttempted=$true
+        $read=Get-OwnedPanelText $panel $owner $foreground
+        if($null -ne $read){
+          $result.ocrRead=$true
+          $result.ocrTitle=$result.ocrTitle -or $read.title
+          $result.ocrWarning=$result.ocrWarning -or $read.warning
+          $result.ocrAllow=$result.ocrAllow -or $read.allow
+          $result.ocrDeny=$result.ocrDeny -or $read.deny
+        }
+      }
+    }
     $roots=@()
     # Visit dedicated owned panels first so main-window chrome cannot exhaust the scan budget.
     foreach($h in ($handles | Select-Object -Unique | Sort-Object @{Expression={if($_ -eq $main){1}else{0}}})){

@@ -45,8 +45,12 @@ export function mountManualCapture(target: HTMLElement) {
   browser.tabs.onRemoved.addListener(changed);
   browser.windows.onFocusChanged.addListener(changed);
   browser.storage.onChanged.addListener(storageChanged);
+  window.addEventListener('blur', changed);
+  document.addEventListener('visibilitychange', changed);
   window.addEventListener('pagehide', () => {
     alive = false; changed();
+    window.removeEventListener('blur', changed);
+    document.removeEventListener('visibilitychange', changed);
     browser.tabs.onUpdated.removeListener(changed);
     browser.tabs.onActivated.removeListener(changed);
     browser.tabs.onRemoved.removeListener(changed);
@@ -54,10 +58,22 @@ export function mountManualCapture(target: HTMLElement) {
     browser.storage.onChanged.removeListener(storageChanged);
   }, { once: true });
 
+  const popupFocused = () => document.visibilityState === 'visible' && document.hasFocus();
   const focused = async () => {
     const win = await browser.windows.getCurrent();
-    if (!win.focused || win.type !== 'normal' || win.incognito !== false || win.id === undefined) return null;
+    if (win.type !== 'normal' || win.incognito !== false || win.id === undefined || win.state === 'minimized') return null;
+    const actionPopup = browser.extension?.getViews?.({type:'popup'}).some(view => view === window) === true;
+    if (actionPopup && !popupFocused()) return null;
+    if (!win.focused) {
+      // A browser-owned action popup can own focus instead of its underlying normal window.
+      // Never apply this exception to a tab that merely navigated to the popup's URL.
+      if (!actionPopup || !win.state) return null;
+      const last = await browser.windows.getLastFocused({windowTypes:['normal']});
+      if (last.id !== win.id || last.type !== 'normal' || last.incognito !== false ||
+          !last.state || last.state === 'minimized' || !popupFocused()) return null;
+    }
     const [tab] = await browser.tabs.query({active:true,windowId:win.id});
+    if (actionPopup && !popupFocused()) return null;
     if (!tab?.url || tab.status !== 'complete' || tab.incognito !== false || tab.id === undefined || tab.windowId !== win.id) return null;
     const url = new URL(tab.url);
     if (url.search || url.hash) return null;

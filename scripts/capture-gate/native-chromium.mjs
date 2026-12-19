@@ -84,7 +84,7 @@ async function attempt(page, id, url) {
     const current = await chrome.windows.getCurrent();
     const lastNormal = await chrome.windows.getLastFocused({windowTypes:['normal']});
     const tabs = await chrome.tabs.query({active:true,windowId:lastNormal.id});
-    return {current:describe(current),lastNormal:describe(lastNormal), tabs:tabs.map(t => ({
+    return {current:describe(current),lastNormal:describe(lastNormal), nativePopup:chrome.extension.getViews({type:'popup'}).includes(window), documentHasFocus:document.hasFocus(), documentVisible:document.visibilityState === 'visible', tabs:tabs.map(t => ({
       id:t.id,windowId:t.windowId,active:t.active,incognito:t.incognito,status:t.status,
       hasURL:typeof t.url === 'string',expectedFixture:t.url === ${JSON.stringify(url)},
     }))};

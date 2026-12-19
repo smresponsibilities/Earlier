@@ -212,11 +212,54 @@ function Get-NativeWindowFacts([uint32]$BrowserPid) {
   return @{anySessionDialogCount=$dialogCount;sameProcessDialogCount=$sameProcessDialogCount;sameProcessWindowClasses=@($classes.ToArray());nativeDialogs=@($nativeDialogs.ToArray())}
 }
 $script:brokerProof=@{candidateShape=$false;exactRootOwner=$false;fixtureFilename=$false;attempted=$false;sameSession=$false;sameExecutablePath=$false;expectedPublisherSignature=$false;expectedServiceRole=$false;exactTimestampedLineage=$false}
+function Get-EdgeDocumentBoundaryClass($Node) {
+  $known=@('edge://downloads','edge://downloads/','edge://downloads/all','edge://downloads/all/')
+  try{
+    $pattern=$null
+    if($Node.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pattern) -and
+       ([string]$pattern.Current.Value).Trim() -in $known){return 'edge-downloads-value'}
+    $pattern=$null
+    if($Node.TryGetCurrentPattern([Windows.Automation.LegacyIAccessiblePattern]::Pattern,[ref]$pattern) -and
+       ([string]$pattern.Current.Value).Trim() -in $known){return 'edge-downloads-legacy-value'}
+  }catch{}
+  return 'unidentified'
+}
+function Get-EdgeUiPathFacts($Node,$Root,[IntPtr]$Window,[uint32]$BrowserPid) {
+  $state=@{rootReached=$false;rootHwndMatches=$false;differentPid=$false;documentSeen=$false;
+    documentClass='none';multipleDocuments=$false;depthCapped=$false;depth='not-seen'}
+  $walker=[Windows.Automation.TreeWalker]::RawViewWalker
+  $documents=0
+  try{
+    for($i=0; $Node -and $i -lt 96; $i++){
+      $s=$Node.Current
+      if($s.ProcessId -ne $BrowserPid){$state.differentPid=$true}
+      if($s.ControlType -eq [Windows.Automation.ControlType]::Document){
+        $documents++
+        $state.documentSeen=$true
+        $state.multipleDocuments=$documents -gt 1
+        $kind=Get-EdgeDocumentBoundaryClass $Node
+        if($documents -eq 1){$state.documentClass=$kind}
+        elseif($state.documentClass -ne $kind){$state.documentClass='mixed'}
+      }
+      if($Node.Equals($Root)){
+        $state.rootReached=$true
+        $state.rootHwndMatches=[IntPtr]$s.NativeWindowHandle -eq $Window
+        $state.depth=if($i -le 10){'through-10'}elseif($i -le 32){'through-32'}else{'over-32'}
+        return $state
+      }
+      $Node=$walker.GetParent($Node)
+    }
+    $state.depthCapped=$null -ne $Node
+  }catch [Windows.Automation.ElementNotAvailableException]{}
+  return $state
+}
+
 # Read-only diagnostics around the exact fixture node, not the complete desktop.
-function Get-EdgeFixtureDiagnosticNeighborhood($Item,[uint32]$BrowserPid,$Clock) {
+function Get-EdgeFixtureDiagnosticNeighborhood($Item,$Root,[IntPtr]$Window,[uint32]$BrowserPid,$Clock) {
   $walker=[Windows.Automation.TreeWalker]::RawViewWalker
   $buttons=[Collections.Generic.HashSet[string]]::new()
   $roles=[Collections.Generic.HashSet[string]]::new()
+  $saveAsPath=$null
   $queue=[Collections.Generic.Queue[object]]::new()
   $visited=0
   try{
@@ -256,6 +299,7 @@ function Get-EdgeFixtureDiagnosticNeighborhood($Item,[uint32]$BrowserPid,$Clock)
             default {'other'}
           }
           [void]$buttons.Add($label)
+          if($label -ceq 'save-as' -and $null -eq $saveAsPath){$saveAsPath=Get-EdgeUiPathFacts $node.Element $Root $Window $BrowserPid}
         }
       }
       if($node.Depth -ge 3){continue}
@@ -266,7 +310,7 @@ function Get-EdgeFixtureDiagnosticNeighborhood($Item,[uint32]$BrowserPid,$Clock)
       }
     }
   }catch [Windows.Automation.ElementNotAvailableException]{}
-  return @{buttons=@($buttons | Sort-Object);roles=@($roles | Sort-Object);visited=$visited}
+  return @{buttons=@($buttons | Sort-Object);roles=@($roles | Sort-Object);visited=$visited;saveAsPath=$saveAsPath}
 }
 
 function Get-EdgeSecondaryWindowFacts([int]$BrowserPid,[IntPtr]$Primary,[string]$FixtureFile) {
@@ -287,7 +331,7 @@ function Get-EdgeSecondaryWindowFacts([int]$BrowserPid,[IntPtr]$Primary,[string]
     $fact=@{
       rootAvailable=$false;scanCapped=$false;fixturePrefixSeen=$false;fixturePrefixVisible=$false
       fixtureVisibleWithoutHwnd=$false;saveAsPrefixVisible=$false;saveAsVisibleEnabled=$false
-      saveAsVisibleWithoutHwnd=$false;relevantDepth='not-seen';fixtureNeighborhoodButtons=@();fixtureNeighborhoodRoles=@();fixtureNeighborhoodVisited=0
+      saveAsVisibleWithoutHwnd=$false;relevantDepth='not-seen';fixtureNeighborhoodButtons=@();fixtureNeighborhoodRoles=@();fixtureNeighborhoodVisited=0;fixturePath=$null;fixtureSaveAsPath=$null
     }
     $buttons=[Collections.Generic.HashSet[string]]::new()
     $queue=[Collections.Generic.Queue[object]]::new()
@@ -314,10 +358,12 @@ function Get-EdgeSecondaryWindowFacts([int]$BrowserPid,[IntPtr]$Primary,[string]
               $fact.fixturePrefixVisible=$true
               if($zeroHandle){$fact.fixtureVisibleWithoutHwnd=$true}
               if($fact.fixtureNeighborhoodVisited -eq 0 -and $name.IndexOf($filename,[StringComparison]::OrdinalIgnoreCase) -ge 0){
-                $factsNear=Get-EdgeFixtureDiagnosticNeighborhood $item.node $BrowserPid $budget
+                $fact.fixturePath=Get-EdgeUiPathFacts $item.node $root $hwnd $BrowserPid
+                $factsNear=Get-EdgeFixtureDiagnosticNeighborhood $item.node $root $hwnd $BrowserPid $budget
                 $fact.fixtureNeighborhoodButtons=$factsNear.buttons
                 $fact.fixtureNeighborhoodRoles=$factsNear.roles
                 $fact.fixtureNeighborhoodVisited=$factsNear.visited
+                $fact.fixtureSaveAsPath=$factsNear.saveAsPath
               }
             }
           }
@@ -364,7 +410,7 @@ function Get-EdgeSecondaryWindowFacts([int]$BrowserPid,[IntPtr]$Primary,[string]
 
 # Edge's download UI can be in a deep secondary native widget. Search by
 # exact action name, then prove the same fixture in its local neighborhood.
-$script:edgeHandoff=@{fixtureMatched=$false;saveAsMatched=$false;ambiguous=$false;invoked=$false;verifiedSecondaryRoot=$false;directScanComplete=$false;moreMatched=$false;moreInvoked=$false;menuOpened=$false;menuSaveAsMatched=$false;neighborhoodFixtureMatched=$false;neighborhoodSaveAsMatched=$false;neighborhoodFocusVerified=$false;neighborhoodScanCapped=$false;route='none'}
+$script:edgeHandoff=@{fixtureMatched=$false;saveAsMatched=$false;ambiguous=$false;invoked=$false;verifiedSecondaryRoot=$false;directScanComplete=$false;moreMatched=$false;moreInvoked=$false;menuOpened=$false;menuSaveAsMatched=$false;neighborhoodFixtureMatched=$false;neighborhoodSaveAsMatched=$false;neighborhoodFocusVerified=$false;neighborhoodScanCapped=$false;liveDocumentPruned=$false;liveDocumentClass='none';route='none'}
 function Test-OwnedEdgeSecondary([IntPtr]$Window,[IntPtr]$Primary,[uint32]$RootPid) {
   if($Window -eq [IntPtr]::Zero -or $Window -eq $Primary -or
      -not [EarlierSaveDialog]::IsWindowVisible($Window) -or (Get-WindowProcess $Window) -ne $RootPid -or
@@ -651,7 +697,14 @@ function Get-EdgeRawFixtureSaveAction([IntPtr]$Primary,[uint32]$RootPid,[string]
         $seen++
         $node=$next.Element
         $s=$node.Current
-        if($s.ProcessId -ne $RootPid -or $s.ControlType -eq [Windows.Automation.ControlType]::Document){continue}
+        if($s.ProcessId -ne $RootPid){continue}
+        if($s.ControlType -eq [Windows.Automation.ControlType]::Document){
+          if(-not $script:edgeHandoff.liveDocumentPruned){
+            $script:edgeHandoff.liveDocumentPruned=$true
+            $script:edgeHandoff.liveDocumentClass=Get-EdgeDocumentBoundaryClass $node
+          }
+          continue
+        }
         if(-not $s.IsOffscreen -and [regex]::IsMatch(([string]$s.Name),$token,[Text.RegularExpressions.RegexOptions]::IgnoreCase)){
           $action=Get-EdgeRawFixtureRowSaveButton $node $root $window $RootPid $token $clock
           if($script:edgeHandoff.ambiguous){return $null}

@@ -59,12 +59,20 @@ function sanitizedInput(raw) {
   const buttonKinds=new Set(['save-as','save','open','keep','discard','cancel','show-in-folder','more-actions','more-options','ellipsis','other']);
   const roles=new Set(['button','split-button','menu-item','pane','group','text','list-item','other']);
   const secondary=raw.edgeSecondaryUia;
+  const documentClasses=['none','edge-downloads-value','edge-downloads-legacy-value','unidentified','mixed'];
+  const uiPath=p=>p&&typeof p==='object'?{
+    ...Object.fromEntries(['rootReached','rootHwndMatches','differentPid','documentSeen','multipleDocuments','depthCapped'].map(k=>[k,p[k]===true])),
+    documentClass:documentClasses.includes(p.documentClass)?p.documentClass:'unidentified',
+    depth:['not-seen','through-10','through-32','over-32'].includes(p.depth)?p.depth:'not-seen',
+  }:null;
   const windows=Array.isArray(secondary?.windows)?secondary.windows.filter(w=>w&&typeof w==='object').slice(0,8).map(w=>({
     ...Object.fromEntries(['rootAvailable','scanCapped','fixturePrefixSeen','fixturePrefixVisible','fixtureVisibleWithoutHwnd','saveAsPrefixVisible','saveAsVisibleEnabled','saveAsVisibleWithoutHwnd'].map(k=>[k,w[k]===true])),
     relevantDepth:depths.has(w.relevantDepth)?w.relevantDepth:'not-seen',
     fixtureNeighborhoodButtons:Array.isArray(w.fixtureNeighborhoodButtons)?[...new Set(w.fixtureNeighborhoodButtons.filter(k=>buttonKinds.has(k)))].slice(0,12):[],
     fixtureNeighborhoodRoles:Array.isArray(w.fixtureNeighborhoodRoles)?[...new Set(w.fixtureNeighborhoodRoles.filter(k=>roles.has(k)))].slice(0,8):[],
     fixtureNeighborhoodVisited:safeCount(w.fixtureNeighborhoodVisited),
+    fixturePath:uiPath(w.fixturePath),
+    fixtureSaveAsPath:uiPath(w.fixtureSaveAsPath),
     buttonKinds:Array.isArray(w.buttonKinds)?[...new Set(w.buttonKinds.filter(k=>buttonKinds.has(k)))].slice(0,8):[],
   })):[];
   return {
@@ -74,7 +82,8 @@ function sanitizedInput(raw) {
     secondaryWindowButtonBuckets:[...new Set(windows.flatMap(w=>w.buttonKinds))],
     browserChromeDepthHit:windows.some(w=>w.relevantDepth!=='not-seen'),
     edgeHandoff:{
-      ...Object.fromEntries(['fixtureMatched','saveAsMatched','ambiguous','invoked','verifiedSecondaryRoot','directScanComplete','moreMatched','moreInvoked','menuOpened','menuSaveAsMatched','neighborhoodFixtureMatched','neighborhoodSaveAsMatched','neighborhoodFocusVerified','neighborhoodScanCapped'].map(k=>[k,raw.edgeHandoff?.[k]===true])),
+      ...Object.fromEntries(['fixtureMatched','saveAsMatched','ambiguous','invoked','verifiedSecondaryRoot','directScanComplete','moreMatched','moreInvoked','menuOpened','menuSaveAsMatched','neighborhoodFixtureMatched','neighborhoodSaveAsMatched','neighborhoodFocusVerified','neighborhoodScanCapped','liveDocumentPruned'].map(k=>[k,raw.edgeHandoff?.[k]===true])),
+      liveDocumentClass:documentClasses.includes(raw.edgeHandoff?.liveDocumentClass)?raw.edgeHandoff.liveDocumentClass:'none',
       route:['direct','fixture-menu','fixture-neighborhood'].includes(raw.edgeHandoff?.route)?raw.edgeHandoff.route:'none',
     },
     nativeSaveAs:raw.nativeSaveAs===true,

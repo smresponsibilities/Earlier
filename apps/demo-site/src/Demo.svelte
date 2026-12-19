@@ -68,13 +68,13 @@
       </div>
       <div class="sample">
         <svg viewBox="0 0 640 258" role="img" aria-label={sample[0] + ': ' + sample[1]}>
-          <rect width="640" height="258" rx="12" fill="var(--ink)"/>
+          <rect width="640" height="258" rx="12" fill="var(--darkroom-bg)"/>
           <path d="M0 40H640" stroke="var(--demo-stage-border)"/>
           <g fill={accent}><circle cx="24" cy="21" r="3"/><circle cx="36" cy="21" r="3"/><circle cx="48" cy="21" r="3"/></g>
           <rect x="218" y="11" width="205" height="20" rx="10" fill="var(--demo-stage-panel)"/>
           <text x="320" y="25" text-anchor="middle" fill="var(--demo-stage-muted)" font-family="monospace" font-size="11">{shown.name.toLowerCase()} / synthetic capture</text>
           <text x="26" y="84" fill={accent} font-family="monospace" font-size="15">{sample[1]}</text>
-          <text x="26" y="120" fill="var(--bg)" font-family="Georgia, serif" font-size="28">{sample[0]}</text>
+          <text x="26" y="120" fill="var(--darkroom-fg)" font-family="Georgia, serif" font-size="28">{sample[0]}</text>
           {#if reel === 0}
             <rect x="24" y="143" width="401" height="86" rx="8" fill="var(--demo-stage-panel)"/>
             <rect x="440" y="143" width="172" height="86" rx="8" fill="var(--demo-stage-panel)"/>

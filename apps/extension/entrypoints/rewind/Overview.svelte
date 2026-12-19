@@ -415,7 +415,7 @@
       <label><input type="checkbox" bind:checked={pinnedOnly}> Pinned</label>
     </div>
     <div class="ribbon" role="group" aria-label="Day ribbon">
-      {#each blocks as b (b.id)}<button aria-label={time(b.start) + ' · ' + title(b)} style:left={Math.min(position(b.start), 99.6) + '%'} style:width={Math.min(width(b), 100-position(b.start)) + '%'} onclick={() => select(b, true)}></button>{/each}
+      {#each blocks as b (b.id)}<button aria-label={time(b.start) + ' · ' + title(b)} aria-current={selected === b.id ? 'true' : undefined} style:left={Math.min(position(b.start), 99.6) + '%'} style:width={Math.min(width(b), 100-position(b.start)) + '%'} onclick={() => select(b, true)}></button>{/each}
     </div>
     <p class="keyboard-guide">← / → Step · Space Play · Alt + / Search · Alt + P Pin (in segment details)</p>
     <p class="clock"><span>00:00</span><span>12:00</span><span>24:00</span></p>
@@ -509,6 +509,7 @@
   button[aria-pressed=true]{background:var(--primary-bg);color:var(--primary-fg)}
   .ribbon{position:relative;height:1.15rem;background:var(--line);border-radius:.4rem;overflow:hidden}
   .ribbon button{position:absolute;height:100%;background:var(--ok);border:0;padding:0;border-radius:2px}
+  .ribbon button[aria-current=true]{background:var(--accent);min-width:.4rem;z-index:1}
   .ribbon button:focus-visible{outline:2px solid var(--dark-ink);outline-offset:-2px;z-index:1}
   .keyboard-guide{font-size:.78rem;color:var(--ink-muted);margin:.35rem 0}.clock{display:flex;justify-content:space-between;font-size:.75rem;margin:.3rem 0 .8rem}
   .grid{display:grid;grid-template-columns:minmax(12rem,1fr) minmax(0,2fr);gap:1rem;align-items:start}

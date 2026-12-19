@@ -29,6 +29,7 @@ const expected={version:1,exclusions:['https://example.com','https://existing.te
 const importInput='details.storage input[type=file]';
 const encode=value=>JSON.stringify(value);
 let browser,page,phase='profile',version;
+let nativeArmStage='not-started',nativeHelperDiagnostic=null;
 const noSettings=()=>({promptPref:null,settingsPageReached:false,settingsPrivateAvailable:false,allowlistedPrefs:{}});
 let settings=noSettings();
 let inputProof=null,exportEvidence=null,exportStatus='other';
@@ -678,11 +679,15 @@ try{
     '-ExpectedBinary',launched.executablePath,'-ExpectedFile',nativeFile,'-ExpectedPid',String(launched.pid),
     '-Browser',brand==='edge'?'Edge':'Chrome','-WaitForReadySignal'],
   {windowsHide:true,stdio:['pipe','pipe','pipe']});
-  let stdout='',timeout=false;
+  let stdout='',stderr='',timeout=false;
+  nativeArmStage='await-helper-ready';
   const readySignal='EARLIER_NATIVE_SAVE_AS_READY';
   helper.stdout.setEncoding('utf8');
   helper.stdout.on('data',chunk=>{stdout=(stdout+chunk).slice(-16384);});
-  helper.stderr.resume(); // Never put raw Windows titles or paths into the receipt.
+  // Never emit raw stderr (it may contain paths or window titles). Retain a
+  // bounded in-memory window solely to classify parser/logic/startup errors.
+  helper.stderr.setEncoding('utf8');
+  helper.stderr.on('data',chunk=>{stderr=(stderr+chunk).slice(-4096);});
   helper.stdin.on('error',()=>{}); // A failed/closed helper does not authorize input.
   const finished=new Promise(resolve=>{
     helper.once('error',()=>resolve({status:null,error:true}));
@@ -691,9 +696,28 @@ try{
   const deadline=setTimeout(()=>{timeout=true;helper.kill();},45000);
   let child,hubTask;
   try{
-    await until(()=>stdout.split(/\r?\n/).includes(readySignal)||helper.exitCode!==null,'Native helper did not arm',10000);
+    await until(()=>stdout.split(/\r?\n/).includes(readySignal)||helper.exitCode!==null,'Native helper did not arm',20000);
     assert(stdout.split(/\r?\n/).includes(readySignal)&&helper.exitCode===null,'Native helper exited before readiness');
+    nativeArmStage='verify-renderer-focus';
+    // Edge may be foregrounding an internal browser page just after its
+    // settings readback. Retry only the reversible focus attestation while
+    // the helper is blocked on stdin. No input is sent on either attempt.
+    const focusExport=()=>invoke(page,async overview=>{
+      const buttons=[...document.querySelectorAll('details.storage button')].filter(b=>b.textContent.trim()==='Export metadata backup'&&!b.disabled&&b.getClientRects().length);
+      if(buttons.length!==1||location.href!==overview)return false;
+      const button=buttons[0];
+      button.scrollIntoView({block:'center'});
+      button.focus({preventScroll:true});
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return document.activeElement===button&&document.hasFocus()&&document.visibilityState==='visible';
+    },overview);
     await page.bringToFront();
+    if(!(await focusExport())){
+      await new Promise(resolve=>setTimeout(resolve,150));
+      await page.bringToFront();
+      assert(await focusExport(),'Exact Export control did not regain focus before the arm signal');
+    }
+    nativeArmStage='bind-renderer-observation';
     assert(await invoke(page,async overview=>{
       const buttons=[...document.querySelectorAll('details.storage button')].filter(b=>b.textContent.trim()==='Export metadata backup'&&!b.disabled&&b.getClientRects().length);
       if(buttons.length!==1||!document.hasFocus()||document.visibilityState!=='visible')return false;
@@ -711,6 +735,7 @@ try{
       return location.href===overview&&document.activeElement===button&&document.hasFocus()&&document.visibilityState==='visible';
     },overview),'Exact Export button did not hold focus after Windows helper startup');
     const before=brand==='edge'?await visibleHubTargets().catch(()=>null):null;
+    nativeArmStage='one-shot-arm-sent';
     helper.stdin.end('ARM_EARLIER_EXPORT\n');
     if(brand==='edge')hubTask=driveEdgeHub(before,()=>helper.exitCode===null&&helper.signalCode===null&&!timeout,overview);
     child=await finished;
@@ -719,6 +744,9 @@ try{
     clearTimeout(deadline);
     if(helper.exitCode===null&&helper.signalCode===null)helper.kill();
     await finished;
+    nativeHelperDiagnostic=timeout?'helper-timeout':/ParserError|ParserException|MissingEndCurlyBrace/.test(stderr)?'helper-parser-error':
+      /ParameterBinding|NamedParameterNotFound|UnknownParameter/.test(stderr)?'helper-arguments':
+      /Add-Type|TypeLoadException/.test(stderr)?'helper-native-type-error':stderr?'helper-stderr-other':null;
   }
   let raw;
   try{raw=JSON.parse(stdout.split(/\r?\n/).filter(line=>line.trim().startsWith('{')).at(-1)??'null');}catch{/* missing helper proof fails closed */}
@@ -779,7 +807,8 @@ try{
       :phase==='trusted-export-handoff'?code:'fixture-failed';
   const download=nativeStage&&browser?await observeDownload():null;
   const diagnostic={status:'FAIL',testedSha,transport:'raw-cdp',browser:brand,version,phase,code:classified,
-    expectedFixtureFileExists:actualFile,exportEvidence,exportStatus,settings,inputProof,nativeHelperCode:inputProof?code:null,download,edgeHub,nativeSaveAs:false,physicalWindows:false};
+    expectedFixtureFileExists:actualFile,exportEvidence,exportStatus,settings,inputProof,nativeHelperCode:inputProof?code:null,
+    nativeArmStage,nativeHelperDiagnostic,download,edgeHub,nativeSaveAs:false,physicalWindows:false};
   await writeReceipt('-diagnostic',diagnostic);
   console.error(JSON.stringify(diagnostic));
   process.exitCode=1;

@@ -1,3 +1,4 @@
+import { resolveActiveTab } from './active-tab';
 import { browser } from 'wxt/browser';
 import { IMPORT_LIMIT, parseImport, safeSite } from './import';
 import { makeVaultClient } from "../../media/vault-client";
@@ -67,10 +68,8 @@ export function mountRecovery(target: HTMLElement) {
   }
   let pending: { sites: string[] } | {kind:'clearShelf'} | Scope | undefined, generation = 0, busy = false;
   async function active(): Promise<string> {
-    const win = await browser.windows.getCurrent();
-    if (!win.focused || win.type !== 'normal' || win.incognito !== false || win.id === undefined) throw new Error('No eligible window');
-    const [tab] = await browser.tabs.query({active:true,windowId:win.id});
-    const site = tab?.incognito === false && safeSite(tab.url);
+    const tab = await resolveActiveTab();
+    const site = safeSite(tab?.url);
     if (!site) throw new Error('Open a normal web tab and click the extension toolbar button first');
     return site;
   }
@@ -88,12 +87,16 @@ export function mountRecovery(target: HTMLElement) {
     }
     if (!saved.sites.length) shelf.textContent='No pinned recovery sites.';
   }
+  const safeErrors = new Set(['Open a normal web tab and click the extension toolbar button first',
+    'Active site changed; nothing removed.','Active site changed; preview again.',
+    'Choose a file of at most 256 KiB.','No supported sites found.',
+    'Recovery shelf is full (100 sites). Clear it before importing more.']);
   function button(label:string, run:()=>Promise<void>) {
     const b = document.createElement('button'); b.type='button'; b.textContent=label;
     b.addEventListener('click',event=>{
       if (!event.isTrusted || busy || b.disabled) return;
       busy=true;
-      void run().catch(error=>{ status.textContent = error instanceof Error ? error.message : 'Could not complete local action.'; }).finally(()=>{busy=false;});
+      void run().catch(error=>{ status.textContent = error instanceof Error && safeErrors.has(error.message) ? error.message : 'Could not complete local action.'; }).finally(()=>{busy=false;});
     });
     controls.append(b,' '); return b;
   }
@@ -171,7 +174,7 @@ export function mountRecovery(target: HTMLElement) {
   button('Preview screenshot forget',async()=>{
     cancel(); const before=Date.now();
     propose({kind:'forgetRecent', after:before-900_000, before},'Remove screenshots saved in the last 15 minutes? This cannot be undone.');
-  });
+  }).dataset.quickForget = '';
   button('Preview active domain wipe',async()=>{
     cancel(); const domain=new URL(await active()).hostname;
     propose({kind:'wipeDomain',domain},'Remove all saved screenshots for '+domain+'? This cannot be undone.');

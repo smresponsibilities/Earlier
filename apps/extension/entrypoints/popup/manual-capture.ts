@@ -1,7 +1,10 @@
 import { browser } from 'wxt/browser';
 import { PolicyEngine } from '@earlier/core';
+import { decodeJpeg, imageDimensions } from '../../../../packages/media/src/image.ts';
+import { dayKey } from '../rewind/model';
 import { makeVaultClient } from '../../media/vault-client';
 import { CaptureCoordinator, type CaptureSnapshot } from '../../media/capture-coordinator';
+import { resolveActiveTab, type ActiveTab } from './active-tab';
 
 const KEY = 'earlier-privacy-v1';
 const LIMIT = 'earlier-manual-capture-last';
@@ -14,104 +17,124 @@ const failureMessage: Record<Phase,string> = {
   storage: 'Earlier could not save the screenshot to local storage.',
 };
 type Settings = { pauseUntil?: number; excludedDomains?: string[] };
+type Frame = { image: Blob; digest: string };
+type Fingerprint = ActiveTab & { digest: string };
+const same = (a: ActiveTab, b: ActiveTab) => a.tabId === b.tabId && a.windowId === b.windowId && a.url === b.url;
 
 export function mountManualCapture(target: HTMLElement) {
   const section = document.createElement('section');
   section.className = 'manual-save';
-  const heading = document.createElement('h2');
-  heading.textContent = 'Save a screenshot locally';
-  const privacy = document.createElement('p');
-  privacy.textContent = 'Saves the visible page to this browser, including any visible personal content. Nothing is captured automatically. Do not save sensitive pages.';
-  const label = document.createElement('label');
-  const checked = document.createElement('input');
-  checked.type = 'checkbox';
-  label.append(checked, ' Allow one screenshot of this tab');
+  section.setAttribute('aria-label','Manual screenshot');
+  const code = document.createElement('p');
+  code.className = 'capture-kicker';
+  code.textContent = '01 / CAPTURE';
   const button = document.createElement('button');
   button.type = 'button';
   button.textContent = 'Save current tab';
-  button.disabled = true;
+  const privacy = document.createElement('p');
+  privacy.textContent = 'Saves the visible tab locally on this device. Nothing runs in the background.';
   const status = document.createElement('p');
-  status.setAttribute('role', 'status');
-  section.append(heading, privacy, label, button, status);
+  status.setAttribute('role','status');
+  const preview = document.createElement('canvas');
+  preview.width = 304; preview.height = 114; preview.hidden = true;
+  preview.setAttribute('aria-label','Screenshot just saved locally');
+  section.append(code,button,privacy,status,preview);
   target.append(section);
 
-  let running = false, alive = true, epoch = 0;
-  const changed = () => { epoch++; };
-  const storageChanged = (changes: Record<string, unknown>, area: string) => {
-    if (area === 'local' && Object.hasOwn(changes, KEY)) changed();
+  let running = false, alive = true, epoch = 0, previewGeneration = 0;
+  let targetScope: ActiveTab | null = null, lastSaved: Fingerprint | null = null;
+  let pendingTabs: Set<number> | null = null, pendingWindows: Set<number> | null = null;
+  const clearPreview = () => {
+    previewGeneration++;
+    preview.hidden = true;
+    preview.getContext('2d')?.clearRect(0,0,preview.width,preview.height);
   };
-  browser.tabs.onUpdated.addListener(changed);
-  browser.tabs.onActivated.addListener(changed);
-  browser.tabs.onRemoved.addListener(changed);
+  const changed = () => { epoch++; lastSaved = null; clearPreview(); };
+  const rememberEvent = (values: Set<number> | null, id: number) => {
+    if (!values) return;
+    if (values.size >= 64 && !values.has(id)) { changed(); return; }
+    values.add(id);
+  };
+  const tabChanged = (id: number) => {
+    if (targetScope?.tabId === id) changed();
+    else if (!targetScope && running) rememberEvent(pendingTabs,id);
+  };
+  const updated = (id: number, info: {url?:string; status?:string; discarded?:boolean}) => {
+    if (info.url !== undefined || info.status === 'loading' || info.discarded === true) tabChanged(id);
+  };
+  const activated = ({windowId}: {windowId:number}) => {
+    if (targetScope?.windowId === windowId) changed();
+    else if (!targetScope && running) rememberEvent(pendingWindows,windowId);
+  };
+  const replaced = (_added:number, removed:number) => tabChanged(removed);
+  const storageChanged = (changes: Record<string, unknown>, area: string) => {
+    if (area === 'local' && Object.hasOwn(changes,KEY)) changed();
+  };
+  browser.tabs.onUpdated.addListener(updated);
+  browser.tabs.onActivated.addListener(activated);
+  browser.tabs.onRemoved.addListener(tabChanged);
+  browser.tabs.onReplaced?.addListener(replaced);
   browser.windows.onFocusChanged.addListener(changed);
   browser.storage.onChanged.addListener(storageChanged);
-  window.addEventListener('blur', changed);
-  document.addEventListener('visibilitychange', changed);
+  window.addEventListener('blur',changed);
+  document.addEventListener('visibilitychange',changed);
   window.addEventListener('pagehide', () => {
     alive = false; changed();
-    window.removeEventListener('blur', changed);
-    document.removeEventListener('visibilitychange', changed);
-    browser.tabs.onUpdated.removeListener(changed);
-    browser.tabs.onActivated.removeListener(changed);
-    browser.tabs.onRemoved.removeListener(changed);
+    browser.tabs.onUpdated.removeListener(updated);
+    browser.tabs.onActivated.removeListener(activated);
+    browser.tabs.onRemoved.removeListener(tabChanged);
+    browser.tabs.onReplaced?.removeListener(replaced);
     browser.windows.onFocusChanged.removeListener(changed);
     browser.storage.onChanged.removeListener(storageChanged);
-  }, { once: true });
+    window.removeEventListener('blur',changed);
+    document.removeEventListener('visibilitychange',changed);
+  }, {once:true});
 
-  const popupFocused = () => document.visibilityState === 'visible' && document.hasFocus();
-  const focused = async () => {
-    const win = await browser.windows.getCurrent();
-    if (win.type !== 'normal' || win.incognito !== false || win.id === undefined || win.state === 'minimized') return null;
-    const actionPopup = browser.extension?.getViews?.({type:'popup'}).some(view => view === window) === true;
-    if (actionPopup && !popupFocused()) return null;
-    if (!win.focused) {
-      // A browser-owned action popup can own focus instead of its underlying normal window.
-      // Never apply this exception to a tab that merely navigated to the popup's URL.
-      if (!actionPopup || !win.state) return null;
-      const last = await browser.windows.getLastFocused({windowTypes:['normal']});
-      if (last.id !== win.id || last.type !== 'normal' || last.incognito !== false ||
-          !last.state || last.state === 'minimized' || !popupFocused()) return null;
-    }
-    const [tab] = await browser.tabs.query({active:true,windowId:win.id});
-    if (actionPopup && !popupFocused()) return null;
-    if (!tab?.url || tab.status !== 'complete' || tab.incognito !== false || tab.id === undefined || tab.windowId !== win.id) return null;
-    const url = new URL(tab.url);
-    if (url.search || url.hash) return null;
-    return {url:tab.url, tabId:tab.id, windowId:win.id};
+  const showPreview = async (image: Blob, gen: number) => {
+    const bitmap = await createImageBitmap(image);
+    try {
+      if (!alive || gen !== previewGeneration || !document.hasFocus()) return;
+      const ctx = preview.getContext('2d');
+      if (!ctx) return;
+      const scale = Math.min(preview.width / bitmap.width,preview.height / bitmap.height);
+      const w = bitmap.width * scale, h = bitmap.height * scale;
+      ctx.clearRect(0,0,preview.width,preview.height);
+      ctx.drawImage(bitmap,(preview.width-w)/2,(preview.height-h)/2,w,h);
+      preview.hidden = false;
+    } finally { bitmap.close(); }
   };
-  const initial = focused().catch(() => null);
-  checked.addEventListener('change', () => { changed(); button.disabled = !checked.checked || running; });
 
   button.addEventListener('click', event => {
-    if (!event.isTrusted || !checked.checked || running || !alive) return;
-    if (!navigator.userActivation) {
-      status.textContent = 'This browser does not support the controls required for manual screenshots.';
-      return;
-    }
-    if (!navigator.userActivation.isActive) return;
+    if (!event.isTrusted || !navigator.userActivation?.isActive || running || !alive) return;
     running = true;
-    checked.disabled = true;
     button.disabled = true;
+    status.textContent = 'Checking the visible tab…';
+    targetScope = null;
+    pendingTabs = new Set(); pendingWindows = new Set();
     const clickedEpoch = epoch;
     let phase: Phase = 'tab';
-    let rateLimited = false;
-    let eligibleSnapshot = false;
+    let rateLimited = false, eligibleSnapshot = false;
+    let committed: { scope: ActiveTab; frame: Frame } | null = null;
     void (async () => {
       if (!navigator.locks || !browser.storage.session || typeof browser.tabs.captureVisibleTab !== 'function') return 'unsupported';
-      return navigator.locks.request(LOCK, { ifAvailable:true }, async lock => {
-        if (!lock || !alive || epoch !== clickedEpoch) return 'busy';
-        const pinned = await initial;
-        if (!pinned) return 'no-tab';
+      const pinned = await resolveActiveTab(true);
+      if (!pinned) return 'no-tab';
+      if (!alive || epoch !== clickedEpoch || pendingTabs?.has(pinned.tabId) || pendingWindows?.has(pinned.windowId)) return 'invalidated';
+      targetScope = pinned;
+      pendingTabs = null; pendingWindows = null;
+      if (lastSaved && !same(lastSaved,pinned)) { lastSaved = null; clearPreview(); }
+      return navigator.locks.request(LOCK,{ifAvailable:true},async lock => {
+        if (!lock) return 'busy';
+        if (!alive || epoch !== clickedEpoch) return 'invalidated';
         let options: Settings = {};
         const snapshot = async (): Promise<CaptureSnapshot | null> => {
           const priorPhase = phase;
           phase = 'tab';
-          if (!alive || !checked.checked || epoch !== clickedEpoch) return null;
+          if (!alive || epoch !== clickedEpoch) return null;
           const raw = (await browser.storage.local.get(KEY))[KEY];
           options = raw && typeof raw === 'object' ? raw as Settings : {};
-          const tab = await focused();
-          if (!tab || !alive || epoch !== clickedEpoch || tab.tabId !== pinned.tabId ||
-              tab.windowId !== pinned.windowId || tab.url !== pinned.url) return null;
+          const tab = await resolveActiveTab(true);
+          if (!tab || !same(tab,pinned) || !alive || epoch !== clickedEpoch) return null;
           phase = priorPhase;
           eligibleSnapshot = true;
           return {...tab,captureEnabled:true,foregroundGesture:true,focused:true,incognito:false,idleState:'active',
@@ -121,9 +144,8 @@ export function mountManualCapture(target: HTMLElement) {
         const client = makeVaultClient();
         phase = 'tab';
         try {
-          const coordinator = new CaptureCoordinator({
-            now: () => performance.now(),
-            snapshot,
+          return await new CaptureCoordinator<Frame>({
+            now: () => performance.now(), snapshot,
             policy: () => new PolicyEngine({...(options.excludedDomains ? {block:options.excludedDomains} : {}),
               ...(options.pauseUntil === undefined ? {} : {pauseUntil:options.pauseUntil})}),
             acquire: async (windowId, format) => {
@@ -137,54 +159,62 @@ export function mountManualCapture(target: HTMLElement) {
               }
               await local.set({[LIMIT]:now});
               if (!await snapshot()) throw new Error('Tab changed');
-              const data = await browser.tabs.captureVisibleTab(windowId,format);
+              const input = await browser.tabs.captureVisibleTab(windowId,format);
               phase = 'encode';
-              const match = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(data);
-              if (!match?.[1] || match[1].length > 24 * 1024 * 1024) throw new Error('Invalid image response');
-              return Uint8Array.from(atob(match[1]), ch => ch.charCodeAt(0));
+              return new Uint8Array(await decodeJpeg(input).arrayBuffer());
             },
-            prepare: async (input) => {
+            prepare: async input => {
               phase = 'encode';
-              const bitmap = await createImageBitmap(new Blob([new Uint8Array(input)],{type:'image/jpeg'}));
+              const owned = new Uint8Array(input);
+              let digest: string;
               try {
-                const scale = Math.min(1,1280/Math.max(bitmap.width,bitmap.height));
-                const canvas = new OffscreenCanvas(Math.max(1,Math.round(bitmap.width*scale)),Math.max(1,Math.round(bitmap.height*scale)));
-                const ctx = canvas.getContext('2d');
-                if (!ctx) return null;
-                ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
-                const webp = await canvas.convertToBlob({type:'image/webp',quality:0.72});
-                return webp.type === 'image/webp' ? webp : null;
-              } finally { bitmap.close(); }
+                digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',owned)),
+                  b => b.toString(16).padStart(2,'0')).join('');
+                if (lastSaved && same(lastSaved,pinned) && lastSaved.digest === digest) return null;
+                const bitmap = await createImageBitmap(new Blob([owned],{type:'image/jpeg'}));
+                try {
+                  const {width,height} = imageDimensions(bitmap.width,bitmap.height);
+                  const canvas = new OffscreenCanvas(width,height);
+                  const ctx = canvas.getContext('2d');
+                  if (!ctx) throw new Error('No canvas');
+                  ctx.drawImage(bitmap,0,0,width,height);
+                  const image = await canvas.convertToBlob({type:'image/webp',quality:0.72});
+                  if (image.type !== 'image/webp' || !image.size) throw new Error('Unsupported screenshot format');
+                  return {image,digest};
+                } finally { bitmap.close(); }
+              } finally { owned.fill(0); }
             },
-            commit: async (webp, authorize) => {
+            commit: async (frame, authorize) => {
               phase = 'storage';
-              const ts = Date.now();
-              const id = crypto.randomUUID();
+              const ts = Date.now(), id = crypto.randomUUID();
               const origin = new URL(pinned.url);
-              await client.guardedPut({id, segment:id, day:new Date(ts).toISOString().slice(0,10),
-                ts,domain:origin.hostname,url:origin.origin+'/'},await webp.arrayBuffer(),authorize);
+              await client.guardedPut({id,segment:id,day:dayKey(ts),ts,
+                domain:origin.hostname,url:origin.origin+'/'},await frame.image.arrayBuffer(),authorize);
+              committed = {scope:pinned,frame};
               return true;
             },
-          });
-          return await coordinator.capture();
+          }).capture();
         } finally { client.close(); }
       });
     })().then(result => {
-      if (result === 'stored') status.textContent = 'Screenshot saved in this browser.';
-      else if (rateLimited || result === 'rate-limited') status.textContent = 'Wait a moment before saving another screenshot.';
+      if (result === 'stored') {
+        status.textContent = 'Screenshot saved in this browser.';
+        if (committed && alive && clickedEpoch === epoch) {
+          lastSaved = {...committed.scope,digest:committed.frame.digest};
+          void showPreview(committed.frame.image,previewGeneration).catch(() => {});
+        }
+      } else if (rateLimited || result === 'rate-limited') status.textContent = 'Wait a moment before saving another screenshot.';
       else if (result === 'unsupported') status.textContent = 'This browser does not support the controls required for manual screenshots.';
       else if (result === 'no-tab' || (result === 'blocked' && !eligibleSnapshot)) {
         status.textContent = 'No eligible tab was found. Keep a normal web page focused and reopen Earlier from the toolbar.';
       } else if (result === 'blocked') status.textContent = 'Screenshot was not saved. Reopen on a permitted tab and try again.';
       else if (result === 'invalidated') status.textContent = 'The tab or capture permission changed. Reopen Earlier and try again.';
       else if (result === 'busy') status.textContent = 'Earlier could not start this save. Reopen it and try again.';
-      else if (result === 'duplicate') status.textContent = failureMessage.encode;
+      else if (result === 'duplicate') status.textContent = 'Already saved. This view hasn’t changed.';
       else status.textContent = failureMessage[phase];
     }, () => { status.textContent = failureMessage[phase]; }).finally(() => {
-      checked.checked = false;
-      checked.disabled = false;
-      running = false;
-      button.disabled = true;
+      committed = null; pendingTabs = null; pendingWindows = null;
+      running = false; button.disabled = false;
     });
   });
 }

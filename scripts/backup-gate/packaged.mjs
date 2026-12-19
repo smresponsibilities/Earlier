@@ -36,9 +36,17 @@ try {
 async function checkBackup(context,origin,version){
   const p=await context.newPage();
   await p.goto(origin+'/rewind.html');
+  const storage=p.locator('details.storage');
+  const storageSummary=storage.locator('summary');
   const input = p.getByLabel('Import metadata backup');
+  const openStorage=async()=>{
+    assert.equal(await storage.evaluate(node=>node.open),false,'Storage disclosure starts closed');
+    assert.equal(await input.isVisible(),false);
+    await storageSummary.press('Enter');
+    await input.waitFor();
+  };
   await p.getByText('No saved moments yet.').waitFor();
-  await input.waitFor();
+  await openStorage();
   let accept=true;
   p.on('dialog',d=>accept?d.accept():d.dismiss());
   const id='12345678-1234-4123-a123-123456789abc';
@@ -157,6 +165,7 @@ async function checkBackup(context,origin,version){
     }finally{db.close();}
   },id);
   await p.reload();
+  await openStorage();
   await input.setInputFiles({name:'downloaded.json',mimeType:'application/json',buffer:Buffer.from(payload)});
   await p.getByText('Imported metadata: 1 exclusions added, 1 labels and 1 pins matched, 0 unmatched.',{exact:true}).waitFor();
   await p.getByRole('button',{name:/Restored label.*Pinned/}).waitFor();

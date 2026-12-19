@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, cp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, cp, readFile, writeFile, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -12,7 +12,21 @@ const scratch = await mkdtemp(join(tmpdir(), 'earlier-native-capture-'));
 const extension = join(scratch, 'extension');
 const profile = join(scratch, 'profile');
 const server = createFixture();
-const statusSelector = 'section:has(h2) [role="status"]';
+const statusSelector = '.manual-save [role="status"]';
+const visuals = process.env.EARLIER_VISUAL_DIR;
+const theme = process.env.EARLIER_VISUAL_THEME === 'dark' ? 'dark' : 'light';
+if (visuals) await mkdir(visuals, {recursive:true});
+async function shot(page, name) {
+  if (visuals) await page.screenshot({path:join(visuals,name + '.png'), animations:'disabled'});
+}
+async function popupShot(popup,name) {
+  if (!visuals) return;
+  await cdp('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme}]},popup);
+  assert.equal(await evaluate(popup,'matchMedia("(prefers-color-scheme: dark)").matches'),theme === 'dark');
+  const {data} = await cdp('Page.captureScreenshot',{format:'png',fromSurface:true},popup);
+  assert(data && data.length > 1000,'Native popup screenshot empty');
+  await writeFile(join(visuals,name+'.png'),Buffer.from(data,'base64'));
+}
 let context;
 let ws;
 let sequence = 0;
@@ -71,29 +85,51 @@ async function openPopup(page, id) {
     return targetInfos.find(t => t.url === popupUrl(id));
   }, 'Chrome action did not expose the native popup target; popup.html was not opened programmatically.');
   const {sessionId} = await cdp('Target.attachToTarget', {targetId:target.targetId, flatten:true});
-  await until(() => evaluate(sessionId, "document.querySelector('.manual-save input[type=checkbox]') !== null || document.querySelector('section input[type=checkbox]') !== null"), 'Real action popup did not mount.');
+  await until(() => evaluate(sessionId, "document.querySelector('.manual-save button') !== null && document.hasFocus() && document.visibilityState === 'visible'"), 'Real action popup did not mount with focus.');
   return sessionId;
 }
 
-const checkbox = "document.querySelector('.manual-save input[type=checkbox], section input[type=checkbox]')";
-const save = "Array.from(document.querySelectorAll('button')).find(x => x.textContent === 'Save current tab')";
-async function attempt(page, id, url) {
-  await page.goto(url, {waitUntil:'load'});
+const save = "document.querySelector('.manual-save button')";
+async function attempt(page, id, url, options = {}) {
+  const response = await page.goto(url, {waitUntil:'load'});
+  assert.equal(response?.status(),200,'Fixture must be a real successful navigation');
+  if (options.article) {
+    await page.evaluate(() => history.replaceState(null,'','/article?tab=1#section-2'));
+    assert.equal(page.url(),url + '?tab=1#section-2');
+  }
   const popup = await openPopup(page, id);
-  const snapshot = await evaluate(popup, `(async () => {
-    const describe = w => ({id:w.id,focused:w.focused,type:w.type,incognito:w.incognito,state:w.state});
-    const current = await chrome.windows.getCurrent();
-    const lastNormal = await chrome.windows.getLastFocused({windowTypes:['normal']});
-    const tabs = await chrome.tabs.query({active:true,windowId:lastNormal.id});
-    return {current:describe(current),lastNormal:describe(lastNormal), nativePopup:chrome.extension.getViews({type:'popup'}).includes(window), documentHasFocus:document.hasFocus(), documentVisible:document.visibilityState === 'visible', tabs:tabs.map(t => ({
-      id:t.id,windowId:t.windowId,active:t.active,incognito:t.incognito,status:t.status,
-      hasURL:typeof t.url === 'string',expectedFixture:t.url === ${JSON.stringify(url)},
-    }))};
-  })()`);
-  console.log(JSON.stringify({syntheticBrowserState:snapshot}));
-  await click(popup, checkbox);
-  await click(popup, save);
-  const s = await until(() => evaluate(popup, `Array.from(document.querySelectorAll(${JSON.stringify(statusSelector)})).find(x => x.closest('section').querySelector('input[type=checkbox]'))?.textContent?.trim()`), 'Trusted click did not produce a capture status.');
+  if (options.article) {
+    await popupShot(popup,'01-popup-ready');
+    const fixtureBackgroundId = await evaluate(popup, '(async () => (await chrome.tabs.create({active:false,url:"about:blank"})).id)()');
+    assert(Number.isInteger(fixtureBackgroundId));
+    await evaluate(popup, `(() => {
+      self.earlierBackgroundObserved = false;
+      const watch = (id, info) => {
+        if (id === ${fixtureBackgroundId} && info.status === 'loading') {
+          self.earlierBackgroundObserved = true;
+          chrome.tabs.onUpdated.removeListener(watch);
+        }
+      };
+      chrome.tabs.onUpdated.addListener(watch);
+    })()`);
+    // No native capture API is intercepted. Initiate a real navigation in a
+    // separate inactive tab alongside the trusted click in the action popup.
+    await Promise.all([
+      click(popup,save),
+      evaluate(popup,`chrome.tabs.update(${fixtureBackgroundId},{url:${JSON.stringify(options.background)}}).then(() => true)`),
+    ]);
+    await until(() => evaluate(popup,'self.earlierBackgroundObserved === true'),'No real background navigation observed');
+  } else {
+    await click(popup,save);
+  }
+  const s = await until(() => evaluate(popup, `(() => {
+    const value = document.querySelector(${JSON.stringify(statusSelector)})?.textContent?.trim();
+    return value && value !== 'Checking the visible tab…' ? value : '';
+  })()`), 'Trusted click did not produce a final capture status.');
+  if (options.article && visuals && s === 'Screenshot saved in this browser.') {
+    await until(() => evaluate(popup, "document.querySelector('.manual-save canvas:not([hidden])') !== null"),'Real local preview never appeared');
+    await popupShot(popup,'02-popup-saved');
+  }
   osKey('Escape');
   await until(async () => {
     const {targetInfos} = await cdp('Target.getTargets');
@@ -116,8 +152,10 @@ try {
   const simpleUrl = 'http://127.0.0.1:' + server.address().port;
   context = await chromium.launchPersistentContext(profile, {
     headless:false,
+    colorScheme:theme,
+    viewport:{width:1280,height:960},
     channel:'chromium',
-    args:['--remote-debugging-port=0','--disable-extensions-except=' + extension,'--load-extension=' + extension],
+    args:[...(theme === 'dark' ? ['--force-dark-mode'] : []),'--remote-debugging-port=0','--disable-extensions-except=' + extension,'--load-extension=' + extension],
   });
   const address = await until(async () => {
     try {
@@ -143,44 +181,45 @@ try {
   const id = new URL(worker.url()).hostname;
   const setup = context.pages().find(p => p.url().endsWith('/welcome.html')) ?? await context.newPage();
   await setup.goto('chrome-extension://' + id + '/welcome.html');
+  await setup.getByRole('heading',{name:'Find the moment you remember.'}).waitFor();
+  await shot(setup,'03-welcome-preview');
   await setup.getByRole('button',{name:'Next',exact:true}).click();
+  await shot(setup,'04-welcome-history');
   await setup.getByRole('button',{name:'Skip import'}).click();
+  await shot(setup,'05-welcome-privacy');
   await setup.getByRole('button',{name:'Next',exact:true}).click();
+  await shot(setup,'06-welcome-launch');
   await setup.getByRole('button',{name:'Start Visual Timeline'}).click();
   await setup.getByRole('heading',{name:'Your timeline'}).waitFor();
   await setup.getByRole('link',{name:'Open full overview'}).click();
   await setup.getByText('No saved moments yet.').waitFor();
   const page = await context.newPage();
-  const accepted = await attempt(page,id,simpleUrl + '/article');
-  assert.equal(accepted,'Screenshot saved in this browser.','Unexpected real toolbar result on the allowed synthetic article');
-  // A refused focus precondition is not proof of the sensitive-page policy.
-  // Give the Linux window manager one fresh native popup if startup focus was late.
-  // Both attempts remain fail-closed; a saved image or any other result fails immediately.
+  const accepted = await attempt(page,id,simpleUrl + '/article',{article:true,background:simpleUrl + '/diagram'});
+  assert.equal(accepted,'Screenshot saved in this browser.','Unexpected real toolbar result on allowed article');
   const login = await context.newPage();
-  const noTab = 'No eligible tab was found. Keep a normal web page focused and reopen Earlier from the toolbar.';
-  let refused = await attempt(login,id,simpleUrl + '/login');
-  if (refused === noTab) {
-    console.log('Native popup focus precondition failed once on login; retrying with a fresh action popup.');
-    refused = await attempt(login,id,simpleUrl + '/login');
-  }
+  const refused = await attempt(login,id,simpleUrl + '/login');
   assert.equal(refused,'Screenshot was not saved. Reopen on a permitted tab and try again.',
-    'Synthetic login must reach policy denial, not merely fail the focus precondition');
+    'Login must reach policy denial, not merely fail focus');
   await sleep(1800);
   await setup.reload();
   await setup.locator('button.card').first().click();
   await setup.getByRole('button',{name:'Delete selected screenshot'}).waitFor();
-  const count = await setup.evaluate(() => new Promise((resolve,reject) => {
+  await shot(setup,'07-overview');
+  await setup.locator('details.storage summary').click();
+  await shot(setup,'08-storage');
+  const saved = await setup.evaluate(() => new Promise((resolve,reject) => {
     const request = indexedDB.open('earlier-vault-v1');
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
       const db = request.result;
-      const rows = db.transaction('frames').objectStore('frames').count();
+      const rows = db.transaction('frames').objectStore('frames').getAll();
       rows.onsuccess = () => { db.close(); resolve(rows.result); };
       rows.onerror = () => { db.close(); reject(rows.error); };
     };
   }));
-  assert.equal(count,1,'One toolbar save; no automatic or restricted-page capture');
-  console.log(JSON.stringify({nativeChromeAction:'keyboard-shortcut',playwright:true,durableRows:count,sensitiveDenied:true,physicalWindows:false}));
+  assert.equal(saved.length,1,'One toolbar save; no automatic or restricted-page capture');
+  assert.equal(saved[0].url,simpleUrl+'/', 'Only the origin is persisted');
+  console.log(JSON.stringify({nativeChromeAction:'keyboard-shortcut',playwright:true,theme,durableRows:saved.length,queryAndAnchorAccepted:true,realBackgroundNavigationObserved:true,storedOriginOnly:true,sensitiveDenied:true,physicalWindows:false}));
 } finally {
   ws?.close();
   await context?.close().catch(() => {});

@@ -21,9 +21,10 @@ export function prepareHistory(rows: readonly HistoryRow[], now: number, blocked
     });
     if (!decision) continue;
     const url = parseCaptureUrl(row.url);
-    if (!url || url.search || url.hash) continue;
-    if (seen.has(url.href)) continue;
-    seen.add(url.href);
+    if (!url) continue;
+    const key = url.origin + "\n" + row.lastVisitTime;
+    if (seen.has(key)) continue;
+    seen.add(key);
     output.push({ origin: url.origin, ts: row.lastVisitTime });
   }
   return output.sort((a, b) => b.ts - a.ts);

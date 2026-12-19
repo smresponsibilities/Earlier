@@ -82,25 +82,25 @@ try {
   await background.evaluate(() => chrome.offscreen.closeDocument());
   const received=await page.evaluate(() => chrome.runtime.sendMessage(window.__imageFixture));
   assert.equal(received?.duplicate,true,JSON.stringify(received));
-  const save=page.getByRole('button',{name:'Save current tab'});
-  const consent=page.getByRole('checkbox',{name:'Allow one screenshot of this tab'});
-  assert(await save.isDisabled());
-  await consent.focus();
-  await consent.press('Space');
-  assert(await consent.isChecked());
-  const saveStatus=save.locator('..').getByRole('status');
+  const save=page.locator('.manual-save button');
+  const saveStatus=page.locator('.manual-save [role="status"]');
+  await save.waitFor();
+  assert.equal(await save.textContent(),'Save current tab');
+  assert.equal(await save.isEnabled(),true);
+  assert.equal(await page.locator('.manual-save input[type="checkbox"]').count(),0);
   const statusBeforeSynthetic=await saveStatus.textContent();
   await save.dispatchEvent('click');
   assert.equal(await saveStatus.textContent(),statusBeforeSynthetic,'Synthetic click must not start capture');
-  assert(await consent.isChecked(),'Synthetic click must not reset one-shot consent');
-  // A trusted click in an extension-document tab does not authorize capture.
-  // Chrome may withhold the URL (no eligible tab), or expose it for the policy to deny.
+  assert.equal(await save.isEnabled(),true);
+  // A trusted one-shot gesture in an extension-document tab still must not
+  // authorize capture. This suite does not replace the real toolbar test.
   await save.press('Enter');
   await saveStatus.filter({hasText:/^No eligible tab was found\. Keep a normal web page focused and reopen Earlier from the toolbar\.$|^Screenshot was not saved\. Reopen on a permitted tab and try again\.$/}).waitFor({state:'visible'});
-  assert(await save.isDisabled());
-  assert.equal(await consent.isChecked(),false,'Denied trusted attempt must reset one-shot consent');
+  assert.equal(await save.isEnabled(),true,'A denied attempt must release the in-flight control');
   assert.equal(await page.evaluate(async () => (await indexedDB.databases()).some(db=>db.name==='earlier-vault-v1')),false);
   console.log('Chromium packaged popup refused synthetic and extension-page capture; no durable vault opened.');
+  const recoverySummary=page.locator('#popup-recovery-drawer summary');
+  await recoverySummary.press('Enter');
   await page.getByLabel('Choose site export').setInputFiles({
     name:'fixture.txt',mimeType:'text/plain',buffer:Buffer.from('https://import-fixture.test/private?token=synthetic | Label\nfile:///fake | Ignore')
   });
@@ -110,6 +110,7 @@ try {
   await confirmRecovery.click();
   await page.getByText('Pinned recovery sites were saved and verified. No tabs were closed.').waitFor();
   await page.reload();
+  await recoverySummary.click();
   assert.equal(await page.getByRole('link',{name:'https://import-fixture.test'}).getAttribute('href'),'https://import-fixture.test');
   assert.equal(await page.getByText('token=synthetic',{exact:false}).count(),0);
   await page.getByRole('button',{name:'Preview screenshot forget'}).click();
@@ -169,7 +170,12 @@ try {
     } finally { db.close(); }
   });
   await overview.reload();
-  await overview.locator('.card').filter({hasText:'fixture.test'}).waitFor();
+  const captureCard=overview.locator('.card').filter({hasText:'fixture.test'});
+  await captureCard.waitFor();
+  const thumbnail=captureCard.locator('.thumbnail canvas');
+  await thumbnail.waitFor({state:'visible'});
+  assert.equal(await thumbnail.evaluate(node=>node.getContext('2d').getImageData(56,36,1,1).data[3]),255);
+  assert.equal(await thumbnail.locator('..').getAttribute('aria-hidden'),'true');
   assert.equal(await overview.locator('.card').filter({hasText:'older.test'}).count(), 0);
   const dayPicker = overview.getByRole('combobox', {name:'Day',exact:true});
   assert.deepEqual(await dayPicker.locator('option').evaluateAll(options => options.map(option => option.value)), expectedDates);
@@ -178,7 +184,7 @@ try {
   assert.equal(await overview.locator('.card').filter({hasText:'fixture.test'}).count(), 0);
   await dayPicker.selectOption({index:0});
   await overview.getByRole('group', {name:'Day ribbon'}).getByRole('button', {name:/fixture\.test/}).click();
-  await overview.waitForFunction(() => document.querySelector('canvas').getContext('2d').getImageData(480,270,1,1).data[3] === 255);
+  await overview.waitForFunction(() => document.querySelector('canvas[aria-label="Local screenshot"]')?.getContext('2d')?.getImageData(480,270,1,1).data[3] === 255);
   const timelineSlider = overview.getByRole('slider', {name:'Moment'});
   await timelineSlider.focus();
   await timelineSlider.press('End');
@@ -296,7 +302,10 @@ try {
     } finally { db.close(); }
   });
   await page.reload();
-  await page.locator('.card').filter({hasText:'history-fixture.test'}).waitFor();
+  const importedCard=page.locator('.card').filter({hasText:'history-fixture.test'});
+  await importedCard.waitFor();
+  assert.equal(await importedCard.locator('.thumbnail canvas').count(),0,'Imported visits must use a monogram rather than a screenshot');
+  assert.equal((await importedCard.locator('.thumbnail').textContent())?.trim(),'H');
   await page.evaluate(() => chrome.history.deleteAll());
   await page.getByText('No saved moments yet.').waitFor();
   await page.reload();

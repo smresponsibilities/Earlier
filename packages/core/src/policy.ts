@@ -30,6 +30,22 @@ const SENSITIVE_HOSTS = new Set([
   'irs.gov', 'turbotax.intuit.com',
 ]);
 const SECRET_PATH = /(?:^|[\/._-])(?:login|signin|sign-in|oauth2?|sso|2fa|mfa|checkout|billing|payments?|reset-password)(?:$|[\/._-])/i;
+const SECRET_PARAMETER = /^(?:access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|api[_-]?key|client[_-]?secret|secret|password|passwd|authorization|auth[_-]?code|code|session[_-]?id|samlresponse|assertion|otp)$/i;
+function hasSensitiveLocation(u: URL): boolean {
+  const raw = u.hash.slice(1);
+  const [route, fragmentQuery] = raw.split('?',2);
+  const decoded = route ? decodedPath(route) : '';
+  if (route && decoded === null) return true;
+  if (decoded && SECRET_PATH.test(decoded.replace(/[;\\]/g,'/'))) return true;
+  for (const field of [u.search, raw, fragmentQuery]) {
+    if (!field) continue;
+    for (const name of new URLSearchParams(field).keys()) {
+      const key = decodedPath(name.trim());
+      if (key === null || SECRET_PARAMETER.test(key)) return true;
+    }
+  }
+  return false;
+}
 const CHROME_LEGACY_STORE = /^\/webstore(?:\/|$)/i;
 type Rules = { exact: Set<string>; suffix: Set<string> };
 
@@ -122,7 +138,7 @@ export class PolicyEngine {
     if (STORES.has(host) || subdomainIn(host, STORES) ||
         (host === 'chrome.google.com' && CHROME_LEGACY_STORE.test(path))) return 'browser-store';
     if (SENSITIVE_HOSTS.has(host) || subdomainIn(host, SENSITIVE_HOSTS) ||
-        SECRET_PATH.test(path.replace(/[;\\]/g, '/'))) return 'sensitive';
+        (SECRET_PATH.test(path.replace(/[;\\]/g, '/')) || hasSensitiveLocation(u))) return 'sensitive';
     if (matches(host, this.block)) return 'user-block';
     if (this.allowlistOnly && !matches(host, this.allow)) return 'not-allowed';
     return 'allowed';

@@ -1,1 +1,151 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="3840" height="200" viewBox="0 0 3840 200"><g transform="translate(0)"><rect width="320" height="200" rx="14" fill="#125b63"/><rect x="23" y="23" width="274" height="154" rx="8" fill="#f5f3e9"/><rect x="23" y="23" width="274" height="21" rx="8" fill="#dfddd4"/><circle cx="36" cy="34" r="3" fill="#125b63"/><path d="M38 66h96M38 82h77M38 94h89M38 106h52" stroke="#125b63" stroke-width="3" opacity=".8"/><path d="M122 147l30-12 24 10 27-9 28 7 47-18" fill="none" stroke="#125b63" stroke-width="5"/><text x="39" y="157" fill="#125b63" font-size="11" font-family="sans-serif">Sample 01</text></g><g transform="translate(320)"><rect width="320" height="200" rx="14" fill="#125b63"/><rect x="23" y="23" width="274" height="154" rx="8" fill="#f5f3e9"/><rect x="23" y="23" width="274" height="21" rx="8" fill="#dfddd4"/><circle cx="36" cy="34" r="3" fill="#125b63"/><path d="M38 66h96M38 82h77M38 94h89M38 106h52" stroke="#125b63" stroke-width="3" opacity=".8"/><path d="M122 147l30-14 24 10 27-12 28 7 47-19" fill="none" stroke="#125b63" stroke-width="5"/><text x="39" y="157" fill="#125b63" font-size="11" font-family="sans-serif">Sample 02</text></g><g transform="translate(640)"><rect width="320" height="200" rx="14" fill="#125b63"/><rect x="23" y="23" width="274" height="154" rx="8" fill="#f5f3e9"/><rect x="23" y="23" width="274" height="21" rx="8" fill="#dfddd4"/><circle cx="36" cy="34" r="3" fill="#125b63"/><path d="M38 66h96M38 82h77M38 94h89M38 106h52" stroke="#125b63" stroke-width="3" opacity=".8"/><path d="M122 147l30-16 24 10 27-15 28 7 47-20" fill="none" stroke="#125b63" stroke-width="5"/><text x="39" y="157" fill="#125b63" font-size="11" font-family="sans-serif">Sample 03</text></g><g transform="translate(960)"><rect width="320" height="200" rx="14" fill="#663b60"/><rect x="23" y="23" width="274" height="154" rx="8" fill="#f5f3e9"/><rect x="23" y="23" width="274" height="21" rx="8" fill="#dfddd4"/><circle cx="36" cy="34" r="3" fill="#663b60"/><path d="M38 66h96M38 82h77M38 94h89M38 106h52" stroke="#663b60" stroke-width="3" opacity=".8"/><path d="M122 147l30-18 24 10 27-18 28 7 47-21" fill="none" stroke="#663b60" stroke-width="5"/><text x="39" y="157" fill="#663b60" font-size="11" font-family="sans-serif">Sample 04</text></g><g transform="translate(1280)"><rect width="320" height="200" rx="14" fill="#663b60"/><rect x="23" y="23" width="274" height="154" rx="8" fill="#f5f3e9"/><rect x="23" y="23" width="274" height="21" rx="8" fill="#dfddd4"/><circle cx="36" cy="34" r="3" fill="#663b60"/><path d="M38 66h96M38 82h77M38 94h89M38 106h52" stroke="#663b60" stroke-width="3" opacity=".8"/><path d="M122 147l30-20 24 10 27-21 28 7 47-22" fill="none" stroke="#663b60" stroke-width="5"/><text x="39" y="157" fill="#663b60" font-size="11" font-family="sans-serif">Sample 05</text></g><g transform="translate(1600)"><rect width="320" height="200" rx="14" fill="#663b60"/><rect x="23" y="23" width="274" height="154" rx="8" fill="#f5f3e9"/><rect x="23" y="23" width="274" height="21" rx="8" fill="#dfddd4"/><circle cx="36" cy="34" r="3" fill="#663b60"/><path d="M38 66h96M38 82h77M38 94h89M38 106h52" stroke="#663b60" stroke-width="3" opacity=".8"/><path d="M122 147l30-22 24 10 27-24 28 7 47-23" fill="none" stroke="#663b60" stroke-width="5"/><text x="39" y="157" fill="#663b60" font-size="11" font-family="sans-serif">Sample 06</text></g><g transform="translate(1920)"><rect width="320" height="200" rx="14" fill="#324c73"/><rect x="23" y="23" width="274" height="154" rx="8" fill="#f5f3e9"/><rect x="23" y="23" width="274" height="21" rx="8" fill="#dfddd4"/><circle cx="36" cy="34" r="3" fill="#324c73"/><path d="M38 66h96M38 82h77M38 94h89M38 106h52" stroke="#324c73" stroke-width="3" opacity=".8"/><path d="M122 147l30-24 24 10 27-27 28 7 47-24" fill="none" stroke="#324c73" stroke-width="5"/><text x="39" y="157" fill="#324c73" font-size="11" font-family="sans-serif">Sample 07</text></g><g transform="translate(2240)"><rect width="320" height="200" rx="14" fill="#324c73"/><rect x="23" y="23" width="274" height="154" rx="8" fill="#f5f3e9"/><rect x="23" y="23" width="274" height="21" rx="8" fill="#dfddd4"/><circle cx="36" cy="34" r="3" fill="#324c73"/><path d="M38 66h96M38 82h77M38 94h89M38 106h52" stroke="#324c73" stroke-width="3" opacity=".8"/><path d="M122 147l30-26 24 10 27-30 28 7 47-25" fill="none" stroke="#324c73" stroke-width="5"/><text x="39" y="157" fill="#324c73" font-size="11" font-family="sans-serif">Sample 08</text></g><g transform="translate(2560)"><rect width="320" height="200" rx="14" fill="#324c73"/><rect x="23" y="23" width="274" height="154" rx="8" fill="#f5f3e9"/><rect x="23" y="23" width="274" height="21" rx="8" fill="#dfddd4"/><circle cx="36" cy="34" r="3" fill="#324c73"/><path d="M38 66h96M38 82h77M38 94h89M38 106h52" stroke="#324c73" stroke-width="3" opacity=".8"/><path d="M122 147l30-28 24 10 27-33 28 7 47-26" fill="none" stroke="#324c73" stroke-width="5"/><text x="39" y="157" fill="#324c73" font-size="11" font-family="sans-serif">Sample 09</text></g><g transform="translate(2880)"><rect width="320" height="200" rx="14" fill="#735029"/><rect x="23" y="23" width="274" height="154" rx="8" fill="#f5f3e9"/><rect x="23" y="23" width="274" height="21" rx="8" fill="#dfddd4"/><circle cx="36" cy="34" r="3" fill="#735029"/><path d="M38 66h96M38 82h77M38 94h89M38 106h52" stroke="#735029" stroke-width="3" opacity=".8"/><path d="M122 147l30-30 24 10 27-36 28 7 47-27" fill="none" stroke="#735029" stroke-width="5"/><text x="39" y="157" fill="#735029" font-size="11" font-family="sans-serif">Sample 10</text></g><g transform="translate(3200)"><rect width="320" height="200" rx="14" fill="#735029"/><rect x="23" y="23" width="274" height="154" rx="8" fill="#f5f3e9"/><rect x="23" y="23" width="274" height="21" rx="8" fill="#dfddd4"/><circle cx="36" cy="34" r="3" fill="#735029"/><path d="M38 66h96M38 82h77M38 94h89M38 106h52" stroke="#735029" stroke-width="3" opacity=".8"/><path d="M122 147l30-32 24 10 27-39 28 7 47-28" fill="none" stroke="#735029" stroke-width="5"/><text x="39" y="157" fill="#735029" font-size="11" font-family="sans-serif">Sample 11</text></g><g transform="translate(3520)"><rect width="320" height="200" rx="14" fill="#735029"/><rect x="23" y="23" width="274" height="154" rx="8" fill="#f5f3e9"/><rect x="23" y="23" width="274" height="21" rx="8" fill="#dfddd4"/><circle cx="36" cy="34" r="3" fill="#735029"/><path d="M38 66h96M38 82h77M38 94h89M38 106h52" stroke="#735029" stroke-width="3" opacity=".8"/><path d="M122 147l30-34 24 10 27-42 28 7 47-29" fill="none" stroke="#735029" stroke-width="5"/><text x="39" y="157" fill="#735029" font-size="11" font-family="sans-serif">Sample 12</text></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4200 200">
+<g transform="translate(0)" font-family="monospace"><rect width="350" height="200" fill="#1c2332"/><rect x="14" y="12" width="322" height="176" rx="8" fill="none" stroke="#90badb" opacity=".65"/><path d="M14 34H336" stroke="#90badb" opacity=".35"/><circle cx="28" cy="23" r="3" fill="#ff9862"/><circle cx="39" cy="23" r="3" fill="#90badb" opacity=".5"/><text x="53" y="26" fill="#90badb" font-size="7">DIFF / STORAGE BOUNDARY</text>
+<rect x="22" y="45" width="304" height="9" rx="2" fill="#ff9862" opacity=".21"/>
+<path d="M38 49h30" stroke="#ff9862" stroke-width="2" opacity="0.35"/>
+<path d="M51 61h61" stroke="#90badb" stroke-width="2" opacity="0.5"/>
+<path d="M64 73h92" stroke="#90badb" stroke-width="2" opacity="0.6499999999999999"/>
+<rect x="22" y="81" width="304" height="9" rx="2" fill="#ff9862" opacity=".21"/>
+<path d="M43 85h123" stroke="#ff9862" stroke-width="2" opacity="0.7999999999999999"/>
+<path d="M56 97h154" stroke="#90badb" stroke-width="2" opacity="0.35"/>
+<path d="M69 109h185" stroke="#90badb" stroke-width="2" opacity="0.5"/>
+<rect x="22" y="117" width="304" height="9" rx="2" fill="#ff9862" opacity=".21"/>
+<path d="M48 121h216" stroke="#ff9862" stroke-width="2" opacity="0.6499999999999999"/>
+<path d="M61 133h47" stroke="#90badb" stroke-width="2" opacity="0.7999999999999999"/>
+<path d="M40 145h78" stroke="#90badb" stroke-width="2" opacity="0.35"/>
+<rect x="22" y="153" width="304" height="9" rx="2" fill="#ff9862" opacity=".21"/>
+<path d="M53 157h109" stroke="#ff9862" stroke-width="2" opacity="0.5"/>
+<rect x="220" y="46" width="76" height="48" fill="#1c2332" stroke="#ff9862" opacity=".86"/><text x="225" y="65" fill="#ff9862" font-size="9">CHECK 01</text>
+<text x="27" y="179" fill="#90badb" font-size="7">EARLIER / STUDY FRAME 01 / SYNTHETIC</text></g>
+<g transform="translate(350)" font-family="monospace"><rect width="350" height="200" fill="#1c2332"/><rect x="14" y="12" width="322" height="176" rx="8" fill="none" stroke="#90badb" opacity=".65"/><path d="M14 34H336" stroke="#90badb" opacity=".35"/><circle cx="28" cy="23" r="3" fill="#ff9862"/><circle cx="39" cy="23" r="3" fill="#90badb" opacity=".5"/><text x="53" y="26" fill="#90badb" font-size="7">REVIEW / PIXEL GATE</text>
+<path d="M50 49h57" stroke="#90badb" stroke-width="2" opacity="0.35"/>
+<path d="M63 61h88" stroke="#90badb" stroke-width="2" opacity="0.5"/>
+<rect x="22" y="69" width="304" height="9" rx="2" fill="#ff9862" opacity=".21"/>
+<path d="M76 73h119" stroke="#ff9862" stroke-width="2" opacity="0.6499999999999999"/>
+<path d="M55 85h150" stroke="#90badb" stroke-width="2" opacity="0.7999999999999999"/>
+<path d="M68 97h181" stroke="#90badb" stroke-width="2" opacity="0.35"/>
+<rect x="22" y="105" width="304" height="9" rx="2" fill="#ff9862" opacity=".21"/>
+<path d="M81 109h212" stroke="#ff9862" stroke-width="2" opacity="0.5"/>
+<path d="M60 121h43" stroke="#90badb" stroke-width="2" opacity="0.6499999999999999"/>
+<path d="M73 133h74" stroke="#90badb" stroke-width="2" opacity="0.7999999999999999"/>
+<rect x="22" y="141" width="304" height="9" rx="2" fill="#ff9862" opacity=".21"/>
+<path d="M52 145h105" stroke="#ff9862" stroke-width="2" opacity="0.35"/>
+<path d="M65 157h136" stroke="#90badb" stroke-width="2" opacity="0.5"/>
+<rect x="200" y="46" width="95" height="60" fill="#1c2332" stroke="#ff9862" opacity=".86"/><text x="205" y="65" fill="#ff9862" font-size="9">CHECK 02</text>
+<text x="27" y="179" fill="#90badb" font-size="7">EARLIER / STUDY FRAME 02 / SYNTHETIC</text></g>
+<g transform="translate(700)" font-family="monospace"><rect width="350" height="200" fill="#1c2332"/><rect x="14" y="12" width="322" height="176" rx="8" fill="none" stroke="#90badb" opacity=".65"/><path d="M14 34H336" stroke="#90badb" opacity=".35"/><circle cx="28" cy="23" r="3" fill="#ff9862"/><circle cx="39" cy="23" r="3" fill="#90badb" opacity=".5"/><text x="53" y="26" fill="#90badb" font-size="7">MERGE QUEUE / RECEIPTS</text>
+<path d="M62 49h84" stroke="#90badb" stroke-width="2" opacity="0.35"/>
+<rect x="22" y="57" width="304" height="9" rx="2" fill="#ff9862" opacity=".21"/>
+<path d="M75 61h115" stroke="#ff9862" stroke-width="2" opacity="0.5"/>
+<path d="M88 73h146" stroke="#90badb" stroke-width="2" opacity="0.6499999999999999"/>
+<path d="M67 85h177" stroke="#90badb" stroke-width="2" opacity="0.7999999999999999"/>
+<rect x="22" y="93" width="304" height="9" rx="2" fill="#ff9862" opacity=".21"/>
+<path d="M80 97h208" stroke="#ff9862" stroke-width="2" opacity="0.35"/>
+<path d="M93 109h39" stroke="#90badb" stroke-width="2" opacity="0.5"/>
+<path d="M72 121h70" stroke="#90badb" stroke-width="2" opacity="0.6499999999999999"/>
+<rect x="22" y="129" width="304" height="9" rx="2" fill="#ff9862" opacity=".21"/>
+<path d="M85 133h101" stroke="#ff9862" stroke-width="2" opacity="0.7999999999999999"/>
+<path d="M64 145h132" stroke="#90badb" stroke-width="2" opacity="0.35"/>
+<path d="M77 157h163" stroke="#90badb" stroke-width="2" opacity="0.5"/>
+<rect x="180" y="46" width="114" height="72" fill="#1c2332" stroke="#ff9862" opacity=".86"/><text x="185" y="65" fill="#ff9862" font-size="9">CHECK 03</text>
+<text x="27" y="179" fill="#90badb" font-size="7">EARLIER / STUDY FRAME 03 / SYNTHETIC</text></g>
+<g transform="translate(1050)" font-family="monospace"><rect width="350" height="200" fill="#23353b"/><rect x="14" y="12" width="322" height="176" rx="8" fill="none" stroke="#8ecaac" opacity=".65"/><path d="M14 34H336" stroke="#8ecaac" opacity=".35"/><circle cx="28" cy="23" r="3" fill="#ffd184"/><circle cx="39" cy="23" r="3" fill="#8ecaac" opacity=".5"/><text x="53" y="26" fill="#8ecaac" font-size="7">EVENT FLOW / SOURCES</text>
+<rect x="46" y="56" width="51" height="21" rx="4" fill="#23353b" stroke="#ffd184"/><text x="51" y="69" fill="#8ecaac" font-size="7">INPUT</text>
+<path d="M79 65H163V121" fill="none" stroke="#8ecaac" stroke-dasharray="3 3"/>
+<rect x="141" y="112" width="60" height="21" rx="4" fill="#23353b" stroke="#8ecaac"/><text x="146" y="125" fill="#8ecaac" font-size="7">FILTER</text>
+<path d="M174 121H256V66" fill="none" stroke="#8ecaac" stroke-dasharray="3 3"/>
+<rect x="234" y="57" width="69" height="21" rx="4" fill="#23353b" stroke="#8ecaac"/><text x="239" y="70" fill="#8ecaac" font-size="7">PREVIEW</text>
+<path d="M267 66H180V160" fill="none" stroke="#8ecaac" stroke-dasharray="3 3"/>
+<rect x="158" y="151" width="51" height="21" rx="4" fill="#23353b" stroke="#8ecaac"/><text x="163" y="164" fill="#8ecaac" font-size="7">LOCK</text>
+<path d="M191 160H276V150" fill="none" stroke="#8ecaac" stroke-dasharray="3 3"/>
+<rect x="254" y="141" width="60" height="21" rx="4" fill="#23353b" stroke="#8ecaac"/><text x="259" y="154" fill="#8ecaac" font-size="7">VAULT</text>
+<text x="27" y="179" fill="#8ecaac" font-size="7">EARLIER / STUDY FRAME 04 / SYNTHETIC</text></g>
+<g transform="translate(1400)" font-family="monospace"><rect width="350" height="200" fill="#23353b"/><rect x="14" y="12" width="322" height="176" rx="8" fill="none" stroke="#8ecaac" opacity=".65"/><path d="M14 34H336" stroke="#8ecaac" opacity=".35"/><circle cx="28" cy="23" r="3" fill="#ffd184"/><circle cx="39" cy="23" r="3" fill="#8ecaac" opacity=".5"/><text x="53" y="26" fill="#8ecaac" font-size="7">CONSENT / FINITE STATES</text>
+<rect x="46" y="68" width="51" height="21" rx="4" fill="#23353b" stroke="#8ecaac"/><text x="51" y="81" fill="#8ecaac" font-size="7">FILTER</text>
+<path d="M79 77H163V103" fill="none" stroke="#8ecaac" stroke-dasharray="3 3"/>
+<rect x="141" y="94" width="60" height="21" rx="4" fill="#23353b" stroke="#ffd184"/><text x="146" y="107" fill="#8ecaac" font-size="7">PREVIEW</text>
+<path d="M174 103H256V81" fill="none" stroke="#8ecaac" stroke-dasharray="3 3"/>
+<rect x="234" y="72" width="69" height="21" rx="4" fill="#23353b" stroke="#8ecaac"/><text x="239" y="85" fill="#8ecaac" font-size="7">LOCK</text>
+<path d="M267 81H180V160" fill="none" stroke="#8ecaac" stroke-dasharray="3 3"/>
+<rect x="158" y="151" width="51" height="21" rx="4" fill="#23353b" stroke="#8ecaac"/><text x="163" y="164" fill="#8ecaac" font-size="7">VAULT</text>
+<path d="M191 160H276V143" fill="none" stroke="#8ecaac" stroke-dasharray="3 3"/>
+<rect x="254" y="134" width="60" height="21" rx="4" fill="#23353b" stroke="#8ecaac"/><text x="259" y="147" fill="#8ecaac" font-size="7">INPUT</text>
+<text x="27" y="179" fill="#8ecaac" font-size="7">EARLIER / STUDY FRAME 05 / SYNTHETIC</text></g>
+<g transform="translate(1750)" font-family="monospace"><rect width="350" height="200" fill="#23353b"/><rect x="14" y="12" width="322" height="176" rx="8" fill="none" stroke="#8ecaac" opacity=".65"/><path d="M14 34H336" stroke="#8ecaac" opacity=".35"/><circle cx="28" cy="23" r="3" fill="#ffd184"/><circle cx="39" cy="23" r="3" fill="#8ecaac" opacity=".5"/><text x="53" y="26" fill="#8ecaac" font-size="7">LOCAL VAULT / WRITE PATH</text>
+<rect x="46" y="80" width="51" height="21" rx="4" fill="#23353b" stroke="#8ecaac"/><text x="51" y="93" fill="#8ecaac" font-size="7">PREVIEW</text>
+<path d="M79 89H163V85" fill="none" stroke="#8ecaac" stroke-dasharray="3 3"/>
+<rect x="141" y="76" width="60" height="21" rx="4" fill="#23353b" stroke="#8ecaac"/><text x="146" y="89" fill="#8ecaac" font-size="7">LOCK</text>
+<path d="M174 85H256V96" fill="none" stroke="#8ecaac" stroke-dasharray="3 3"/>
+<rect x="234" y="87" width="69" height="21" rx="4" fill="#23353b" stroke="#ffd184"/><text x="239" y="100" fill="#8ecaac" font-size="7">VAULT</text>
+<path d="M267 96H180V160" fill="none" stroke="#8ecaac" stroke-dasharray="3 3"/>
+<rect x="158" y="151" width="51" height="21" rx="4" fill="#23353b" stroke="#8ecaac"/><text x="163" y="164" fill="#8ecaac" font-size="7">INPUT</text>
+<path d="M191 160H276V136" fill="none" stroke="#8ecaac" stroke-dasharray="3 3"/>
+<rect x="254" y="127" width="60" height="21" rx="4" fill="#23353b" stroke="#8ecaac"/><text x="259" y="140" fill="#8ecaac" font-size="7">FILTER</text>
+<text x="27" y="179" fill="#8ecaac" font-size="7">EARLIER / STUDY FRAME 06 / SYNTHETIC</text></g>
+<g transform="translate(2100)" font-family="monospace"><rect width="350" height="200" fill="#ece2ce"/><rect x="14" y="12" width="322" height="176" rx="8" fill="none" stroke="#495345" opacity=".65"/><path d="M14 34H336" stroke="#495345" opacity=".35"/><circle cx="28" cy="23" r="3" fill="#bb5734"/><circle cx="39" cy="23" r="3" fill="#495345" opacity=".5"/><text x="53" y="26" fill="#495345" font-size="7">FIELD NOTES / ISSUE 12</text>
+<text x="37" y="89" fill="#495345" font-family="Georgia" font-size="37">Notes.</text><path d="M36 103H309" stroke="#bb5734"/>
+<path d="M38 116h242" stroke="#495345" opacity=".55"/>
+<path d="M38 125h225" stroke="#495345" opacity=".55"/>
+<path d="M38 134h233" stroke="#495345" opacity=".55"/>
+<path d="M38 143h241" stroke="#495345" opacity=".55"/>
+<path d="M38 152h224" stroke="#495345" opacity=".55"/>
+<path d="M38 161h232" stroke="#495345" opacity=".55"/>
+<text x="27" y="179" fill="#495345" font-size="7">EARLIER / STUDY FRAME 07 / SYNTHETIC</text></g>
+<g transform="translate(2450)" font-family="monospace"><rect width="350" height="200" fill="#ece2ce"/><rect x="14" y="12" width="322" height="176" rx="8" fill="none" stroke="#495345" opacity=".65"/><path d="M14 34H336" stroke="#495345" opacity=".35"/><circle cx="28" cy="23" r="3" fill="#bb5734"/><circle cx="39" cy="23" r="3" fill="#495345" opacity=".5"/><text x="53" y="26" fill="#495345" font-size="7">EDITORIAL / SPECIMEN</text>
+<text x="48" y="89" fill="#495345" font-family="Georgia" font-size="34">Specimen.</text><path d="M36 103H309" stroke="#bb5734"/>
+<path d="M38 116h121" stroke="#495345" opacity=".55"/>
+<path d="M38 125h104" stroke="#495345" opacity=".55"/>
+<path d="M38 134h112" stroke="#495345" opacity=".55"/>
+<path d="M38 143h120" stroke="#495345" opacity=".55"/>
+<path d="M38 152h103" stroke="#495345" opacity=".55"/>
+<path d="M38 161h111" stroke="#495345" opacity=".55"/>
+<path d="M222 154l26-37 20 20 21-26 21 47z" fill="#bb5734" opacity=".7"/>
+<text x="27" y="179" fill="#495345" font-size="7">EARLIER / STUDY FRAME 08 / SYNTHETIC</text></g>
+<g transform="translate(2800)" font-family="monospace"><rect width="350" height="200" fill="#ece2ce"/><rect x="14" y="12" width="322" height="176" rx="8" fill="none" stroke="#495345" opacity=".65"/><path d="M14 34H336" stroke="#495345" opacity=".35"/><circle cx="28" cy="23" r="3" fill="#bb5734"/><circle cx="39" cy="23" r="3" fill="#495345" opacity=".5"/><text x="53" y="26" fill="#495345" font-size="7">LAYOUT / INDEX PROOF</text>
+<text x="59" y="89" fill="#495345" font-family="Georgia" font-size="31">Index.</text><path d="M36 103H309" stroke="#bb5734"/>
+<path d="M38 116h80" stroke="#495345" opacity=".55"/>
+<path d="M38 125h63" stroke="#495345" opacity=".55"/>
+<path d="M38 134h71" stroke="#495345" opacity=".55"/>
+<path d="M38 143h79" stroke="#495345" opacity=".55"/>
+<path d="M38 152h62" stroke="#495345" opacity=".55"/>
+<path d="M38 161h70" stroke="#495345" opacity=".55"/>
+<path d="M127 116h80" stroke="#495345" opacity=".55"/>
+<path d="M127 125h63" stroke="#495345" opacity=".55"/>
+<path d="M127 134h71" stroke="#495345" opacity=".55"/>
+<path d="M127 143h79" stroke="#495345" opacity=".55"/>
+<path d="M127 152h62" stroke="#495345" opacity=".55"/>
+<path d="M127 161h70" stroke="#495345" opacity=".55"/>
+<path d="M216 116h80" stroke="#495345" opacity=".55"/>
+<path d="M216 125h63" stroke="#495345" opacity=".55"/>
+<path d="M216 134h71" stroke="#495345" opacity=".55"/>
+<path d="M216 143h79" stroke="#495345" opacity=".55"/>
+<path d="M216 152h62" stroke="#495345" opacity=".55"/>
+<path d="M216 161h70" stroke="#495345" opacity=".55"/>
+<text x="27" y="179" fill="#495345" font-size="7">EARLIER / STUDY FRAME 09 / SYNTHETIC</text></g>
+<g transform="translate(3150)" font-family="monospace"><rect width="350" height="200" fill="#e8e2cb"/><rect x="14" y="12" width="322" height="176" rx="8" fill="none" stroke="#455c4e" opacity=".65"/><path d="M14 34H336" stroke="#455c4e" opacity=".35"/><circle cx="28" cy="23" r="3" fill="#c26845"/><circle cx="39" cy="23" r="3" fill="#455c4e" opacity=".5"/><text x="53" y="26" fill="#455c4e" font-size="7">ROUTE / DECCAN LINE</text>
+<path d="M24 143Q131 51 183 98T324 64M22 161Q88 157 129 138T293 152" fill="none" stroke="#455c4e" opacity=".26" stroke-width="14"/>
+<polyline fill="none" stroke="#c26845" stroke-width="4" points="49,147 103,143 144,77 229,99 294,55"/>
+<circle cx="49" cy="147" r="5" fill="#e8e2cb" stroke="#c26845" stroke-width="2"/><text x="55" y="157" fill="#455c4e" font-size="7">PUNE</text>
+<circle cx="103" cy="143" r="5" fill="#e8e2cb" stroke="#c26845" stroke-width="2"/><text x="109" y="153" fill="#455c4e" font-size="7">LONAVLA</text>
+<circle cx="144" cy="77" r="5" fill="#e8e2cb" stroke="#c26845" stroke-width="2"/><text x="150" y="87" fill="#455c4e" font-size="7">KARJAT</text>
+<circle cx="229" cy="99" r="5" fill="#e8e2cb" stroke="#c26845" stroke-width="2"/><text x="235" y="109" fill="#455c4e" font-size="7">THANE</text>
+<circle cx="294" cy="55" r="5" fill="#e8e2cb" stroke="#c26845" stroke-width="2"/><text x="300" y="65" fill="#455c4e" font-size="7">BOMBAY</text>
+<text x="27" y="179" fill="#455c4e" font-size="7">EARLIER / STUDY FRAME 10 / SYNTHETIC</text></g>
+<g transform="translate(3500)" font-family="monospace"><rect width="350" height="200" fill="#e8e2cb"/><rect x="14" y="12" width="322" height="176" rx="8" fill="none" stroke="#455c4e" opacity=".65"/><path d="M14 34H336" stroke="#455c4e" opacity=".35"/><circle cx="28" cy="23" r="3" fill="#c26845"/><circle cx="39" cy="23" r="3" fill="#455c4e" opacity=".5"/><text x="53" y="26" fill="#455c4e" font-size="7">PLATFORM / STOP INDEX</text>
+<path d="M24 143Q131 51 183 98T324 64M22 161Q88 157 129 138T293 152" fill="none" stroke="#455c4e" opacity=".26" stroke-width="14"/>
+<polyline fill="none" stroke="#c26845" stroke-width="4" points="49,128 118,143 144,86 229,89 272,67"/>
+<circle cx="49" cy="128" r="5" fill="#e8e2cb" stroke="#c26845" stroke-width="2"/><text x="55" y="138" fill="#455c4e" font-size="7">LONAVLA</text>
+<circle cx="118" cy="143" r="5" fill="#e8e2cb" stroke="#c26845" stroke-width="2"/><text x="124" y="153" fill="#455c4e" font-size="7">KARJAT</text>
+<circle cx="144" cy="86" r="5" fill="#e8e2cb" stroke="#c26845" stroke-width="2"/><text x="150" y="96" fill="#455c4e" font-size="7">THANE</text>
+<circle cx="229" cy="89" r="5" fill="#e8e2cb" stroke="#c26845" stroke-width="2"/><text x="235" y="99" fill="#455c4e" font-size="7">BOMBAY</text>
+<circle cx="272" cy="67" r="5" fill="#e8e2cb" stroke="#c26845" stroke-width="2"/><text x="278" y="77" fill="#455c4e" font-size="7">PUNE</text>
+<text x="27" y="179" fill="#455c4e" font-size="7">EARLIER / STUDY FRAME 11 / SYNTHETIC</text></g>
+<g transform="translate(3850)" font-family="monospace"><rect width="350" height="200" fill="#e8e2cb"/><rect x="14" y="12" width="322" height="176" rx="8" fill="none" stroke="#455c4e" opacity=".65"/><path d="M14 34H336" stroke="#455c4e" opacity=".35"/><circle cx="28" cy="23" r="3" fill="#c26845"/><circle cx="39" cy="23" r="3" fill="#455c4e" opacity=".5"/><text x="53" y="26" fill="#455c4e" font-size="7">TRAVEL / SERVICE BOARD</text>
+<path d="M24 143Q131 51 183 98T324 64M22 161Q88 157 129 138T293 152" fill="none" stroke="#455c4e" opacity=".26" stroke-width="14"/>
+<polyline fill="none" stroke="#c26845" stroke-width="4" points="49,109 133,143 144,95 229,79 250,79"/>
+<circle cx="49" cy="109" r="5" fill="#e8e2cb" stroke="#c26845" stroke-width="2"/><text x="55" y="119" fill="#455c4e" font-size="7">KARJAT</text>
+<circle cx="133" cy="143" r="5" fill="#e8e2cb" stroke="#c26845" stroke-width="2"/><text x="139" y="153" fill="#455c4e" font-size="7">THANE</text>
+<circle cx="144" cy="95" r="5" fill="#e8e2cb" stroke="#c26845" stroke-width="2"/><text x="150" y="105" fill="#455c4e" font-size="7">BOMBAY</text>
+<circle cx="229" cy="79" r="5" fill="#e8e2cb" stroke="#c26845" stroke-width="2"/><text x="235" y="89" fill="#455c4e" font-size="7">PUNE</text>
+<circle cx="250" cy="79" r="5" fill="#e8e2cb" stroke="#c26845" stroke-width="2"/><text x="256" y="89" fill="#455c4e" font-size="7">LONAVLA</text>
+<text x="27" y="179" fill="#455c4e" font-size="7">EARLIER / STUDY FRAME 12 / SYNTHETIC</text></g>
+</svg>

@@ -1,4 +1,9 @@
 import { browser } from 'wxt/browser';
+import { flushSync, mount } from 'svelte';
+import '../../../../packages/ui/src/tokens.css';
+import './popup.css';
+import Popup from './Popup.svelte';
+import { resolveActiveTab } from './active-tab';
 import { exclusionHost } from './exclusion';
 import { mountManualCapture } from './manual-capture';
 import { mountRecovery } from './recovery';
@@ -8,15 +13,17 @@ type Settings = { pauseUntil?: number; excludedDomains?: string[] };
 const target = document.getElementById('app');
 if (!target) throw new Error('Missing popup mount');
 
-const heading = document.createElement('h1');
-heading.textContent = 'Earlier';
-const summary = document.createElement('p');
-summary.textContent = 'Organizes saved screenshots and imported visits. Capture is manual.';
-const quick = document.createElement('section');
-quick.setAttribute('aria-label', 'Capture controls');
-const state = document.createElement('p');
-state.setAttribute('role', 'status');
-const actions = document.createElement('p');
+mount(Popup,{target});
+flushSync();
+function anchor(id: string): HTMLElement {
+  const element = document.getElementById(id);
+  if (!element) throw new Error('Missing popup control');
+  return element;
+}
+const state = anchor('popup-status');
+const domain = anchor('popup-domain');
+const actions = anchor('popup-controls');
+const drawer = anchor('popup-recovery-drawer') as HTMLDetailsElement;
 const controls: HTMLButtonElement[] = [];
 const action = (label: string, fn: () => Promise<void>) => {
   const button = document.createElement('button');
@@ -44,10 +51,19 @@ async function update(patch: (prior: Settings) => Settings) {
   });
 }
 async function refresh() {
-  const prior = await settings();
-  state.textContent = typeof prior.pauseUntil === 'number' && prior.pauseUntil > Date.now()
-    ? 'Screenshot saving paused until ' + new Date(prior.pauseUntil).toLocaleTimeString()
-    : 'Ready for manual saves';
+  const [prior, tab] = await Promise.all([settings(),resolveActiveTab().catch(() => null)]);
+  const host = tab ? new URL(tab.url).hostname : '';
+  const paused = typeof prior.pauseUntil === 'number' && prior.pauseUntil > Date.now();
+  const excluded = !!host && (prior.excludedDomains ?? []).some(rule =>
+    rule === host || (rule.startsWith('*.') && host.endsWith('.'+rule.slice(2))));
+  domain.textContent = host || 'Switch to a web tab to save';
+  state.dataset.mode = paused ? 'paused' : excluded ? 'excluded' : 'ready';
+  state.textContent = paused ? 'Screenshot saving paused until '+new Date(prior.pauseUntil!).toLocaleTimeString()
+    : excluded ? 'Excluded site' : 'Ready for manual saves';
+  for (const b of controls) {
+    if (b.textContent?.startsWith('Pause')) b.hidden = paused;
+    if (b.textContent === 'Resume manual saving') b.hidden = !paused;
+  }
 }
 action('Pause 15 min', () => update(() => ({pauseUntil: Date.now() + 900_000})));
 action('Pause 1 hour', () => update(() => ({pauseUntil: Date.now() + 3_600_000})));
@@ -58,16 +74,18 @@ action('Pause today', () => update(() => {
 }));
 action('Resume manual saving', () => update(() => ({pauseUntil: 0})));
 action('Exclude this site', async () => {
-  const win = await browser.windows.getCurrent();
-  if (win.type !== 'normal' || !win.focused || win.incognito !== false || win.id === undefined) throw new Error('No eligible window');
-  const [tab] = await browser.tabs.query({active:true, windowId:win.id});
-  if (!tab?.url || tab.incognito !== false) throw new Error('No eligible site');
+  const tab = await resolveActiveTab();
+  if (!tab) throw new Error('No eligible site');
   const host = exclusionHost(tab.url);
   await update(prior => ({excludedDomains: [...new Set([...(Array.isArray(prior.excludedDomains) ? prior.excludedDomains : []), host])]}));
 });
-quick.append(state, actions);
-target.append(heading);
-mountManualCapture(target);
-target.append(summary, quick);
-mountRecovery(target);
+mountManualCapture(anchor('popup-manual-capture'));
+mountRecovery(anchor('popup-recovery'));
+action('Forget 15m',async () => {
+  drawer.open = true;
+  const preview = drawer.querySelector<HTMLButtonElement>('[data-quick-forget]');
+  if (!preview) throw new Error('Missing local recovery control');
+  preview.focus();
+});
 void refresh().catch(() => { state.textContent = 'Could not read local capture settings.'; });
+window.addEventListener('focus',() => { void refresh().catch(() => {}); });

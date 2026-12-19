@@ -3,7 +3,7 @@ param(
   [Parameter(Mandatory)][string]$ExpectedFile
 )
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Windows.Forms,UIAutomationClient,UIAutomationTypes
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -32,19 +32,51 @@ function Is-ExpectedSaveDialog([IntPtr]$Handle,[uint32]$OwnerPid) {
   [void][EarlierSaveDialog]::GetClassName($Handle,$type,$type.Capacity)
   return $type.ToString() -ceq '#32770' -and $title.ToString() -ceq 'Save As'
 }
+function Test-BrowserChrome($Element,[uint32]$BrowserPid) {
+  $walker=[Windows.Automation.TreeWalker]::RawViewWalker
+  for ($depth=0; $Element -and $depth -lt 32; $depth++) {
+    if ($Element.Current.ProcessId -ne $BrowserPid -or $Element.Current.ControlType -eq [Windows.Automation.ControlType]::Document) { return $false }
+    if ($Element.Current.ControlType -eq [Windows.Automation.ControlType]::Window) { return $true }
+    $Element=$walker.GetParent($Element)
+  }
+  return $false
+}
 if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) { throw 'No interactive Windows desktop.' }
 if (Test-Path -LiteralPath $ExpectedFile) { throw 'Disposable fixture download already exists before export.' }
 $parent=[EarlierSaveDialog]::GetForegroundWindow()
 $ownerPid=Get-WindowProcess $parent
 if ($ownerPid -eq 0 -or (Get-Process -Id $ownerPid).Path -ne $ExpectedBinary) { throw 'Exact signed Edge browser did not own foreground before export.' }
 [Windows.Forms.SendKeys]::SendWait('{ENTER}')
-$deadline=[DateTime]::UtcNow.AddSeconds(9)
+$deadline=[DateTime]::UtcNow.AddSeconds(12)
+$usedBrowserFlyout=$false
+$filenameSeen=$false
+$saveAsButtonSeen=$false
 do {
   $dialog=[EarlierSaveDialog]::GetForegroundWindow()
   if (Is-ExpectedSaveDialog $dialog $ownerPid) { break }
-  Start-Sleep -Milliseconds 50
+  if (Test-Path -LiteralPath $ExpectedFile) { throw 'Edge wrote the fixture automatically; native Save As not reached.' }
+  if (-not $usedBrowserFlyout -and (Get-WindowProcess $dialog) -eq $ownerPid) {
+    $root=[Windows.Automation.AutomationElement]::FromHandle($dialog)
+    $nodes=$root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+    $filename=[IO.Path]::GetFileName($ExpectedFile)
+    $fixture=@($nodes | Where-Object { $_.Current.Name -like "*$filename*" -and -not $_.Current.IsOffscreen -and (Test-BrowserChrome $_ $ownerPid) })
+    $saveAs=@($nodes | Where-Object { $_.Current.Name -match '^Save as(?:\.\.\.|…)?$' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and -not $_.Current.IsOffscreen -and (Test-BrowserChrome $_ $ownerPid) })
+    $filenameSeen=$filenameSeen -or $fixture.Count -gt 0
+    $saveAsButtonSeen=$saveAsButtonSeen -or $saveAs.Count -gt 0
+    if ($fixture.Count -gt 0 -and $saveAs.Count -eq 1) {
+      $saveAs[0].SetFocus()
+      $focused=[Windows.Automation.AutomationElement]::FocusedElement
+      if (-not $saveAs[0].Equals($focused) -or -not (Test-BrowserChrome $focused $ownerPid) -or (Get-WindowProcess ([EarlierSaveDialog]::GetForegroundWindow())) -ne $ownerPid) { throw 'Could not verify native browser Save as focus.' }
+      $usedBrowserFlyout=$true
+      [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    }
+  }
+  Start-Sleep -Milliseconds 80
 } while ([DateTime]::UtcNow -lt $deadline)
-if (-not (Is-ExpectedSaveDialog $dialog $ownerPid)) { throw 'No visible native Save As dialog owned by the original signed Edge process.' }
+if (-not (Is-ExpectedSaveDialog $dialog $ownerPid)) {
+  $current=Get-WindowProcess ([EarlierSaveDialog]::GetForegroundWindow())
+  throw "Native Save As not proved: expectedFileInBrowserChrome=$filenameSeen SaveAsButtonInBrowserChrome=$saveAsButtonSeen usedBrowserFlyout=$usedBrowserFlyout signedBrowserForeground=$($current -eq $ownerPid)."
+}
 $clock=[Diagnostics.Stopwatch]::StartNew()
 do {
   if ([EarlierSaveDialog]::GetForegroundWindow() -ne $dialog -or -not (Is-ExpectedSaveDialog $dialog $ownerPid)) { throw 'Native Save As identity or focus changed during the hold.' }
@@ -53,4 +85,4 @@ do {
 } while ($clock.ElapsedMilliseconds -lt 2350)
 if ([EarlierSaveDialog]::GetForegroundWindow() -ne $dialog -or -not (Is-ExpectedSaveDialog $dialog $ownerPid)) { throw 'Native Save As lost focus before confirm.' }
 [Windows.Forms.SendKeys]::SendWait('{ENTER}')
-@{nativeSaveAs=$true; heldMs=$clock.ElapsedMilliseconds} | ConvertTo-Json -Compress
+@{nativeSaveAs=$true; heldMs=$clock.ElapsedMilliseconds; browserFlyout=$usedBrowserFlyout} | ConvertTo-Json -Compress

@@ -1,0 +1,152 @@
+name: Auto Capture A/B (synthetic only)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/spike-auto-capture-ab.yml'
+      - 'scripts/auto-capture-spike/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: earlier-auto-capture-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+jobs:
+  chromium-variants:
+    name: ${{ matrix.engine }} / ${{ matrix.os }} / ${{ matrix.variant }}
+    if: github.repository == 'smresponsibilities/Earlier' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+        engine: [chromium, edge]
+        variant: [option-a-all-urls, option-b-tab-capture]
+        exclude:
+          - os: ubuntu-24.04
+            engine: edge
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      TEST_ENGINE: ${{ matrix.engine }}
+      TEST_VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - name: Bind disposable runner output directory
+        shell: bash
+        run: echo "OUT=$RUNNER_TEMP/ab-synthetic" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2 esbuild@0.28.1
+      - if: runner.os == 'Linux'
+        run: |
+          node .test-tools/node_modules/playwright/cli.js install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends xvfb xdotool openbox tesseract-ocr imagemagick
+      - if: runner.os == 'Windows' && matrix.engine == 'chromium'
+        run: node .test-tools/node_modules/playwright/cli.js install chromium
+      - if: runner.os == 'Linux'
+        run: |
+          xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24 -nolisten tcp" bash -c 'openbox >/dev/null 2>&1 & exec node scripts/auto-capture-spike/run.mjs "$TEST_VARIANT" "$TEST_ENGINE"'
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: node scripts/auto-capture-spike/run.mjs $env:TEST_VARIANT $env:TEST_ENGINE
+      - name: Blocked Chromium host consent, isolated loopback-only A diagnostic
+        if: ${{ failure() && runner.os == 'Linux' && matrix.variant == 'option-a-all-urls' }}
+        env:
+          EARLIER_LOOPBACK_DIAGNOSTIC: '1'
+        run: |
+          xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24 -nolisten tcp" bash -c 'openbox >/dev/null 2>&1 & exec node scripts/auto-capture-spike/run.mjs "$TEST_VARIANT" "$TEST_ENGINE"'
+      - name: Blocked Windows host consent, isolated loopback-only A diagnostic
+        if: ${{ failure() && runner.os == 'Windows' && matrix.variant == 'option-a-all-urls' }}
+        env:
+          EARLIER_LOOPBACK_DIAGNOSTIC: '1'
+        shell: pwsh
+        run: node scripts/auto-capture-spike/run.mjs $env:TEST_VARIANT $env:TEST_ENGINE
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: ab-raw-${{ matrix.os }}-${{ matrix.engine }}-${{ matrix.variant }}
+          path: ${{ runner.temp }}/ab-synthetic/*.json
+          if-no-files-found: error
+  firefox-diagnostic:
+    name: Firefox A capture + B capability / ${{ matrix.os }}
+    if: github.repository == 'smresponsibilities/Earlier' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - name: Bind disposable runner output directory
+        shell: bash
+        run: echo "OUT=$RUNNER_TEMP/ab-synthetic" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm install --prefix .test-tools --no-save --no-package-lock esbuild@0.28.1
+      - if: runner.os == 'Linux'
+        name: Gecko TabCapture API capability (not capture or consent)
+        run: node scripts/auto-capture-spike/firefox.mjs
+      - if: runner.os == 'Windows'
+        name: Signed Mozilla TabCapture API capability (not capture or consent)
+        shell: pwsh
+        run: |
+          $env:EARLIER_FIREFOX_EXECUTABLE = Join-Path $env:ProgramFiles 'Mozilla Firefox\firefox.exe'
+          node scripts/auto-capture-spike/firefox.mjs
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        name: Gecko window-capture A race matrix
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24 -nolisten tcp" node scripts/auto-capture-spike/firefox-a.mjs
+      - if: ${{ !cancelled() && runner.os == 'Windows' }}
+        name: Signed Mozilla window-capture A race matrix
+        shell: pwsh
+        run: |
+          $env:EARLIER_FIREFOX_EXECUTABLE = Join-Path $env:ProgramFiles 'Mozilla Firefox\firefox.exe'
+          node scripts/auto-capture-spike/firefox-a.mjs
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: ab-raw-${{ matrix.os }}-firefox
+          path: ${{ env.OUT }}/*.json
+          if-no-files-found: error
+  comparison:
+    if: always() && !cancelled() && github.repository == 'smresponsibilities/Earlier' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    needs: [chromium-variants, firefox-diagnostic]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - name: Bind disposable runner output directory
+        shell: bash
+        run: echo "OUT=$RUNNER_TEMP/ab-synthetic" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        continue-on-error: true
+        with:
+          pattern: ab-raw-*
+          path: raw
+      - run: node --test scripts/auto-capture-spike/scorecard.test.mjs
+      - if: ${{ !cancelled() }}
+        run: node scripts/auto-capture-spike/scorecard.mjs raw scorecard "$EXPECTED_SHA"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: auto-capture-ab-scorecard
+          path: scorecard/
+          if-no-files-found: error

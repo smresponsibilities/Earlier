@@ -53,6 +53,7 @@ if ($owners.Count -ne 1) { throw 'firefox-history:ambiguous-signed-profile' }
 $owner=[uint32]$owners[0].ProcessId
 $main=(Get-Process -Id $owner).MainWindowHandle
 $walker=[System.Windows.Automation.TreeWalker]::ControlViewWalker
+$raw=[System.Windows.Automation.TreeWalker]::RawViewWalker
 $button=[System.Windows.Automation.ControlType]::Button
 $exclude=@(
  [System.Windows.Automation.ControlType]::Window,
@@ -107,19 +108,20 @@ do {
     $handles=@($foreground,$main)+@([EarlierFirefoxHistoryEvidence]::VisibleOwned($main,$owner))
     $result.ownedPanelSeen=(@($handles | Select-Object -Unique).Count -gt 1)
     $roots=@()
-    foreach($h in ($handles | Select-Object -Unique)){
+    # Visit dedicated owned panels first so main-window chrome cannot exhaust the scan budget.
+    foreach($h in ($handles | Select-Object -Unique | Sort-Object @{Expression={if($_ -eq $main){1}else{0}}})){
       if($h -ne [IntPtr]::Zero){$roots+=@([System.Windows.Automation.AutomationElement]::FromHandle($h))}
     }
     $regions=@{}
     $todo=[Collections.Generic.Queue[object]]::new()
     foreach($root in $roots){if($root){$todo.Enqueue($root)}}
     $visited=0
-    while ($todo.Count -gt 0 -and $visited -lt 384 -and [DateTime]::UtcNow -lt $deadline) {
+    while ($todo.Count -gt 0 -and $visited -lt 768 -and [DateTime]::UtcNow -lt $deadline) {
       $node=$todo.Dequeue(); $visited++
       try {
         $state=$node.Current
         if ($state.ProcessId -eq $owner -and -not $state.IsOffscreen -and $state.ControlType -ne [System.Windows.Automation.ControlType]::Document) {
-          $caption=([string]$state.Name).Trim()+' '+([string]$state.HelpText).Trim()
+          $caption=((([string]$state.Name)+' '+([string]$state.HelpText)+' '+([string]$state.LabeledBy.Current.Name)) -replace '\s+',' ').Trim()
           if ($caption -match 'Earlier\s+requests additional permissions') { $result.titleInAggregatedText=$true }
           if ($caption -match 'Access browsing history') { $result.historyInAggregatedText=$true }
         }
@@ -146,7 +148,7 @@ do {
         # Do not traverse web-page content where controls could be imitated.
         if ($state.ControlType -eq [System.Windows.Automation.ControlType]::Document) { continue }
         $child=$walker.GetFirstChild($node); $siblings=0
-        while ($null -ne $child -and $todo.Count -lt 384 -and $siblings -lt 96) {
+        while ($null -ne $child -and $todo.Count -lt 768 -and $siblings -lt 96) {
           $todo.Enqueue($child);$siblings++
           $child=$walker.GetNextSibling($child)
         }

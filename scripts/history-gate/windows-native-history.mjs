@@ -54,6 +54,14 @@ function native(launched,action){
           'historyToken','extensionConsentToken','signInToken','syncToken','confirmToken','cancelToken','notNowSecondary','scanCapped'];
         if(keys.every(key=>Number.isSafeInteger(seen[key])&&seen[key]>=0)) {
           note.nativeDiagnostic=Object.fromEntries(keys.map(key=>[key,seen[key]]));
+          const flags=['foreground','bound'];
+          const counters=['exactExtensionRequest','historyWarning','historyMention','extensionPermissionMention',
+            'allow','deny','cancel','confirm','continue','notNow','ok','addExtension','visits'];
+          if(Array.isArray(seen.ownedWindowEvidence)&&seen.ownedWindowEvidence.length<=8&&seen.ownedWindowEvidence.every(row=>
+            flags.every(k=>typeof row[k]==='boolean')&&counters.every(k=>Number.isInteger(row[k])&&row[k]>=0&&row[k]<=220))) {
+            note.nativeDiagnostic.ownedWindowEvidence=seen.ownedWindowEvidence.map(row=>
+              Object.fromEntries([...flags,...counters].map(k=>[k,row[k]])));
+          }
         }
       } catch {}
     }

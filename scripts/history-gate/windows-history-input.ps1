@@ -91,6 +91,22 @@ function Get-PromptCandidate($root) {
   }
   return $null
 }
+function Get-EdgeEvidenceKinds($state) {
+  $label = (([string]$state.Name).Replace([char]0x2022,' ') -replace '\s+',' ').Trim()
+  if ($state.ControlType -eq $buttonType) {
+    if ($state.IsEnabled) {
+      if ($label -cin @('Allow','Add extension')) { return 'Allow' }
+      if ($label -cin @('Deny','Cancel')) { return 'Deny' }
+    }
+    return
+  }
+  $caption = ($label + ' ' + [string]$state.HelpText) -replace '\s+',' '
+  # This requires permission-specific wording tied to the fixture name, not
+  # merely the extension name in a tab title or action button.
+  if ($caption -match '(?i)\bEarlier\b.{0,80}\b(?:additional|new|more) permissions\b' -or
+      $caption -match '(?i)\b(?:additional|new|more) permissions\b.{0,80}\bEarlier\b') { 'title' }
+  if ($caption -match '(?i)\bRead (?:and change )?your (?:browser|browsing) history\b') { 'warning' }
+}
 function Find-EdgePanel($main) {
   $hits=[Collections.Generic.List[object]]::new()
   $ui=[System.Windows.Automation.TreeWalker]::ControlViewWalker
@@ -109,14 +125,7 @@ function Find-EdgePanel($main) {
         $state=$item.Current
         if($state.ProcessId -ne $ExpectedPid -or $state.ControlType -eq [System.Windows.Automation.ControlType]::Document){continue}
         if(-not $state.IsOffscreen){
-          $name=[string]$state.Name
-          $kind=@()
-          if($state.ControlType -ne $buttonType -and $name -match '(?i)\bEarlier\b'){$kind+=@('title')}
-          if($state.ControlType -ne $buttonType -and $name -match '(?i)\bRead (?:and change )?your (?:browser|browsing) history\b'){$kind+=@('warning')}
-          if($state.ControlType -eq $buttonType -and $state.IsEnabled){
-            if($name -ceq 'Allow'){$kind+=@('Allow')}
-            if($name -in @('Deny','Not now')){$kind+=@('Deny')}
-          }
+          $kind=@(Get-EdgeEvidenceKinds $state)
           if($kind.Count){
             $a=$item
             for($d=0;$d -lt 10 -and $null -ne $a;$d++){
@@ -207,23 +216,35 @@ if ($null -eq $prompt) {
       $summary.cancelToken=0
       $summary.notNowSecondary=0
       $summary.scanCapped=0
+      $summary.ownedWindowEvidence=[Collections.Generic.List[object]]::new()
       $ui = [System.Windows.Automation.TreeWalker]::ControlViewWalker
       foreach ($candidateHwnd in $all) {
+        $row=[ordered]@{foreground=($candidateHwnd -eq $hwnd);bound=($candidateHwnd -eq $hwnd -or [EarlierHistoryInput]::GetAncestor($candidateHwnd,3) -eq $hwnd);
+          exactExtensionRequest=0;historyWarning=0;historyMention=0;extensionPermissionMention=0;
+          allow=0;deny=0;cancel=0;confirm=0;continue=0;notNow=0;ok=0;addExtension=0;visits=0}
         $branch = $element::FromHandle($candidateHwnd)
         $stack = [Collections.Generic.Queue[object]]::new()
         $stack.Enqueue($branch)
         $count=0
         while ($stack.Count -gt 0 -and $count -lt 220) {
-          $item=$stack.Dequeue();$count++
+          $item=$stack.Dequeue();$count++;$row.visits=$count
           try {
             $cur=$item.Current
             if ($cur.ProcessId -ne $ExpectedPid -or $cur.ControlType -eq [System.Windows.Automation.ControlType]::Document) { continue }
             if (-not $cur.IsOffscreen) {
-              if ($cur.Name -match '(?i)\b(?:browsing|browser) history\b') {$summary.historyToken++}
-              if ($cur.Name -match '(?i)\b(?:additional permissions|extension permissions|earlier wants)\b') {$summary.extensionConsentToken++}
+              $kinds=@(Get-EdgeEvidenceKinds $cur)
+              if($kinds -contains 'title'){$row.exactExtensionRequest++}
+              if($kinds -contains 'warning'){$row.historyWarning++}
+              if ($cur.Name -match '(?i)\b(?:browsing|browser) history\b') {$summary.historyToken++;$row.historyMention++}
+              if ($cur.Name -match '(?i)\b(?:additional permissions|extension permissions|earlier wants)\b') {$summary.extensionConsentToken++;$row.extensionPermissionMention++}
               if ($cur.Name -match '(?i)\b(?:sign[ -]?in|microsoft account)\b') {$summary.signInToken++}
               if ($cur.Name -match '(?i)\b(?:sync|signed-in devices)\b') {$summary.syncToken++}
               if ($cur.ControlType -eq $buttonType -and $cur.IsEnabled) {
+                switch -CaseSensitive ($cur.Name) {
+                  'Allow' {$row.allow++}; 'Deny' {$row.deny++}; 'Cancel' {$row.cancel++}
+                  'Confirm' {$row.confirm++}; 'Continue' {$row.continue++}; 'Not now' {$row.notNow++}
+                  'OK' {$row.ok++}; 'Add extension' {$row.addExtension++}
+                }
                 if ($cur.Name -in @('Continue','Confirm','Accept','Allow','Yes','OK')) {$summary.confirmToken++}
                 if ($cur.Name -in @('Cancel','Deny','Decline','No thanks')) {$summary.cancelToken++}
                 if ($cur.Name -ieq 'Not now' -and $candidateHwnd -ne $hwnd) {$summary.notNowSecondary++}
@@ -237,6 +258,7 @@ if ($null -eq $prompt) {
           } catch [System.Windows.Automation.ElementNotAvailableException] {continue}
         }
         if ($stack.Count -gt 0) {$summary.scanCapped=1}
+        $summary.ownedWindowEvidence.Add($row)
       }
       Write-Output ('earlier-history-diagnostic ' + ($summary | ConvertTo-Json -Compress))
     } catch {

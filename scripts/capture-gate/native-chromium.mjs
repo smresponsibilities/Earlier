@@ -131,6 +131,8 @@ try {
   await setup.getByRole('button',{name:'Skip import'}).click();
   await setup.getByRole('button',{name:'Next',exact:true}).click();
   await setup.getByRole('button',{name:'Start Visual Timeline'}).click();
+  await setup.getByRole('heading',{name:'Your timeline'}).waitFor();
+  await setup.getByRole('link',{name:'Open full overview'}).click();
   await setup.getByText('No saved moments yet.').waitFor();
   const page = await context.newPage();
   const accepted = await attempt(page,id,simpleUrl + '/article');

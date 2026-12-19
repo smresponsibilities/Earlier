@@ -13,7 +13,8 @@ const extension = join(scratch, 'extension');
 const profile = join(scratch, 'profile');
 const server = createFixture();
 const statusSelector = '.manual-save [role="status"]';
-const visuals = process.env.EARLIER_VISUAL_DIR;
+const denialOnly = process.env.EARLIER_NATIVE_DENIAL_ONLY === '1';
+const visuals = denialOnly ? undefined : process.env.EARLIER_VISUAL_DIR;
 const theme = process.env.EARLIER_VISUAL_THEME === 'dark' ? 'dark' : 'light';
 if (visuals) await mkdir(visuals, {recursive:true});
 // Read the compositor itself. Chrome can refuse CDP screenshot requests for
@@ -225,19 +226,28 @@ try {
   await setup.getByRole('link',{name:'Open full overview'}).click();
   await setup.getByText('No saved moments yet.').waitFor();
   const page = await context.newPage();
-  const accepted = await attempt(page,id,simpleUrl + '/article',{article:true,background:simpleUrl + '/diagram'});
-  assert.equal(accepted,'Screenshot saved in this browser.','Unexpected real toolbar result on allowed article');
-  const login = await context.newPage();
-  const refused = await attempt(login,id,simpleUrl + '/login');
-  assert.equal(refused,'Screenshot was not saved. Reopen on a permitted tab and try again.',
-    'Login must reach policy denial, not merely fail focus');
+  if (denialOnly) {
+    // A clean browser keeps the negative policy control independent of any
+    // window-manager focus left behind by the positive action. This still
+    // uses the actual native popup and one trusted Save click.
+    const refused = await attempt(page,id,simpleUrl + '/login');
+    assert.equal(refused,'Screenshot was not saved. Reopen on a permitted tab and try again.',
+      'Login must reach policy denial, not merely fail focus');
+  } else {
+    const accepted = await attempt(page,id,simpleUrl + '/article',{article:true,background:simpleUrl + '/diagram'});
+    assert.equal(accepted,'Screenshot saved in this browser.','Unexpected real toolbar result on allowed article');
+  }
   await sleep(1800);
   await setup.reload();
-  await setup.locator('button.card').first().click();
-  await setup.getByRole('button',{name:'Delete selected screenshot'}).waitFor();
-  await shot(setup,'07-overview');
-  await setup.locator('details.storage summary').click();
-  await shot(setup,'08-storage');
+  if (denialOnly) {
+    await setup.getByText('No saved moments yet.').waitFor();
+  } else {
+    await setup.locator('button.card').first().click();
+    await setup.getByRole('button',{name:'Delete selected screenshot'}).waitFor();
+    await shot(setup,'07-overview');
+    await setup.locator('details.storage summary').click();
+    await shot(setup,'08-storage');
+  }
   const saved = await setup.evaluate(() => new Promise((resolve,reject) => {
     const request = indexedDB.open('earlier-vault-v1');
     request.onerror = () => reject(request.error);
@@ -248,9 +258,14 @@ try {
       rows.onerror = () => { db.close(); reject(rows.error); };
     };
   }));
-  assert.equal(saved.length,1,'One toolbar save; no automatic or restricted-page capture');
-  assert.equal(saved[0].url,simpleUrl+'/', 'Only the origin is persisted');
-  console.log(JSON.stringify({nativeChromeAction:'keyboard-shortcut',playwright:true,theme,durableRows:saved.length,queryAndAnchorAccepted:true,realBackgroundNavigationObserved:true,storedOriginOnly:true,sensitiveDenied:true,physicalWindows:false}));
+  if (denialOnly) {
+    assert.equal(saved.length,0,'A genuine trusted Login action must persist zero rows');
+    console.log(JSON.stringify({nativeChromeAction:'keyboard-shortcut',playwright:true,theme,scenario:'policy-denial',durableRows:saved.length,sensitiveDenied:true,physicalWindows:false}));
+  } else {
+    assert.equal(saved.length,1,'One toolbar save and no automatic or background-tab capture');
+    assert.equal(saved[0].url,simpleUrl+'/', 'Only the origin is persisted');
+    console.log(JSON.stringify({nativeChromeAction:'keyboard-shortcut',playwright:true,theme,scenario:'save-and-visuals',durableRows:saved.length,queryAndAnchorAccepted:true,realBackgroundNavigationObserved:true,storedOriginOnly:true,physicalWindows:false}));
+  }
 } finally {
   ws?.close();
   await context?.close().catch(() => {});

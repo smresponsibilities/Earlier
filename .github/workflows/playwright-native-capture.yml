@@ -35,6 +35,7 @@ jobs:
             export EARLIER_VISUAL_THEME="$theme"
             export EARLIER_VISUAL_DIR="$RUNNER_TEMP/earlier-visuals/$theme"
             xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24 -nolisten tcp" bash -c 'openbox > "$RUNNER_TEMP/earlier-openbox.log" 2>&1 & exec node scripts/capture-gate/native-chromium.mjs'
+            EARLIER_NATIVE_DENIAL_ONLY=1 xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24 -nolisten tcp" bash -c 'openbox > "$RUNNER_TEMP/earlier-openbox.log" 2>&1 & exec node scripts/capture-gate/native-chromium.mjs'
           done
           /usr/bin/python3 scripts/capture-gate/contact-sheet.py "$RUNNER_TEMP/earlier-visuals"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

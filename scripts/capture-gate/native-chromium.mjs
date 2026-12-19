@@ -64,6 +64,7 @@ const osKey = key => execFileSync('xdotool', ['key','--clearmodifiers',key], {ti
 const popupUrl = id => 'chrome-extension://' + id + '/popup.html';
 async function openPopup(page, id) {
   await page.bringToFront();
+  await page.waitForFunction(() => document.hasFocus(), { timeout: 5000 });
   osKey('ctrl+shift+y');
   const target = await until(async () => {
     const { targetInfos } = await cdp('Target.getTargets');
@@ -94,6 +95,10 @@ async function attempt(page, id, url) {
   await click(popup, save);
   const s = await until(() => evaluate(popup, `Array.from(document.querySelectorAll(${JSON.stringify(statusSelector)})).find(x => x.closest('section').querySelector('input[type=checkbox]'))?.textContent?.trim()`), 'Trusted click did not produce a capture status.');
   osKey('Escape');
+  await until(async () => {
+    const {targetInfos} = await cdp('Target.getTargets');
+    return !targetInfos.some(t => t.url === popupUrl(id));
+  }, 'Native popup did not close; refusing to reuse its capture context.');
   return s;
 }
 
@@ -148,8 +153,18 @@ try {
   const page = await context.newPage();
   const accepted = await attempt(page,id,simpleUrl + '/article');
   assert.equal(accepted,'Screenshot saved in this browser.','Unexpected real toolbar result on the allowed synthetic article');
-  const refused = await attempt(page,id,simpleUrl + '/login');
-  assert.match(refused,/not saved|permitted tab|cannot be saved/i,'Synthetic login must be refused');
+  // A refused focus precondition is not proof of the sensitive-page policy.
+  // Give the Linux window manager one fresh native popup if startup focus was late.
+  // Both attempts remain fail-closed; a saved image or any other result fails immediately.
+  const login = await context.newPage();
+  const noTab = 'No eligible tab was found. Keep a normal web page focused and reopen Earlier from the toolbar.';
+  let refused = await attempt(login,id,simpleUrl + '/login');
+  if (refused === noTab) {
+    console.log('Native popup focus precondition failed once on login; retrying with a fresh action popup.');
+    refused = await attempt(login,id,simpleUrl + '/login');
+  }
+  assert.equal(refused,'Screenshot was not saved. Reopen on a permitted tab and try again.',
+    'Synthetic login must reach policy denial, not merely fail the focus precondition');
   await sleep(1800);
   await setup.reload();
   await setup.locator('button.card').first().click();

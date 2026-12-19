@@ -67,7 +67,11 @@ export function createRawCdpTransport(writer,reader) {
     const id=++seq;
     const frame=Buffer.from(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})})+'\0');
     assert(frame.length<=frameLimit,'Raw CDP message exceeds fixture bound');
-    const result=wait(pending,{id,method},8000,'Raw CDP '+method);
+    // A cold signed browser can take longer to serve its first CDP reply on a
+    // busy hosted runner. Give only startup identity retrieval more slack:
+    // no prompt interaction has occurred, and all identity assertions follow.
+    const budget=method==='Browser.getVersion'?18000:8000;
+    const result=wait(pending,{id,method},budget,'Raw CDP '+method);
     writer.write(frame);
     return result;
   }

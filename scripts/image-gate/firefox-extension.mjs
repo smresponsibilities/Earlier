@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 import { verifyFirefoxReel } from './firefox-reel.mjs';
 import { createFixture } from '../smoke/windows-fixture-server.mjs';
 import { fileURLToPath } from 'node:url';
@@ -18,14 +18,6 @@ if(native){
 }
 
 let path=fileURLToPath(new URL('../../apps/extension/.output/firefox-mv3/',import.meta.url));
-if(process.env.EARLIER_FIREFOX_TRACE_BUILD){
-  assert(!native&&process.env.GITHUB_ACTIONS==='true'&&process.platform==='linux'&&process.env.RUNNER_TEMP,
-    'Diagnostic bundle is permitted only on the disposable Linux fixture');
-  const scratch=await realpath(process.env.RUNNER_TEMP);
-  path=await realpath(process.env.EARLIER_FIREFOX_TRACE_BUILD);
-  assert(/^earlier-firefox-trace\.[a-zA-Z0-9]+\/apps\/extension\/\.output\/firefox-mv3$/.test(relative(scratch,path)),
-    'Diagnostic Firefox package must come from the scoped runner-temp archive');
-}
 const addonId='earlier@shivammahajan.com';
 const uuid='ef020455-4501-47d0-97e5-ba6189d6f498';
 const profile=await mkdtemp(join(tmpdir(),'earlier-t05-firefox-'));

@@ -23,7 +23,7 @@ function fixture(action) {
         return {keys,files};
       }
       const noon=new Date(); noon.setHours(12,0,0,0); noon.setDate(noon.getDate()-1);
-      const ts=+noon, day=[noon.getFullYear(),String(noon.getMonth()+1).padStart(2,'0'),String(noon.getDate()).padStart(2,'0')], width=320, height=192;
+      const ts=+noon, day=[noon.getFullYear(),String(noon.getMonth()+1).padStart(2,'0'),String(noon.getDate()).padStart(2,'0')].join('-'), width=320, height=192;
       const canvas=new OffscreenCanvas(width,height);
       const draw=canvas.getContext('2d');
       const frames=[];
@@ -110,8 +110,8 @@ export async function verifyFirefoxReel({command, context, rewind, downloads, wh
       const [year,month,day]=expected.split('-').map(Number);
       const lower=+new Date(year,month-1,day),upper=+new Date(year,month-1,day+1);
       const index=db.transaction('frames').objectStore('frames').index('by_day_ts');
-      const ranged=await read(index.getAll(IDBKeyRange.bound([first.day,lower],[first.day,upper],false,true)));
-      return {rows:items.length,rangeRows:ranged.length,fixtureOriginOnly:items.every(x=>x.url==='https://fixture.test/'),
+      const ranged=await read(index.getAll(IDBKeyRange.bound([expected,lower],[expected,upper],false,true)));
+      return {rows:items.length,rangeRows:ranged.length,storedKeysMatch:items.every(x=>typeof x.day==='string'&&x.day===expected),fixtureOriginOnly:items.every(x=>x.url==='https://fixture.test/'),
         selectedMatches:picker.value===expected, optionMatches:[...picker.options].filter(o=>o.value===expected).length,
         emptySearch:document.querySelector('input[type=search]')?.value==='',
         pinnedFilter:document.querySelector('.toolbar input[type=checkbox]')?.checked??null,
@@ -122,6 +122,7 @@ export async function verifyFirefoxReel({command, context, rewind, downloads, wh
   const {fixtureDay,...diagnostic}=dayFacts;
   console.log(JSON.stringify({firefoxOverviewDay:diagnostic}));
   assert.equal(dayFacts.rows,3);
+  assert.equal(dayFacts.storedKeysMatch,true,'Firefox fixture must use the exact string civil-day key the application reads');
   assert.equal(dayFacts.rangeRows,3,'Firefox by-day index cannot read all committed fixture rows');
   assert.equal(dayFacts.fixtureOriginOnly,true);
   assert.equal(dayFacts.optionMatches,1,'Firefox Overview does not offer the exact seeded civil day');
@@ -145,8 +146,6 @@ export async function verifyFirefoxReel({command, context, rewind, downloads, wh
       noSavedMoments:document.body.textContent.includes('No saved moments yet.'),
       noMatches:document.body.textContent.includes('No matching segments.'),
       visible:document.visibilityState==='visible',
-      storageTrace:globalThis.__earlierCiStorageTrace??null,
-      renderTrace:globalThis.__earlierCiRenderTrace??null,
     })`);
     console.error(JSON.stringify({firefoxOverviewDiagnostic:facts}));
     throw error;

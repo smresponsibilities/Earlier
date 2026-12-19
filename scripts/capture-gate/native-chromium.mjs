@@ -35,7 +35,10 @@ async function popupShot(popup,name) {
   await cdp('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme}]},popup);
   assert.equal(await evaluate(popup,'matchMedia("(prefers-color-scheme: dark)").matches'),theme === 'dark');
   await evaluate(popup,'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+  // The native OS popup fades in separately from CSS and Svelte painting.
+  await sleep(250);
   assert.equal(await evaluate(popup,'document.hasFocus() && document.visibilityState === "visible"'),true);
+  assert.equal(await evaluate(popup,'document.body.getBoundingClientRect().width'),360,'Native action width must stay at 360 CSS px');
   desktopShot(name);
 }
 let context;

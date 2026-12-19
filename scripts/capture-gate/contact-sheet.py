@@ -18,6 +18,10 @@ for column, theme in enumerate(("light", "dark")):
         pen.text((x, y), label.upper(), fill="#F0783C")
         with Image.open(root / theme / (label + ".png")) as source:
             product = source.convert("RGB")
+            if label.startswith(("01-", "02-")):
+                # The originals preserve the whole test display. The sheet
+                # zooms the pinned toolbar region so the 360 px UI is legible.
+                product = product.crop((820, 36, 1330, 735))
             product.thumbnail((690, 495), Image.Resampling.LANCZOS)
             canvas.paste(product, (x, y + 20))
 canvas.save(root / "earlier-contact-sheet.png", optimize=True)

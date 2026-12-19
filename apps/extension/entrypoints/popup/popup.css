@@ -1,14 +1,15 @@
 :root { font: 13px/1.48 var(--ui); }
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { inline-size: 360px; max-inline-size: 100vw; margin: 0; padding: 14px; }
+html, body { inline-size: 360px; min-inline-size: 360px; }
+body { margin: 0; padding: 14px; }
 .earlier-popup p, .earlier-popup h1, .earlier-popup h2 { margin: 0; }
 .popup-header { display: flex; align-items: center; gap: 10px; margin-bottom: 13px; }
 .popup-mark { display: flex; flex: 0 0 32px; }
 .popup-mark svg { border-radius: 5px; }
 .popup-eyebrow, .capture-kicker { color: var(--ink-muted); font-size: .68rem; font-weight: 750; letter-spacing: .12em; }
 .earlier-popup h1 { font: 700 1.75rem/.98 var(--display); letter-spacing: -.035em; }
-.popup-overview { margin-inline-start: auto; padding: 5px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--ink); text-decoration: none; font-weight: 630; }
+.popup-overview { margin-inline-start: auto; padding: 5px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--ink); text-decoration: none; font-weight: 630; white-space: nowrap; }
 .popup-overview:hover { background: var(--surface-subtle); }
 .popup-context { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; border-block: 1px solid var(--border); padding: 8px 0; margin-bottom: 12px; }
 .popup-context p { overflow-wrap: anywhere; }

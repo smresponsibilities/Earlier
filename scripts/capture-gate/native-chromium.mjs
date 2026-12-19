@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, cp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,8 +13,7 @@ const extension = join(scratch, 'extension');
 const profile = join(scratch, 'profile');
 const server = createFixture();
 const statusSelector = 'section:has(h2) [role="status"]';
-let processHandle;
-let browser;
+let context;
 let ws;
 let sequence = 0;
 const pending = new Map();
@@ -99,19 +98,17 @@ try {
   await writeFile(manifestPath, JSON.stringify(manifest));
   await new Promise((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); });
   const simpleUrl = 'http://127.0.0.1:' + server.address().port;
-  processHandle = spawn(chromium.executablePath(), [
-    '--user-data-dir=' + profile, '--remote-debugging-port=0', '--no-first-run',
-    '--no-default-browser-check','--disable-background-networking','--no-sandbox','--disable-dev-shm-usage',
-    '--disable-extensions-except=' + extension,'--load-extension=' + extension,'about:blank',
-  ], {stdio:['ignore','ignore','inherit']});
+  context = await chromium.launchPersistentContext(profile, {
+    headless:false,
+    channel:'chromium',
+    args:['--remote-debugging-port=0','--disable-extensions-except=' + extension,'--load-extension=' + extension],
+  });
   const address = await until(async () => {
-    if (processHandle.exitCode !== null) throw new Error('Chromium exited early: ' + processHandle.exitCode);
     try {
       const [port, path] = (await readFile(join(profile,'DevToolsActivePort'),'utf8')).trim().split('\n');
       return path && 'ws://127.0.0.1:' + port + path;
     } catch { return null; }
-  }, 'Headed Chromium did not start.');
-  browser = await chromium.connectOverCDP(address);
+  }, 'Headed Playwright Chromium did not publish its native-target debugging port.');
   ws = new WebSocket(address);
   await new Promise((resolve,reject) => {
     ws.addEventListener('open',resolve,{once:true});
@@ -125,7 +122,6 @@ try {
     callback(message);
   });
 
-  const context = browser.contexts()[0];
   const worker = context.serviceWorkers().find(w => w.url().startsWith('chrome-extension://')) ??
     await context.waitForEvent('serviceworker', {predicate:w => w.url().startsWith('chrome-extension://'),timeout:12000});
   const id = new URL(worker.url()).hostname;
@@ -159,14 +155,7 @@ try {
   console.log(JSON.stringify({nativeChromeAction:'keyboard-shortcut',playwright:true,durableRows:count,sensitiveDenied:true,physicalWindows:false}));
 } finally {
   ws?.close();
-  await browser?.close().catch(() => {});
-  if (processHandle && processHandle.exitCode === null) {
-    await new Promise(resolve => {
-      const timer = setTimeout(() => { processHandle.kill('SIGKILL'); resolve(); },2000);
-      processHandle.once('exit', () => { clearTimeout(timer); resolve(); });
-      processHandle.kill();
-    });
-  }
+  await context?.close().catch(() => {});
   if (server.listening) {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

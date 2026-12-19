@@ -3,7 +3,8 @@ param(
   [Parameter(Mandatory)][string]$ExpectedFile,
   [Parameter(Mandatory)][ValidateRange(1,2147483647)][int]$ExpectedPid,
   [Parameter(Mandatory)][ValidateSet('Edge','Chrome')][string]$Browser,
-  [switch]$WaitForReadySignal
+  [switch]$WaitForReadySignal,
+  [switch]$ObserveOnlyEdgeBrowserFlyout
 )
 $ErrorActionPreference = 'Stop'
 trap {
@@ -864,7 +865,7 @@ do {
     Write-NativeResult @{nativeSaveAs=$false;code='auto-saved';flyoutFilename=$filenameSeen;flyoutSaveAs=$saveAsButtonSeen;signedForeground=((Get-WindowProcess $dialog) -eq $ownerPid)}
     exit 1
   }
-  if (-not $usedBrowserFlyout -and $Browser -ceq 'Edge' -and (Get-WindowProcess $dialog) -eq $ownerPid -and
+  if (-not $ObserveOnlyEdgeBrowserFlyout -and -not $usedBrowserFlyout -and $Browser -ceq 'Edge' -and (Get-WindowProcess $dialog) -eq $ownerPid -and
       $edgeScan.ElapsedMilliseconds -ge 250 -and -not $script:edgeHandoff.ambiguous) {
     $edgeScan.Restart()
     $action=if($edgeMore){Get-EdgeMenuSaveAction $edgeMore $edgeMenuBefore $parent $ownerPid $ExpectedFile}

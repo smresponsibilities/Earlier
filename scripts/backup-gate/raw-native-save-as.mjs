@@ -31,6 +31,7 @@ let browser,page,phase='profile',version;
 const noSettings=()=>({promptPref:null,settingsPageReached:false,settingsPrivateAvailable:false,allowlistedPrefs:{}});
 let settings=noSettings();
 let inputProof=null,exportEvidence=null,exportStatus='other';
+let edgeHub={state:'not-attempted',targetType:null,exactTargetCount:0,preExistingExact:false,oneFixtureRow:false,oneSaveAs:false,focused:false,enterSent:false};
 let code='fixture-failed';
 
 function invoke(page,fn,...args) {
@@ -152,6 +153,129 @@ async function observeSettings() {
   }catch{return noSettings();}
   finally{await p?.close().catch(()=>{});}
 }
+const hubUrls=new Set(['edge://downloads/hub','edge://downloads/hub/']);
+const hubTypes=new Set(['browser_ui','other','webview','page']);
+async function visibleHubTargets() {
+  const out=await browser.send('Target.getTargets',{filter:[{type:'browser',exclude:true},{}]});
+  return (out.targetInfos??[]).filter(t=>hubUrls.has(t.url)&&hubTypes.has(t.type)&&typeof t.targetId==='string');
+}
+function locateHubControl(filename,arm) {
+  const r={state:'internal-document-not-verified',oneFixtureRow:false,oneSaveAs:false,focused:false};
+  if(window!==window.top||!['edge://downloads/hub','edge://downloads/hub/'].includes(location.href))return r;
+  r.state='target-not-visible';
+  if(document.visibilityState!=='visible')return r;
+  const whole=new RegExp('(?:^|[^\\p{L}\\p{N}_.-])'+filename.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g,'\\$&')+'(?:$|[^\\p{L}\\p{N}_.-])','iu');
+  const visible=el=>el.getClientRects().length>0&&el.checkVisibility({visibilityProperty:true,opacityProperty:true});
+  const parent=el=>el.parentElement??el.getRootNode()?.host??null;
+  const row=el=>['li','tr','downloads-item','edge-downloads-item','download-item','downloads-history-item'].includes(el.localName)||
+    ['row','listitem'].includes(el.getAttribute('role'))||/^edge-.*download.*item$/.test(el.localName);
+  const walk=(start,limit,visit)=>{
+    const roots=[start];let count=0;
+    while(roots.length){
+      const root=roots.shift(),w=document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT);
+      for(let e=root.nodeType===Node.ELEMENT_NODE?root:w.nextNode();e;e=w.nextNode()){
+        if(++count>limit)return false;
+        if(e.shadowRoot){if(roots.length>=32)return false;roots.push(e.shadowRoot);}
+        visit(e);
+      }
+    }
+    return true;
+  };
+  const rows=new Set();
+  if(!walk(document,1800,e=>{
+    if(!visible(e))return;
+    const text=[e.getAttribute('aria-label'),e.getAttribute('title'),...Array.from(e.childNodes).slice(0,12)
+      .filter(n=>n.nodeType===Node.TEXT_NODE).map(n=>n.nodeValue)];
+    if(!text.some(t=>typeof t==='string'&&whole.test(t.slice(0,512))))return;
+    for(let p=e,d=0;p&&d<8;p=parent(p),d++){
+      if(row(p)){rows.add(p);break;}
+      if(['body','html','main','ul','ol'].includes(p.localName)||['tree','grid','table','list'].includes(p.getAttribute('role')))break;
+    }
+  })){r.state='scan-capped';return r;}
+  r.oneFixtureRow=rows.size===1;
+  if(!r.oneFixtureRow){r.state='fixture-row-not-unique';return r;}
+  const only=rows.values().next().value;
+  const actions=new Set();
+  if(!walk(only,160,e=>{
+    if(!e.matches('button,[role=button],[role=menuitem],cr-button,fluent-button')||
+       e.disabled||e.getAttribute('aria-disabled')==='true'||!visible(e))return;
+    let onRow=false;
+    for(let p=e,d=0;p&&d<12;p=parent(p),d++){
+      if(p===only){onRow=true;break;}
+      if(row(p))break;
+    }
+    if(!onRow)return;
+    const name=(e.getAttribute('aria-label')||e.getAttribute('title')||e.textContent||'').trim();
+    if(/^Save as(?![\p{L}\p{N}_])/iu.test(name))actions.add(e);
+  })){r.state='scan-capped';return r;}
+  r.oneSaveAs=actions.size===1;
+  if(!r.oneSaveAs){r.state='save-as-not-unique';return r;}
+  const button=actions.values().next().value;
+  if(arm){
+    globalThis.earlierVerifiedEdgeHubAction={button,row:only};
+    button.focus({preventScroll:true});
+  }
+  const previous=globalThis.earlierVerifiedEdgeHubAction;
+  let active=document.activeElement;
+  while(active?.shadowRoot?.activeElement)active=active.shadowRoot.activeElement;
+  r.focused=previous?.button===button&&previous.row===only&&active===button&&document.hasFocus()&&document.visibilityState==='visible';
+  r.state=r.focused?'exact-control-focused':'save-as-focus-not-verified';
+  return r;
+}
+async function driveEdgeHub(before,isHelperActive) {
+  if(!before){edgeHub.state='target-discovery-unsupported';return;}
+  edgeHub.preExistingExact=before.length>0;
+  if(edgeHub.preExistingExact){edgeHub.state='preexisting-hub-target';return;}
+  let sessionId,targetId;
+  try{
+    const until=Date.now()+5000;
+    while(isHelperActive()&&Date.now()<until){
+      const hits=await visibleHubTargets();
+      edgeHub.exactTargetCount=Math.min(8,hits.length);
+      if(hits.length>1){edgeHub.state='ambiguous-hub-target';return;}
+      if(!hits.length){edgeHub.state='hub-target-not-observed';await delay(120);continue;}
+      const exportSeen=await invoke(page,()=>globalThis.earlierNativeBackupExport??null).catch(()=>null);
+      if(exportSeen?.count!==1||exportSeen?.trusted!==true||exportSeen?.active!==true){
+        edgeHub.state='trusted-export-not-observed';await delay(120);continue;
+      }
+      const [target]=hits;
+      edgeHub.targetType=target.type;
+      if(targetId&&targetId!==target.targetId){edgeHub.state='hub-target-changed';return;}
+      if(!sessionId){
+        ({sessionId}=await browser.send('Target.attachToTarget',{targetId:target.targetId,flatten:true}));
+        targetId=target.targetId;
+      }
+      const {frameTree}=await browser.send('Page.getFrameTree',{},sessionId);
+      if(!hubUrls.has(frameTree?.frame?.url)||frameTree?.frame?.parentId){edgeHub.state='internal-document-not-verified';return;}
+      const sample=async arm=>{
+        const ret=await browser.send('Runtime.evaluate',{expression:'('+locateHubControl.toString()+')('+JSON.stringify(filename)+','+arm+')',returnByValue:true},sessionId);
+        if(ret.exceptionDetails||!ret.result?.value)throw new Error('Attested Hub evaluation failed');
+        return ret.result.value;
+      };
+      Object.assign(edgeHub,await sample(true));
+      if(edgeHub.state==='internal-document-not-verified')return;
+      if(!edgeHub.focused){await delay(120);continue;}
+      const newest=await visibleHubTargets();
+      if(newest.length!==1||newest[0].targetId!==targetId){edgeHub.state='hub-target-changed';return;}
+      Object.assign(edgeHub,await sample(false));
+      if(!edgeHub.focused||!edgeHub.oneFixtureRow||!edgeHub.oneSaveAs||!isHelperActive()){
+        edgeHub.state='save-as-focus-not-verified';return;
+      }
+      // Only the attested internal middle step uses CDP. Trusted Export and
+      // native dialog ownership/hold/confirmation still come from Windows.
+      edgeHub.state='enter-attempted';
+      const key={key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13};
+      await Promise.all([
+        browser.send('Input.dispatchKeyEvent',{...key,type:'rawKeyDown'},sessionId),
+        browser.send('Input.dispatchKeyEvent',{...key,type:'keyUp'},sessionId),
+      ]);
+      edgeHub.enterSent=true;
+      edgeHub.state='enter-sent';return;
+    }
+  }catch{edgeHub.state=edgeHub.state==='enter-attempted'?'enter-transport-failed':'hub-inspection-unsupported';}
+  finally{if(sessionId)await browser.send('Target.detachFromTarget',{sessionId}).catch(()=>{});}
+}
+
 async function observeDownload() {
   let p;
   const missing={downloadsPageReached:false,downloadManagerPresent:false,expectedDownloadPresent:false,expectedDownloadState:'unavailable',
@@ -378,7 +502,7 @@ try{
   const helper=spawn('pwsh.exe',['-STA','-NoProfile','-NonInteractive','-File',
     fileURLToPath(new URL('./windows-save-as.ps1',import.meta.url)),
     '-ExpectedBinary',launched.executablePath,'-ExpectedFile',nativeFile,'-ExpectedPid',String(launched.pid),
-    '-Browser',brand==='edge'?'Edge':'Chrome','-WaitForReadySignal'],
+    '-Browser',brand==='edge'?'Edge':'Chrome','-WaitForReadySignal',...(brand==='edge'?['-ObserveOnlyEdgeBrowserFlyout']:[])],
   {windowsHide:true,stdio:['pipe','pipe','pipe']});
   let stdout='',timeout=false;
   const readySignal='EARLIER_NATIVE_SAVE_AS_READY';
@@ -391,7 +515,7 @@ try{
     helper.once('close',status=>resolve({status,error:timeout}));
   });
   const deadline=setTimeout(()=>{timeout=true;helper.kill();},45000);
-  let child;
+  let child,hubTask;
   try{
     await until(()=>stdout.split(/\r?\n/).includes(readySignal)||helper.exitCode!==null,'Native helper did not arm',10000);
     assert(stdout.split(/\r?\n/).includes(readySignal)&&helper.exitCode===null,'Native helper exited before readiness');
@@ -412,8 +536,11 @@ try{
       await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
       return location.href===overview&&document.activeElement===button&&document.hasFocus()&&document.visibilityState==='visible';
     },overview),'Exact Export button did not hold focus after Windows helper startup');
+    const before=brand==='edge'?await visibleHubTargets().catch(()=>null):null;
     helper.stdin.end('ARM_EARLIER_EXPORT\n');
+    if(brand==='edge')hubTask=driveEdgeHub(before,()=>helper.exitCode===null&&helper.signalCode===null&&!timeout);
     child=await finished;
+    await hubTask;
   } finally {
     clearTimeout(deadline);
     if(helper.exitCode===null&&helper.signalCode===null)helper.kill();
@@ -462,7 +589,7 @@ try{
     negativePolicy:true,cancelUnchanged:true,exportStatus,keyboardExport:true,backupRoundtrip:true,delayedMs:inputProof.heldMs,nativeSaveAs:true,
     dialogOwnership:inputProof.dialogOwnership,dialogPidRole:inputProof.dialogPidRole,dialogSubType:inputProof.dialogSubType,
     brokerValidated:inputProof.brokerValidated,browserFlyout:inputProof.browserFlyout,
-    edgeHandoff:inputProof.edgeHandoff,physicalWindows:false};
+    edgeHandoff:inputProof.edgeHandoff,edgeHub,physicalWindows:false};
   phase='receipt';
   await writeReceipt('',receipt);
   console.log(JSON.stringify(receipt));
@@ -475,7 +602,7 @@ try{
       :phase==='trusted-export-handoff'?code:'fixture-failed';
   const download=nativeStage&&browser?await observeDownload():null;
   const diagnostic={status:'FAIL',testedSha,transport:'raw-cdp',browser:brand,version,phase,code:classified,
-    expectedFixtureFileExists:actualFile,exportEvidence,exportStatus,settings,inputProof,nativeHelperCode:inputProof?code:null,download,nativeSaveAs:false,physicalWindows:false};
+    expectedFixtureFileExists:actualFile,exportEvidence,exportStatus,settings,inputProof,nativeHelperCode:inputProof?code:null,download,edgeHub,nativeSaveAs:false,physicalWindows:false};
   await writeReceipt('-diagnostic',diagnostic);
   console.error(JSON.stringify(diagnostic));
   process.exitCode=1;

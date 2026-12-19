@@ -10,6 +10,7 @@ using System;
 using System.Runtime.InteropServices;
 public static class EarlierHistoryInput {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h,uint flags);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumCallback cb, IntPtr ignored);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
   delegate bool EnumCallback(IntPtr hwnd, IntPtr ignored);
@@ -90,12 +91,91 @@ function Get-PromptCandidate($root) {
   }
   return $null
 }
+function Find-EdgePanel($main) {
+  $hits=[Collections.Generic.List[object]]::new()
+  $ui=[System.Windows.Automation.TreeWalker]::ControlViewWalker
+  $all=@([EarlierHistoryInput]::VisibleOwned([uint32]$ExpectedPid))
+  foreach($h in $all) {
+    if (-not $h -or ($h -ne $main -and [EarlierHistoryInput]::GetAncestor($h,3) -ne $main)) { continue }
+    $root=$element::FromHandle($h)
+    if(-not $root) {continue}
+    $seen=[Collections.Generic.Queue[object]]::new()
+    $seen.Enqueue($root)
+    $regions=@{}
+    $n=0
+    while($seen.Count -and $n -lt 200) {
+      $item=$seen.Dequeue();$n++
+      try {
+        $state=$item.Current
+        if($state.ProcessId -ne $ExpectedPid -or $state.ControlType -eq [System.Windows.Automation.ControlType]::Document){continue}
+        if(-not $state.IsOffscreen){
+          $name=[string]$state.Name
+          $kind=@()
+          if($state.ControlType -ne $buttonType -and $name -match '(?i)\bEarlier\b'){$kind+=@('title')}
+          if($state.ControlType -ne $buttonType -and $name -match '(?i)\bRead (?:and change )?your (?:browser|browsing) history\b'){$kind+=@('warning')}
+          if($state.ControlType -eq $buttonType -and $state.IsEnabled){
+            if($name -ceq 'Allow'){$kind+=@('Allow')}
+            if($name -in @('Deny','Not now')){$kind+=@('Deny')}
+          }
+          if($kind.Count){
+            $a=$item
+            for($d=0;$d -lt 10 -and $null -ne $a;$d++){
+              if($a.Current.ProcessId -ne $ExpectedPid -or $a.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document -or
+                  [System.Windows.Automation.Automation]::Compare($a,$root)){break}
+              $id=$a.GetRuntimeId() -join ':'
+              if(-not $regions.ContainsKey($id)){$regions[$id]=@{}}
+              foreach($k in $kind){
+                if(-not $regions[$id].ContainsKey($k)){$regions[$id][$k]=@{}}
+                $regions[$id][$k][($item.GetRuntimeId() -join ':')]=$item
+              }
+              $a=$walker.GetParent($a)
+            }
+          }
+        }
+        $child=$ui.GetFirstChild($item);$sibling=0
+        while($null -ne $child -and $seen.Count -lt 200 -and $sibling -lt 50){
+          $seen.Enqueue($child);$sibling++;$child=$ui.GetNextSibling($child)
+        }
+      } catch [System.Windows.Automation.ElementNotAvailableException] {continue}
+    }
+    if($seen.Count){continue}
+    foreach($panel in $regions.Values){
+      if($panel.Count -ne 4 -or $panel['title'].Count -ne 1 -or $panel['warning'].Count -ne 1 -or
+          $panel['Allow'].Count -ne 1 -or $panel['Deny'].Count -ne 1){continue}
+      $allow=@($panel['Allow'].Values)[0];$deny=@($panel['Deny'].Values)[0]
+      if([System.Windows.Automation.Automation]::Compare($allow,$deny)){continue}
+      # Re-attest Raw View ancestry to this exact signed foreground or owned
+      # HWND. A node inside a web document can never qualify.
+      $bound=$true
+      foreach($candidate in @($allow,$deny,@($panel['title'].Values)[0],@($panel['warning'].Values)[0])){
+        $entry=$candidate;$verified=$false
+        for($depth=0;$depth -lt 24 -and $null -ne $entry;$depth++){
+          if($entry.Current.ProcessId -ne $ExpectedPid -or $entry.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document){break}
+          if([System.Windows.Automation.Automation]::Compare($entry,$root)){$verified=$true;break}
+          $entry=$walker.GetParent($entry)
+        }
+        if(-not $verified){$bound=$false;break}
+      }
+      if(-not $bound){continue}
+      $different=@($hits | Where-Object {
+        [System.Windows.Automation.Automation]::Compare($_.Allow,$allow) -and
+          [System.Windows.Automation.Automation]::Compare($_.Deny,$deny)
+      }).Count -eq 0
+      if($different){$hits.Add(@{Allow=$allow;Deny=$deny;Handle=$h;kind='verified-edge-owned-panel'})}
+    }
+  }
+  if($hits.Count -eq 1){return $hits[0]}
+  return $null
+}
 $deadline = [DateTime]::UtcNow.AddSeconds(10)
 $prompt = $null
 do {
   if ((Get-ExactForeground) -ne $hwnd) { throw 'history-input:prompt-foreground-changed' }
   $root = $element::FromHandle($hwnd)
-  try { $prompt = Get-PromptCandidate $root } catch [System.Windows.Automation.ElementNotAvailableException] {}
+  try {
+    $prompt = Get-PromptCandidate $root
+    if ($null -eq $prompt -and $isEdge) { $prompt=Find-EdgePanel $hwnd }
+  } catch [System.Windows.Automation.ElementNotAvailableException] {}
   if ($null -eq $prompt) { Start-Sleep -Milliseconds 120 }
 } while ($null -eq $prompt -and [DateTime]::UtcNow -lt $deadline)
 if ($null -eq $prompt) {
@@ -168,10 +248,19 @@ if ($null -eq $prompt) {
 $key = if ($Mode -eq 'grant') {'Allow'} else {'Deny'}
 $target = $prompt[$key]
 $target.SetFocus()
-$recheck = Get-PromptCandidate ($element::FromHandle($hwnd))
+$foregroundAfter=Get-ExactForeground
+if ($prompt.kind -eq 'verified-edge-owned-panel') {
+  if($foregroundAfter -ne $hwnd -and $foregroundAfter -ne $prompt.Handle) { throw 'history-input:prompt-foreground-changed' }
+  $recheck=Find-EdgePanel $hwnd
+} else {
+  $recheck = Get-PromptCandidate ($element::FromHandle($hwnd))
+}
 $focused = $element::FocusedElement
-if ((Get-ExactForeground) -ne $hwnd -or $null -eq $recheck -or $null -eq $focused -or
+if ((Get-ExactForeground) -ne $foregroundAfter -or $foregroundAfter -eq [IntPtr]::Zero -or
+    ($prompt.kind -ne 'verified-edge-owned-panel' -and $foregroundAfter -ne $hwnd) -or $null -eq $recheck -or $null -eq $focused -or
     -not $focused.Current.HasKeyboardFocus -or -not [System.Windows.Automation.Automation]::Compare($target,$focused) -or
     -not [System.Windows.Automation.Automation]::Compare($target,$recheck[$key])) { throw 'history-input:prompt-action-not-focused' }
 [Windows.Forms.SendKeys]::SendWait(' ')
-'{"nativeWarningAndTwoActions":true,"exactPromptActionFocused":true,"nativeDecisionKey":true}'
+@{nativeWarningAndTwoActions=$true;exactPromptActionFocused=$true;nativeDecisionKey=$true;promptBinding=$(
+  if($prompt.kind -eq 'verified-edge-owned-panel'){'verified-edge-owned-panel'}else{'exact-foreground-prompt'}
+)} | ConvertTo-Json -Compress

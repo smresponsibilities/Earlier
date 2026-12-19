@@ -24,6 +24,18 @@ public static class EarlierFirefoxHistoryEvidence {
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
   [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr mode);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumCallback cb, IntPtr ignored);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+  delegate bool EnumCallback(IntPtr hwnd, IntPtr ignored);
+  public static IntPtr[] VisibleOwned(IntPtr main,uint expected) {
+    var result=new System.Collections.Generic.List<IntPtr>();
+    EnumWindows((hwnd, ignored)=>{
+      uint pid; GetWindowThreadProcessId(hwnd,out pid);
+      if(pid==expected && (hwnd==main || GetAncestor(hwnd,3)==main) && IsWindowVisible(hwnd) && result.Count<8) result.Add(hwnd);
+      return true;
+    },IntPtr.Zero);
+    return result.ToArray();
+  }
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
 }
 '@
@@ -48,7 +60,7 @@ $exclude=@(
 )
 $labelKinds=@{'Earlier requests additional permissions'='title';'Access browsing history'='warning';'Allow'='allow';'Deny'='deny'}
 $result=[ordered]@{browserForeground=$false;browserProfileBound=$true;directLauncherOwner=($owner -eq $BrowserPid);
- titleSeen=$false;historyWarningSeen=$false;allowButtonSeen=$false;denyButtonSeen=$false;exactBoundPanel=$false;scanCapped=$false;nativeDecision=$false}
+ titleSeen=$false;historyWarningSeen=$false;allowButtonSeen=$false;denyButtonSeen=$false;ownedPanelSeen=$false;titleInAggregatedText=$false;historyInAggregatedText=$false;exactBoundPanel=$false;scanCapped=$false;nativeDecision=$false}
 # Fixture-only request gesture. BiDi cannot send pointer input to the
 # privileged extension renderer, and Firefox UIA did not expose its focused
 # renderer control. Obtain a Chromium-independent real mouse gesture using
@@ -92,15 +104,25 @@ do {
   }
   $result.browserForeground=$true
   try {
-    $root=[System.Windows.Automation.AutomationElement]::FromHandle($foreground)
+    $handles=@($foreground,$main)+@([EarlierFirefoxHistoryEvidence]::VisibleOwned($main,$owner))
+    $result.ownedPanelSeen=(@($handles | Select-Object -Unique).Count -gt 1)
+    $roots=@()
+    foreach($h in ($handles | Select-Object -Unique)){
+      if($h -ne [IntPtr]::Zero){$roots+=@([System.Windows.Automation.AutomationElement]::FromHandle($h))}
+    }
     $regions=@{}
     $todo=[Collections.Generic.Queue[object]]::new()
-    $todo.Enqueue($root)
+    foreach($root in $roots){if($root){$todo.Enqueue($root)}}
     $visited=0
     while ($todo.Count -gt 0 -and $visited -lt 384 -and [DateTime]::UtcNow -lt $deadline) {
       $node=$todo.Dequeue(); $visited++
       try {
         $state=$node.Current
+        if ($state.ProcessId -eq $owner -and -not $state.IsOffscreen -and $state.ControlType -ne [System.Windows.Automation.ControlType]::Document) {
+          $caption=([string]$state.Name).Trim()+' '+([string]$state.HelpText).Trim()
+          if ($caption -match 'Earlier\s+requests additional permissions') { $result.titleInAggregatedText=$true }
+          if ($caption -match 'Access browsing history') { $result.historyInAggregatedText=$true }
+        }
         if ($state.ProcessId -eq $owner -and -not $state.IsOffscreen -and $labelKinds.ContainsKey($state.Name)) {
           $kind=$labelKinds[$state.Name]
           if (($kind -ne 'allow' -and $kind -ne 'deny') -or ($state.IsEnabled -and $state.ControlType -eq $button)) {
@@ -132,6 +154,25 @@ do {
       } catch [System.Windows.Automation.ElementNotAvailableException] { continue }
     }
     if ($todo.Count -gt 0) { $result.scanCapped=$true }
+    # Exact Name lookups can expose UIA virtual nodes omitted by ControlView.
+    # Count them for diagnosis only; a disconnected hit cannot satisfy attestation.
+    foreach($root in $roots){
+      if(-not $root){continue}
+      foreach($caption in @('Earlier requests additional permissions','Access browsing history')){
+        $condition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$caption)
+        foreach($entry in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)){
+          if($entry.Current.ProcessId -ne $owner -or $entry.Current.IsOffscreen){continue}
+          $parent=$entry; $isChrome=$false
+          for($i=0;$i -lt 20 -and $null -ne $parent;$i++){
+            if($parent.Current.ProcessId -ne $owner -or $parent.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document){break}
+            if([System.Windows.Automation.Automation]::Compare($parent,$root)){$isChrome=$true;break}
+            $parent=$raw.GetParent($parent)
+          }
+          if($isChrome -and $caption -ceq 'Earlier requests additional permissions'){$result.titleSeen=$true}
+          if($isChrome -and $caption -ceq 'Access browsing history'){$result.historyWarningSeen=$true}
+        }
+      }
+    }
     if ([EarlierFirefoxHistoryEvidence]::GetForegroundWindow() -eq $foreground) {
       foreach ($group in $regions.Values) {
         if ($group.Count -eq 4 -and @($group.Values | Where-Object { $_.Count -ne 1 }).Count -eq 0) {

@@ -210,6 +210,8 @@ try{
     throw error;
   }
   note.nativePrompt=decision.nativeWarningAndTwoActions===true;
+  assert(['verified-edge-owned-panel','exact-foreground-prompt'].includes(decision.promptBinding));
+  note.promptBinding=decision.promptBinding;
   note.exactPromptActionFocused=decision.exactPromptActionFocused===true;
   note.nativeDecision=decision.nativeDecisionKey===true;
   assert(note.nativePrompt&&note.exactPromptActionFocused&&note.nativeDecision);

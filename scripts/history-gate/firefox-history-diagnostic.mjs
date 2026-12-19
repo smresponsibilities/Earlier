@@ -37,7 +37,7 @@ export async function diagnoseFirefoxHistory({setup,evalIn,poll,child,executable
     note.trustedRequestClicks=counts.trusted;note.activeRequestClicks=counts.active;
     assert.equal(counts.trusted,1);assert.equal(counts.active,1);
     for(const key of ['browserForeground','browserProfileBound','directLauncherOwner','titleSeen','historyWarningSeen',
-      'allowButtonSeen','denyButtonSeen','exactBoundPanel','scanCapped']) note[key]=evidence[key]===true;
+      'allowButtonSeen','denyButtonSeen','ownedPanelSeen','titleInAggregatedText','historyInAggregatedText','exactBoundPanel','scanCapped']) note[key]=evidence[key]===true;
     assert.equal(evidence.nativeDecision,false);
     note.permissionAfterObservation=await permission();
     assert.equal(note.permissionAfterObservation,false,'Read-only diagnostic changed permission');

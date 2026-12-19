@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { resolveActiveTab, type ActiveTab } from './active-tab';
+import { FOREGROUND_PERMISSION as permission } from '../../media/foreground-protocol';
 
 import { parseSessionReply, sameForegroundSessionTarget, type SessionReply } from './foreground-session-state';
 
@@ -24,7 +25,8 @@ export function mountForegroundSession(target: HTMLElement) {
   let scope: ActiveTab | null = null;
   let active: ActiveTab | null = null;
   let snapshot: SessionReply | null = null;
-  let operation: 'start' | 'stop' | null = null;
+  let operation: 'grant' | 'start' | 'stop' | null = null;
+  let granted: boolean | null = null;
   let notice = '';
   let generation = 0;
   let polling = false;
@@ -34,7 +36,8 @@ export function mountForegroundSession(target: HTMLElement) {
     const knownRunning = snapshot?.status === 'running';
     const canStop = operation === 'start' || knownRunning || snapshot?.status === 'starting' || snapshot?.status === 'stopping' || !snapshot;
     start.hidden = canStop;
-    start.disabled = !scope || !!operation;
+    start.disabled = !scope || !!operation || granted === null;
+    start.textContent = granted === true ? 'Start 10-minute tab session' : 'Allow tab capture';
     stop.hidden = !canStop;
     stop.disabled = operation === 'stop' || snapshot?.status === 'stopping';
     let message = notice || 'No eligible active tab.';
@@ -45,7 +48,7 @@ export function mountForegroundSession(target: HTMLElement) {
       message = 'Recording this tab · ' + snapshot.frames + ' / 30 frames · ' + time + ' left';
     } else if (operation === 'start' || snapshot?.status === 'starting') message = 'Starting session…';
     else if (!snapshot) message = notice || 'Could not verify session status.';
-    else if (scope && !notice) message = 'Session off';
+    else if (scope && !notice) message = granted === false ? 'Allow tab capture, then reopen Earlier and choose Start. Nothing records until you start.' : 'Session off';
     if (status.textContent !== message) status.textContent = message;
     const announcement = knownRunning ? 'Recording this tab.' : message;
     if (a11yStatus.textContent !== announcement) a11yStatus.textContent = announcement;
@@ -59,12 +62,13 @@ export function mountForegroundSession(target: HTMLElement) {
       const visible = document.visibilityState === 'visible' && document.hasFocus();
       const tab = visible ? await resolveActiveTab(true) : null;
       const focused = tab && document.visibilityState === 'visible' && document.hasFocus();
+      const permissionNow = await browser.permissions.contains(permission);
       const reply = parseSessionReply(await browser.runtime.sendMessage({kind:'foreground-session/status',
         ...(focused ? {tabId:tab.tabId,windowId:tab.windowId,popupFocused:true} : {}),
       }));
-      if (generation === current && !disposed && !operation) snapshot = reply;
+      if (generation === current && !disposed && !operation) { snapshot = reply; granted = permissionNow; }
     } catch {
-      if (generation === current && !disposed && !operation) snapshot = null;
+      if (generation === current && !disposed && !operation) { snapshot = null; granted = null; }
     } finally {
       polling = false;
       if (!disposed) render();
@@ -73,19 +77,34 @@ export function mountForegroundSession(target: HTMLElement) {
   start.addEventListener('click', event => {
     const actionPopup = browser.extension?.getViews?.({type:'popup'})?.some(view => view === window) === true;
     if (!event.isTrusted || !navigator.userActivation?.isActive || !actionPopup || start.disabled || !scope || operation || snapshot?.status !== 'off') return;
-    const intended = scope;
     const current = ++generation;
-    operation = 'start';
     notice = '';
-    // Keep request directly within the trusted click; no query or await before it.
-    const permission = (() => {
-      try { return browser.permissions.request({permissions:['tabCapture']}); }
-      catch { return Promise.resolve(false); }
-    })();
+    if (granted !== true) {
+      operation = 'grant';
+      // Browser consent commonly destroys the action popup. This handler can
+      // request a grant, never record. A fresh Start click is required even if
+      // the browser remembered consent and did not show another prompt.
+      try {
+        void browser.permissions.request(permission).then(allowed => {
+          if (current !== generation || disposed) return;
+          granted = allowed;
+          if (!allowed) notice = 'Permission not granted. Session remains off.';
+        }, () => {
+          if (current === generation && !disposed) notice = 'Permission not granted. Session remains off.';
+        }).finally(() => {
+          if (current === generation && !disposed) { operation = null; render(); void refresh(); }
+        });
+      } catch {
+        operation = null;
+        notice = 'Permission not granted. Session remains off.';
+      }
+      render();
+      return;
+    }
+    const intended = scope;
+    operation = 'start';
     render();
     void (async () => {
-      if (!await permission) { if (current === generation) notice = 'Permission not granted. Session remains off.'; return; }
-      if (current !== generation || disposed) return;
       const after = await resolveActiveTab(true);
       if (disposed || current !== generation || !sameForegroundSessionTarget(intended,after) ||
           !sameForegroundSessionTarget(intended,active) || !sameForegroundSessionTarget(intended,scope)) {

@@ -17,12 +17,15 @@ for(const browser of ['chrome','edge']) for(const scenario of ['deny','allow']){
   const x=rows[0];
   const common=rows.length===1&&x.status==='MEASURED'&&x.shortcutOnlyFixtureDiff&&x.zeroBeforeOwnerAction&&x.nonSyntheticNetworkBlocked&&
     /^[0-9a-f]{64}$/.test(x.packagePayloadSha256)&&x.nativeConsent?.nativeWarningAndTwoActions&&
-    x.nativeConsent?.exactPromptActionFocused&&x.nativeConsent?.nativeDecisionKey&&x.network?.extensionHttpAttempts===0&&
+    x.nativeConsent?.exactPromptActionFocused&&x.nativeConsent?.nativeDecisionKey&&
+    x.nativeConsentControl?.bindingEvidence?.click?.trusted===1&&x.nativeConsentControl?.bindingEvidence?.click?.active===1&&
+    x.network?.extensionHttpAttempts===0&&
     x.network?.attributeSyntheticExtensionRequest&&x.network?.proxyInterceptedNonFixture;
   const check=common&&(scenario==='deny'?
     x.denied?.rows===0&&x.denied?.permissionAbsent&&x.denied?.trackLive===false&&
     x.manualAfterDeny?.trustedNativePopup&&x.manualAfterDeny?.previewVisible&&x.manualAfterDeny?.rows===1&&
     x.manualAfterDeny?.originOnly&&x.manualAfterDeny?.permissionAbsent&&x.manualAfterDeny?.trackLive===false:
+    x.permissionBeforeFreshStart?.present&&x.permissionBeforeFreshStart?.zeroTracks&&x.permissionBeforeFreshStart?.rowsUnchanged&&
     x.positive?.rows>=2&&x.positive?.originOnly&&x.positive?.overviewPlayed&&x.positive?.blurStopped&&
     x.races?.length===15&&new Set(x.races.map(r=>r.kind)).size===5&&
     x.races.every(r=>r.stopAttested&&r.sampledBefore===r.sampledAfter&&r.protectedDurableRows===0)&&

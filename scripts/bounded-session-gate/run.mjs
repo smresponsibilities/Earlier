@@ -28,7 +28,7 @@ const phase=name=>{result.phase=name;console.log('Bounded session:',name);};
 let launched, observer, activeMonitor, networkAttempts=0, monitorFault=false, proxyHits=0;
 let origin, alternate, crossOrigin, sameTab, protectedTab, otherWindow, sawOffscreen=false;
 const stopWatchers=[], monitored=new Set(), observedKinds=new Set();
-const startLabel='Start 10-minute tab session',stopLabel='Stop session now';
+const grantLabel='Allow tab capture',startLabel='Start 10-minute tab session',stopLabel='Stop session now';
 function fixtureRequest(req,res){
   const raw=req.url??'';
   if(/^https?:\/\//i.test(raw)){proxyHits++;res.writeHead(502).end();return;}
@@ -240,31 +240,40 @@ const sessionStatus=page=>call(page,()=>chrome.runtime.sendMessage({kind:'foregr
 async function begin(parent,{decision='grant',requirePrompt=false}={}){
   const gatePhase=result.phase;
   phase(gatePhase+'-toolbar-open');
-  const popup=await openPopup(parent);
-  phase(gatePhase+'-start-os-key');
-  await uiClick(popup,startLabel,'#popup-foreground-session',true);
-  phase(gatePhase+'-native-consent');
+  let popup=await openPopup(parent);
   let proof=null;
-  if(!requirePrompt){
-    const remembered=await until(()=>sessionStatus(popup),s=>s?.status==='running'||s?.status==='starting','regrant-not-yet-resolved',1200).catch(()=>null);
-    if(remembered&&await permission())proof={rememberedAfterEarlierNativeGrant:true};
-  }
-  if(!proof){
-    proof=native(decision);
-    assert(proof?.nativeWarningAndTwoActions&&proof.exactPromptActionFocused&&proof.nativeDecisionKey,'browser-prompt-not-attested');
-  }
-  if(requirePrompt)result.nativeConsent=proof;
-  result.originalPopupSurvivedNativeDecision=(await popupTargets()).some(t=>t.targetId===popup.targetId);
-  if(decision==='deny'){
-    await until(()=>sessionText(popup),s=>typeof s==='string'&&s.includes('Permission not granted'),'denial-not-visible');
-    assert.equal(await permission(),false);
-  }else{
-    await until(()=>sessionText(popup),s=>typeof s==='string'&&s.includes('Recording this tab'),'actual-recording-not-visible');
-    assert.equal(await permission(),true);
-    await until(tracks,x=>x?.live===1&&x.audio===0,'one-real-video-and-zero-audio-not-observed');
-  }
-  phase(gatePhase);
-  return popup;
+  if(!await permission()){
+    const beforeGrant=await vault();
+    phase(gatePhase+'-permission-os-key');
+    await uiClick(popup,grantLabel,'#popup-foreground-session',true);
+    if(requirePrompt)result.nativeConsentControl=result.controlActivation;
+    phase(gatePhase+'-native-consent');
+    if(!requirePrompt&&await until(permission,Boolean,'remembered-permission-pending',1200).catch(()=>false)){
+      proof={rememberedAfterEarlierNativeGrant:true};
+    }else{
+      proof=native(decision);
+      assert(proof?.nativeWarningAndTwoActions&&proof.exactPromptActionFocused&&proof.nativeDecisionKey,'browser-prompt-not-attested');
+    }
+    if(requirePrompt)result.nativeConsent=proof;
+    const survived=(await popupTargets()).some(t=>t.targetId===popup.targetId);
+    if(requirePrompt)result.originalPopupSurvivedNativeDecision=survived;
+    await until(permission,p=>p===(decision==='grant'),'native-permission-result-not-observed');
+    assert.equal((await tracks()).live,0,'permission-alone-started-a-live-track');
+    stable(beforeGrant,await vault());
+    if(!survived)popup=await openPopup(parent);
+    if(decision==='deny'){
+      await until(()=>sessionText(popup),s=>typeof s==='string'&&(
+        s.includes('Permission not granted')||s.includes(grantLabel)),'denial-state-not-visible');
+      phase(gatePhase);return popup;
+    }
+    if(requirePrompt)result.permissionBeforeFreshStart={present:true,zeroTracks:true,rowsUnchanged:true};
+  }else assert(decision==='grant'&&!requirePrompt,'unexpected-existing-grant-for-native-decision');
+  phase(gatePhase+'-fresh-start-os-key');
+  await uiClick(popup,startLabel,'#popup-foreground-session',true);
+  await until(()=>sessionText(popup),s=>typeof s==='string'&&s.includes('Recording this tab'),'actual-recording-not-visible');
+  assert.equal(await permission(),true);
+  await until(tracks,x=>x?.live===1&&x.audio===0,'one-real-video-and-zero-audio-not-observed');
+  phase(gatePhase);return popup;
 }
 async function waitOff(){
   await until(async()=>({p:await permission(),tracks:await tracks()}),x=>x?.p===false&&x.tracks?.live===0,'offscreen-track-or-permission-not-cleared');

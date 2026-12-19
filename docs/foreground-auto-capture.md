@@ -7,7 +7,9 @@ does not grant it or start recording. Firefox stays manual-only.
 ## Boundaries
 
 - Manual Save remains a separate, deliberate action. A recording session
-  needs an explicit start and the Chromium permission prompt when access
+  requires a fresh explicit Start. First choose Allow tab capture and, if the
+  native prompt closes the popup, reopen Earlier. Granting permission alone
+  never records. Chromium shows the permission prompt when access
   has not already been granted. A browser remembering the permission does
   not remember consent to start recording. Restart requires a new explicit
   start; no automatic start, replay or resume. Stop is always available

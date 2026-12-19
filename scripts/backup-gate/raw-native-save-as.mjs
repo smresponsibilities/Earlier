@@ -56,11 +56,15 @@ function sanitizedInput(raw) {
   const kinds=new Set(['edge-window','chrome-window','browser-window','chromium-window','dialog-save-as','dialog-other','other','none']);
   const safeCount=value=>Number.isInteger(value)&&value>=0?Math.min(value,20):0;
   const depths=new Set(['not-seen','near-root','nested','deep']);
-  const buttonKinds=new Set(['save-as','save','open','keep','discard','cancel','show-in-folder','other']);
+  const buttonKinds=new Set(['save-as','save','open','keep','discard','cancel','show-in-folder','more-actions','more-options','ellipsis','other']);
+  const roles=new Set(['button','split-button','menu-item','pane','group','text','list-item','other']);
   const secondary=raw.edgeSecondaryUia;
   const windows=Array.isArray(secondary?.windows)?secondary.windows.filter(w=>w&&typeof w==='object').slice(0,8).map(w=>({
     ...Object.fromEntries(['rootAvailable','scanCapped','fixturePrefixSeen','fixturePrefixVisible','fixtureVisibleWithoutHwnd','saveAsPrefixVisible','saveAsVisibleEnabled','saveAsVisibleWithoutHwnd'].map(k=>[k,w[k]===true])),
     relevantDepth:depths.has(w.relevantDepth)?w.relevantDepth:'not-seen',
+    fixtureNeighborhoodButtons:Array.isArray(w.fixtureNeighborhoodButtons)?[...new Set(w.fixtureNeighborhoodButtons.filter(k=>buttonKinds.has(k)))].slice(0,12):[],
+    fixtureNeighborhoodRoles:Array.isArray(w.fixtureNeighborhoodRoles)?[...new Set(w.fixtureNeighborhoodRoles.filter(k=>roles.has(k)))].slice(0,8):[],
+    fixtureNeighborhoodVisited:safeCount(w.fixtureNeighborhoodVisited),
     buttonKinds:Array.isArray(w.buttonKinds)?[...new Set(w.buttonKinds.filter(k=>buttonKinds.has(k)))].slice(0,8):[],
   })):[];
   return {
@@ -69,7 +73,10 @@ function sanitizedInput(raw) {
     secondaryWindowHasFilenamePrefix:windows.some(w=>w.fixturePrefixSeen),
     secondaryWindowButtonBuckets:[...new Set(windows.flatMap(w=>w.buttonKinds))],
     browserChromeDepthHit:windows.some(w=>w.relevantDepth!=='not-seen'),
-    edgeHandoff:Object.fromEntries(['fixtureMatched','saveAsMatched','ambiguous','invoked','verifiedSecondaryRoot'].map(k=>[k,raw.edgeHandoff?.[k]===true])),
+    edgeHandoff:{
+      ...Object.fromEntries(['fixtureMatched','saveAsMatched','ambiguous','invoked','verifiedSecondaryRoot','directScanComplete','moreMatched','moreInvoked','menuOpened','menuSaveAsMatched'].map(k=>[k,raw.edgeHandoff?.[k]===true])),
+      route:['direct','fixture-menu'].includes(raw.edgeHandoff?.route)?raw.edgeHandoff.route:'none',
+    },
     nativeSaveAs:raw.nativeSaveAs===true,
     dialogOwnership:['same-process','verified-broker'].includes(raw.dialogOwnership)?raw.dialogOwnership:null,
     dialogPidRole:['browser-root','browser-utility'].includes(raw.dialogPidRole)?raw.dialogPidRole:null,
@@ -97,7 +104,7 @@ function sanitizedInput(raw) {
     })):[],
   };
 }
-const readInputCode=raw=>new Set(['auto-saved','dialog-not-observed','native-window-unavailable','native-input-failed','native-helper-error','invalid-native-arm-signal','export-gui-focus-not-verified','export-scancode-not-sent','foreground-owner-mismatch','foreground-changed-before-export','native-dialog-already-present','native-dialog-changed-during-hold','native-dialog-changed-before-confirm','auto-saved-during-hold','auto-saved-before-confirm','flyout-scancode-not-sent','dialog-scancode-not-sent','broker-attestation-failed','secondary-native-dialog-not-observed','edge-save-as-focus-not-verified','edge-save-as-foreground-not-owned']).has(raw?.code)
+const readInputCode=raw=>new Set(['auto-saved','dialog-not-observed','native-window-unavailable','native-input-failed','native-helper-error','invalid-native-arm-signal','export-gui-focus-not-verified','export-scancode-not-sent','foreground-owner-mismatch','foreground-changed-before-export','native-dialog-already-present','native-dialog-changed-during-hold','native-dialog-changed-before-confirm','auto-saved-during-hold','auto-saved-before-confirm','flyout-scancode-not-sent','dialog-scancode-not-sent','broker-attestation-failed','secondary-native-dialog-not-observed','edge-save-as-focus-not-verified','edge-save-as-foreground-not-owned','edge-exact-more-focus-not-verified','edge-exact-more-scancode-not-sent']).has(raw?.code)
   ?raw.code:'native-input-failed';
 
 async function observeSettings() {

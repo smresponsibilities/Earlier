@@ -90,17 +90,34 @@ async function click(session, expression) {
 
 const osKey = key => execFileSync('xdotool', ['key','--clearmodifiers',key], {timeout:3000});
 const popupUrl = id => 'chrome-extension://' + id + '/popup.html';
+async function popupTargets(id) {
+  return (await cdp('Target.getTargets')).targetInfos.filter(t => t.url === popupUrl(id));
+}
 async function openPopup(page, id) {
-  await page.bringToFront();
-  await page.waitForFunction(() => document.hasFocus(), { timeout: 5000 });
-  osKey('ctrl+shift+y');
-  const target = await until(async () => {
-    const { targetInfos } = await cdp('Target.getTargets');
-    return targetInfos.find(t => t.url === popupUrl(id));
-  }, 'Chrome action did not expose the native popup target; popup.html was not opened programmatically.');
-  const {sessionId} = await cdp('Target.attachToTarget', {targetId:target.targetId, flatten:true});
-  await until(() => evaluate(sessionId, "document.querySelector('.manual-save button') !== null && document.hasFocus() && document.visibilityState === 'visible'"), 'Real action popup did not mount with focus.');
-  return sessionId;
+  for (let opening = 0; opening < 3; opening++) {
+    await page.bringToFront();
+    await page.waitForFunction(() => document.hasFocus(), { timeout: 5000 });
+    osKey('ctrl+shift+y');
+    const target = await until(async () => (await popupTargets(id))[0],
+      'Chrome action did not expose the native popup target; popup.html was not opened programmatically.');
+    const {sessionId} = await cdp('Target.attachToTarget', {targetId:target.targetId, flatten:true});
+    await until(() => evaluate(sessionId, "document.querySelector('.manual-save button') !== null"),
+      'Real action popup did not mount.');
+    try {
+      await until(() => evaluate(sessionId, "document.hasFocus() && document.visibilityState === 'visible'"),
+        'The test display did not hand OS focus to the native popup.', 650);
+      return sessionId;
+    } catch (error) {
+      if (error.message !== 'The test display did not hand OS focus to the native popup.' || opening === 2) throw error;
+      // A retry is permitted only before the first trusted Save click. Do
+      // not emulate focus, replay a denied Save, or accept a focus failure
+      // as proof that login policy ran. Every actual Save runs only once.
+      console.log('Native test display did not focus the action before any Save. Reopening the real toolbar action.');
+      osKey('Escape');
+      await until(async () => !(await popupTargets(id)).length,'Unfocused popup did not close.');
+    }
+  }
+  throw new Error('No focused native popup.');
 }
 
 const save = "document.querySelector('.manual-save button')";

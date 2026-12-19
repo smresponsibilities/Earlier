@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,readFile,rm,stat,writeFile} from 'node:fs/promises';
-import {execFileSync} from 'node:child_process';
+import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -14,7 +14,7 @@ const build=mode==='chromium'?'chrome-mv3':'edge-mv3';
 const dist=fileURLToPath(new URL('../../apps/extension/.output/'+build+'/',import.meta.url));
 const profile = await mkdtemp(join(tmpdir(),'earlier-backup-smoke-'));
 const downloads=join(profile,'synthetic-downloads');
-let context;
+let context, nativeSession;
 try {
   let origin, version, executablePath;
   if(mode!=='chromium'){
@@ -22,7 +22,7 @@ try {
       const preferences=join(profile,'Default');
       await mkdir(preferences,{recursive:true});
       await mkdir(downloads,{recursive:true});
-      await writeFile(join(preferences,'Preferences'),JSON.stringify({download:{prompt_for_download:true,default_directory:downloads,directory_upgrade:true}}),{flag:'wx'});
+      await writeFile(join(preferences,'Preferences'),JSON.stringify({download:{prompt_for_download:true,default_directory:downloads,directory_upgrade:true},savefile:{default_directory:downloads}}),{flag:'wx'});
     }
     const result=await launchOfficialEdge(chromium,profile,dist,{native:nativeSaveAs});
     if(nativeSaveAs) assert(!result.blocked,result.blocked);
@@ -32,9 +32,9 @@ try {
     }else{
       ({context,origin,version,executablePath}=result);
       if(nativeSaveAs){
-        const nativeSession=await context.browser().newBrowserCDPSession();
-        try { await nativeSession.send('Browser.setDownloadBehavior',{behavior:'default'}); }
-        finally { await nativeSession.detach(); }
+        await verifyNativeDownloadPrompt(context);
+        nativeSession=await context.browser().newBrowserCDPSession();
+        await nativeSession.send('Browser.setDownloadBehavior',{behavior:'default'});
       }
     }
   }else{
@@ -46,7 +46,36 @@ try {
     version=context.browser()?.version();
   }
   if(context)await checkBackup(context,origin,version,executablePath);
-}finally{try { await context?.close(); } finally { await rm(profile,{recursive:true,force:true,maxRetries:4,retryDelay:250}); }}
+}finally{await nativeSession?.detach().catch(()=>{});try { await context?.close(); } finally { await rm(profile,{recursive:true,force:true,maxRetries:4,retryDelay:250}); }}
+
+async function verifyNativeDownloadPrompt(context) {
+  const settings=await context.newPage();
+  try {
+    await settings.goto('edge://settings/downloads',{waitUntil:'domcontentloaded'});
+    const label=/^(Ask me what to do with each download|Ask where to save each file before downloading)\.?$/i;
+    const toggles=settings.getByRole('switch',{name:label}).or(settings.getByRole('checkbox',{name:label}));
+    const locate=async()=>{
+      await toggles.first().waitFor({state:'visible',timeout:10000});
+      const visible=await toggles.all();
+      assert.equal(visible.length,1,'Exactly one signed Edge download prompt preference must be exposed');
+      return visible[0];
+    };
+    const state=toggle=>toggle.evaluate(node=>{
+      const roleState=node.getAttribute('aria-checked');
+      return roleState==='true'||roleState==='false'
+        ? roleState==='true'
+        : typeof node.checked==='boolean' ? node.checked : null;
+    });
+    const toggle=await locate();
+    const before=await state(toggle);
+    assert.notEqual(before,null,'Edge did not expose readable download prompt state');
+    if(!before) await toggle.click();
+    await settings.reload({waitUntil:'domcontentloaded'});
+    const after=await locate();
+    assert.equal(await state(after),true,'Edge download prompt setting did not persist');
+    console.log(JSON.stringify({phase:'native-download-settings',promptEnabledBefore:before,promptEnabledAfter:true}));
+  } finally { await settings.close(); }
+}
 
 async function checkBackup(context,origin,version,executablePath){
   const p=await context.newPage();
@@ -129,10 +158,23 @@ async function checkBackup(context,origin,version,executablePath){
     assert.equal(await exportButton.evaluate(node=>document.hasFocus()&&document.activeElement===node),true);
     // DOM focus is setup only. The PowerShell helper sends both real Windows keys,
     // checks the same native dialog before and after the delay, and then confirms.
-    const inputProof=JSON.parse(execFileSync('pwsh.exe',['-STA','-NoProfile','-File',
+    const nativeInput=spawnSync('pwsh.exe',['-STA','-NoProfile','-File',
       fileURLToPath(new URL('./windows-save-as.ps1',import.meta.url)),
       '-ExpectedBinary',executablePath,'-ExpectedFile',nativeFile],
-    {encoding:'utf8',timeout:35000,windowsHide:true}));
+    {encoding:'utf8',timeout:35000,windowsHide:true});
+    // Child errors can contain paths and classic console text. Only emit bounded,
+    // controlled evidence codes/booleans from the helper, never raw output.
+    const proofLine=(nativeInput.stdout??'').split(/\r?\n/).filter(line=>line.trim().startsWith('{')).at(-1);
+    let inputProof;
+    try { inputProof=JSON.parse(proofLine??'null'); } catch { /* invalid receipt fails below */ }
+    if(nativeInput.error||nativeInput.status!==0||!inputProof?.nativeSaveAs) {
+      const allowedCodes=new Set(['auto-saved','dialog-not-observed','native-window-unavailable','native-input-failed']);
+      const code=allowedCodes.has(inputProof?.code)?inputProof.code:'native-input-failed';
+      console.error(JSON.stringify({phase:'native-save-as',code,flyoutFilename:inputProof?.flyoutFilename===true,
+        flyoutSaveAs:inputProof?.flyoutSaveAs===true,signedForeground:inputProof?.signedForeground===true,
+        ownedNativeDialogSeen:inputProof?.ownedNativeDialogSeen===true}));
+      throw new Error('Native signed Edge Save As did not verify: '+code);
+    }
     delayedMs=inputProof.heldMs;
     assert(inputProof.nativeSaveAs&&delayedMs>2200,'Native dialog was not proven to remain open');
     const deadline=Date.now()+8000;

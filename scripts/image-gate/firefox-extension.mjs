@@ -33,9 +33,9 @@ const prefs={
 await writeFile(join(profile,'user.js'),Object.entries(prefs).map(([key,value])=>
   'user_pref('+JSON.stringify(key)+', '+JSON.stringify(value)+');').join('\n')+'\n');
 if(native){
-  const signedFile=JSON.parse(execFileSync('powershell.exe',[
+  const signedFile=JSON.parse(execFileSync('pwsh.exe',[
     '-NoProfile','-NonInteractive','-Command',
-    "$p=$env:EARLIER_FIREFOX_EXECUTABLE; $s=Get-AuthenticodeSignature -LiteralPath $p; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch '(?:^|,\\s*)O=Mozilla Corporation(?:,|$)') { throw 'Expected valid Mozilla Authenticode signature' }; $f=Get-Item -LiteralPath $p; @{version=$f.VersionInfo.ProductVersion;sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant()} | ConvertTo-Json -Compress"
+    "$ErrorActionPreference='Stop'; $p=$env:EARLIER_FIREFOX_EXECUTABLE; $s=Get-AuthenticodeSignature -LiteralPath $p; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch '(?:^|,\\s*)O=Mozilla Corporation(?:,|$)') { throw 'Expected valid Mozilla Authenticode signature' }; $f=Get-Item -LiteralPath $p; @{version=$f.VersionInfo.ProductVersion;sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant()} | ConvertTo-Json -Compress"
   ],{encoding:'utf8',timeout:30_000}));
   assert(signedFile.version && /^[0-9a-f]{64}$/.test(signedFile.sha256));
   const original=path;
@@ -131,10 +131,13 @@ try {
     await poll(()=>evalIn(target,'location.href==='+JSON.stringify(targetURL)+' && document.visibilityState==="visible"'),'Exact local fixture is not the active Firefox tab');
     assert((await contexts()).some(tab=>tab.context===target&&tab.url===targetURL));
     const status=deny?'Screenshot was not saved. Reopen on a permitted tab and try again.':'Screenshot saved in this browser.';
-    execFileSync('powershell.exe',[
+    // UI Automation uses the native .NET Framework assemblies. Do not let
+    // the job's PowerShell 7 module path leak into Windows PowerShell 5.
+    const frameworkPowerShell=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0');
+    execFileSync(join(frameworkPowerShell,'powershell.exe'),[
       '-STA','-NoProfile','-NonInteractive','-File',fileURLToPath(new URL('../capture-gate/windows-firefox-action.ps1',import.meta.url)),
       '-BrowserPid',String(child.pid),'-BrowserExecutable',executable,'-ProfileDirectory',profile,'-ExpectedStatus',status,'-Scenario',deny?'denial':'positive',
-    ],{stdio:'inherit',timeout:45_000});
+    ],{stdio:'inherit',timeout:45_000,env:{...process.env,PSModulePath:join(frameworkPowerShell,'Modules')}});
     const rows=JSON.parse(await evalIn(setup,'new Promise((resolve,reject)=>{const req=indexedDB.open("earlier-vault-v1");req.onerror=()=>reject(req.error);req.onsuccess=()=>{const db=req.result;const r=db.transaction("frames").objectStore("frames").getAll();r.onsuccess=()=>{db.close();resolve(JSON.stringify(r.result.map(({url,bytes})=>({url,bytes}))));};r.onerror=()=>{db.close();reject(r.error);};};})'));
     assert.equal(rows.length,deny?0:1);
     if(!deny){

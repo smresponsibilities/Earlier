@@ -8,6 +8,7 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Collections.Generic;
 public static class EarlierSaveDialog {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h,uint cmd);
@@ -15,6 +16,13 @@ public static class EarlierSaveDialog {
   [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h,StringBuilder b,int length);
   [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,StringBuilder b,int length);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  private delegate bool EnumWindowsProc(IntPtr h,IntPtr l);
+  [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc cb,IntPtr l);
+  public static IntPtr[] VisibleWindows() {
+    var handles=new List<IntPtr>();
+    EnumWindows((h,l) => { if(IsWindowVisible(h)) handles.Add(h); return true; },IntPtr.Zero);
+    return handles.ToArray();
+  }
 }
 '@
 function Get-WindowProcess([IntPtr]$Handle) {
@@ -30,7 +38,7 @@ function Is-ExpectedSaveDialog([IntPtr]$Handle,[uint32]$OwnerPid) {
   $type=[Text.StringBuilder]::new(128)
   [void][EarlierSaveDialog]::GetWindowText($Handle,$title,$title.Capacity)
   [void][EarlierSaveDialog]::GetClassName($Handle,$type,$type.Capacity)
-  return $type.ToString() -ceq '#32770' -and $title.ToString() -ceq 'Save As'
+  return $type.ToString() -ceq '#32770' -and $title.ToString().Trim() -ieq 'Save As'
 }
 function Test-BrowserChrome($Element,[uint32]$BrowserPid) {
   $walker=[Windows.Automation.TreeWalker]::RawViewWalker
@@ -41,7 +49,10 @@ function Test-BrowserChrome($Element,[uint32]$BrowserPid) {
   }
   return $false
 }
-if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) { throw 'No interactive Windows desktop.' }
+if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
+  @{nativeSaveAs=$false;code='native-window-unavailable'} | ConvertTo-Json -Compress
+  exit 1
+}
 if (Test-Path -LiteralPath $ExpectedFile) { throw 'Disposable fixture download already exists before export.' }
 $parent=[EarlierSaveDialog]::GetForegroundWindow()
 $ownerPid=Get-WindowProcess $parent
@@ -51,10 +62,16 @@ $deadline=[DateTime]::UtcNow.AddSeconds(12)
 $usedBrowserFlyout=$false
 $filenameSeen=$false
 $saveAsButtonSeen=$false
+$ownedNativeDialogSeen=$false
 do {
   $dialog=[EarlierSaveDialog]::GetForegroundWindow()
-  if (Is-ExpectedSaveDialog $dialog $ownerPid) { break }
-  if (Test-Path -LiteralPath $ExpectedFile) { throw 'Edge wrote the fixture automatically; native Save As not reached.' }
+  $ownedDialogs=@([EarlierSaveDialog]::VisibleWindows() | Where-Object { Is-ExpectedSaveDialog $_ $ownerPid })
+  $ownedNativeDialogSeen=$ownedNativeDialogSeen -or $ownedDialogs.Count -gt 0
+  if ($ownedDialogs.Count -eq 1 -and $dialog -eq $ownedDialogs[0] -and (Is-ExpectedSaveDialog $dialog $ownerPid)) { break }
+  if (Test-Path -LiteralPath $ExpectedFile) {
+    @{nativeSaveAs=$false;code='auto-saved';flyoutFilename=$filenameSeen;flyoutSaveAs=$saveAsButtonSeen;signedForeground=((Get-WindowProcess $dialog) -eq $ownerPid)} | ConvertTo-Json -Compress
+    exit 1
+  }
   if (-not $usedBrowserFlyout -and (Get-WindowProcess $dialog) -eq $ownerPid) {
     $root=[Windows.Automation.AutomationElement]::FromHandle($dialog)
     $nodes=$root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
@@ -73,9 +90,10 @@ do {
   }
   Start-Sleep -Milliseconds 80
 } while ([DateTime]::UtcNow -lt $deadline)
-if (-not (Is-ExpectedSaveDialog $dialog $ownerPid)) {
+if ($ownedDialogs.Count -ne 1 -or $dialog -ne $ownedDialogs[0] -or -not (Is-ExpectedSaveDialog $dialog $ownerPid)) {
   $current=Get-WindowProcess ([EarlierSaveDialog]::GetForegroundWindow())
-  throw "Native Save As not proved: expectedFileInBrowserChrome=$filenameSeen SaveAsButtonInBrowserChrome=$saveAsButtonSeen usedBrowserFlyout=$usedBrowserFlyout signedBrowserForeground=$($current -eq $ownerPid)."
+  @{nativeSaveAs=$false;code='dialog-not-observed';flyoutFilename=$filenameSeen;flyoutSaveAs=$saveAsButtonSeen;usedBrowserFlyout=$usedBrowserFlyout;ownedNativeDialogSeen=$ownedNativeDialogSeen;signedForeground=($current -eq $ownerPid)} | ConvertTo-Json -Compress
+  exit 1
 }
 $clock=[Diagnostics.Stopwatch]::StartNew()
 do {

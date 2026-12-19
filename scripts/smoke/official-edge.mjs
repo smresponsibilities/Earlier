@@ -37,7 +37,6 @@ async function launchSignedChromium(chromium, profile, dist, brand, options) {
   assert.match(identity.publisher,isEdge ? /(?:^|,\s*)O=Microsoft Corporation(?:,|$)/ : /(?:^|,\s*)O=Google LLC(?:,|$)/,'Unexpected '+label+' signing publisher');
   if (!isEdge) assert.equal(identity.product,'Google Chrome','Official Google Chrome product name required');
   assert.match(identity.version,/^\d+\.\d+\.\d+\.\d+$/,'Unexpected Edge binary version');
-  assert(options.nativeDeviceScaleFactor===undefined || (options.native && options.nativeDeviceScaleFactor===2),'Only the signed native CI fixture may request a 2× browser scale override');
   let context, session;
   try {
     context=await chromium.launchPersistentContext(profile,{
@@ -45,8 +44,7 @@ async function launchSignedChromium(chromium, profile, dist, brand, options) {
       ...(options.native ? {headless:false,viewport:null} : {}),
       // Playwright connects over its built-in remote-debugging pipe.
       args:['--enable-unsafe-extension-debugging','--no-first-run','--no-default-browser-check',
-        ...(options.native ? ['--start-maximized','--remote-debugging-port=0'] : []),
-        ...(options.nativeDeviceScaleFactor===2 ? ['--force-device-scale-factor=2'] : [])],
+        ...(options.native ? ['--start-maximized','--remote-debugging-port=0'] : [])],
     });
     const browser=context.browser();
     assert(browser,'Could not open the CDP browser session for official Edge');

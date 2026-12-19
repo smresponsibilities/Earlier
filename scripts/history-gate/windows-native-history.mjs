@@ -49,6 +49,17 @@ function native(launched,action){
       'unique-native-history-prompt-not-found','prompt-action-not-focused','edge-fixture-title-invalid','edge-fixture-window-unattested','edge-exact-window-not-foreground'].find(reason=>stderr.includes('history-input:'+reason))??
       (res.error?.code==='ETIMEDOUT'?'helper-timeout':/ParserError|MissingEndCurlyBrace|ParserException/.test(stderr)?'helper-parser-error':'helper-failed');
     note.nativeExitCode=res.status;
+    const bind=(res.stdout??'').match(/^earlier-history-binding (\[[^\r\n]+\])\r?$/m)?.[1];
+    if(bind) {
+      try {
+        const rows=JSON.parse(bind);
+        if(Array.isArray(rows)&&rows.length<=8&&rows.every(row=>
+          typeof row.foreground==='boolean'&&typeof row.titleNonceSeen==='boolean'&&
+          Number.isInteger(row.exactSelectedNonceTabs)&&row.exactSelectedNonceTabs>=0&&row.exactSelectedNonceTabs<=50)) {
+          note.nativeWindowBinding=rows.map(({foreground,titleNonceSeen,exactSelectedNonceTabs})=>({foreground,titleNonceSeen,exactSelectedNonceTabs}));
+        }
+      } catch {}
+    }
     const diagnostic=(res.stdout??'').match(/^earlier-history-diagnostic (\{[^\r\n]+\})\r?$/m)?.[1];
     if(diagnostic) {
       try {

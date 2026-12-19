@@ -63,12 +63,38 @@ if ($isEdge) {
   # A hosted first-run/profile popup can own overall foreground and share the
   # signed Edge PID. Bind by the per-run synthetic welcome tab title, then
   # focus that exact same-process browser HWND without dismissing any popup.
-  $prefix='^'+[regex]::Escape($FixtureTitle)+'(?:$| - )'
-  $targetRoots=@([EarlierHistoryInput]::VisibleOwned([uint32]$ExpectedPid) | Where-Object {
-    [EarlierHistoryInput]::GetAncestor($_,3) -eq $_ -and
-    [EarlierHistoryInput]::WindowCaption($_) -cmatch $prefix
-  })
-  if ($targetRoots.Count -ne 1) { throw 'history-input:edge-fixture-window-unattested' }
+  $prefix='^'+[regex]::Escape($FixtureTitle)+'(?:$|[\s,–—])'
+  $targetRoots=[Collections.Generic.List[IntPtr]]::new()
+  $bindingEvidence=[Collections.Generic.List[object]]::new()
+  foreach($candidate in [EarlierHistoryInput]::VisibleOwned([uint32]$ExpectedPid)){
+    $captionMatches=[EarlierHistoryInput]::WindowCaption($candidate) -cmatch $prefix
+    $nativeRoot=$element::FromHandle($candidate)
+    $tabTypes=[System.Windows.Automation.PropertyCondition]::new($element::ControlTypeProperty,[System.Windows.Automation.ControlType]::TabItem)
+    $exactSelected=0
+    foreach($tab in $nativeRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants,$tabTypes)){
+      $state=$tab.Current
+      if($state.ProcessId -ne $ExpectedPid -or $state.IsOffscreen -or $state.Name -cnotmatch $prefix){continue}
+      $selected=$null
+      if(-not $tab.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selected) -or
+          -not $selected.Current.IsSelected){continue}
+      $node=$tab
+      for($depth=0;$depth -lt 16 -and $null -ne $node;$depth++){
+        if($node.Current.ProcessId -ne $ExpectedPid -or $node.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document){break}
+        if([System.Windows.Automation.Automation]::Compare($node,$nativeRoot)){$exactSelected++;break}
+        $node=$walker.GetParent($node)
+      }
+    }
+    # No raw titles/handles are exported. This is a unique selected native
+    # browser tab in the exact expected process, not the renderer's DOM.
+    $bindingEvidence.Add(@{foreground=($candidate -eq $hwnd);titleNonceSeen=$captionMatches;exactSelectedNonceTabs=$exactSelected})
+    if($exactSelected -eq 1 -and [EarlierHistoryInput]::GetAncestor($candidate,2) -eq $candidate){
+      $targetRoots.Add($candidate)
+    }
+  }
+  if ($targetRoots.Count -ne 1) {
+    Write-Output ('earlier-history-binding ' + (ConvertTo-Json -InputObject ($bindingEvidence.ToArray()) -Compress))
+    throw 'history-input:edge-fixture-window-unattested'
+  }
   $edgeRoot=$targetRoots[0]
   if ($hwnd -ne $edgeRoot -and [EarlierHistoryInput]::GetAncestor($hwnd,3) -ne $edgeRoot) {
     [void][EarlierHistoryInput]::SetForegroundWindow($edgeRoot)
@@ -79,6 +105,7 @@ if ($isEdge) {
       if($hwnd -ne [IntPtr]::Zero -and ($hwnd -eq $edgeRoot -or [EarlierHistoryInput]::GetAncestor($hwnd,3) -eq $edgeRoot)){break}
     } while([DateTime]::UtcNow -lt $deadline)
     if ($hwnd -eq [IntPtr]::Zero -or ($hwnd -ne $edgeRoot -and [EarlierHistoryInput]::GetAncestor($hwnd,3) -ne $edgeRoot)) {
+      Write-Output ('earlier-history-binding ' + (ConvertTo-Json -InputObject ($bindingEvidence.ToArray()) -Compress))
       throw 'history-input:edge-exact-window-not-foreground'
     }
     $edgeForegroundRetargeted=$true

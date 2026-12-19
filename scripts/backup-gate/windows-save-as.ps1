@@ -364,7 +364,7 @@ function Get-EdgeSecondaryWindowFacts([int]$BrowserPid,[IntPtr]$Primary,[string]
 
 # Edge's download UI can be in a deep secondary native widget. Search by
 # exact action name, then prove the same fixture in its local neighborhood.
-$script:edgeHandoff=@{fixtureMatched=$false;saveAsMatched=$false;ambiguous=$false;invoked=$false;verifiedSecondaryRoot=$false;directScanComplete=$false;moreMatched=$false;moreInvoked=$false;menuOpened=$false;menuSaveAsMatched=$false;route='none'}
+$script:edgeHandoff=@{fixtureMatched=$false;saveAsMatched=$false;ambiguous=$false;invoked=$false;verifiedSecondaryRoot=$false;directScanComplete=$false;moreMatched=$false;moreInvoked=$false;menuOpened=$false;menuSaveAsMatched=$false;neighborhoodFixtureMatched=$false;neighborhoodSaveAsMatched=$false;neighborhoodFocusVerified=$false;neighborhoodScanCapped=$false;route='none'}
 function Test-OwnedEdgeSecondary([IntPtr]$Window,[IntPtr]$Primary,[uint32]$RootPid) {
   if($Window -eq [IntPtr]::Zero -or $Window -eq $Primary -or
      -not [EarlierSaveDialog]::IsWindowVisible($Window) -or (Get-WindowProcess $Window) -ne $RootPid -or
@@ -579,6 +579,114 @@ function Test-EdgeMenuSaveFocus($Action,$More,[IntPtr]$Primary,[uint32]$RootPid)
   }catch [Windows.Automation.ElementNotAvailableException]{return $false}
 }
 
+# In Edge the browser-rendered native button's accessible Name may append
+# presentation text. Start from the exact filename row rather than searching
+# the whole tree for an exact string. This is separate from menu handling.
+function Get-EdgeRawFixtureRowSaveButton($Anchor,$Root,[IntPtr]$Window,[uint32]$RootPid,[string]$FileToken,$Clock) {
+  $attributes=$Anchor.Current
+  if($attributes.IsOffscreen -or $attributes.ProcessId -ne $RootPid -or
+     -not [regex]::IsMatch(([string]$attributes.Name),$FileToken,[Text.RegularExpressions.RegexOptions]::IgnoreCase)){return $null}
+  $chain=Get-EdgeChromeLineage $Anchor $Root $Window $RootPid
+  if($null -eq $chain -or $chain.Count -lt 2){return $null}
+  $row=$chain[1]
+  $state=$row.Current
+  if($state.IsOffscreen -or $state.ControlType -eq [Windows.Automation.ControlType]::Window){return $null}
+  $script:edgeHandoff.neighborhoodFixtureMatched=$true
+  $buttons=[Collections.Generic.List[object]]::new()
+  $queue=[Collections.Generic.Queue[object]]::new()
+  $queue.Enqueue(@{Element=$row;Depth=0})
+  $walker=[Windows.Automation.TreeWalker]::RawViewWalker
+  $visited=0
+  $complete=$true
+  while($queue.Count -gt 0 -and $visited -lt 24 -and $Clock.ElapsedMilliseconds -lt 1200){
+    $item=$queue.Dequeue()
+    $visited++
+    $node=$item.Element
+    $s=$node.Current
+    if($s.ProcessId -ne $RootPid -or $s.ControlType -in @([Windows.Automation.ControlType]::Document,[Windows.Automation.ControlType]::Window,[Windows.Automation.ControlType]::Menu)){continue}
+    $name=([string]$s.Name).Trim()
+    if(-not $s.IsOffscreen -and $s.IsEnabled -and $s.ControlType -eq [Windows.Automation.ControlType]::Button -and
+       $name -match '^Save as(?![\p{L}\p{N}_])'){
+      $buttonChain=Get-EdgeChromeLineage $node $Root $Window $RootPid
+      if($null -ne $buttonChain -and $buttonChain.Count -gt 1 -and
+         ($buttonChain | Select-Object -Skip 1 -First 3 | Where-Object {$_.Equals($row)}) -and
+         -not ($buttons | Where-Object{$_.Control.Equals($node)})){
+        $script:edgeHandoff.neighborhoodSaveAsMatched=$true
+        $buttons.Add(@{Control=$node;Name=$s.Name;Root=$Root;Hwnd=$Window;Anchor=$Anchor;Row=$row;Token=$FileToken;Neighborhood=$true})
+      }
+    }
+    if($item.Depth -ge 3){continue}
+    $child=$walker.GetFirstChild($node)
+    while($child -and ($visited+$queue.Count) -lt 24 -and $Clock.ElapsedMilliseconds -lt 1200){
+      $queue.Enqueue(@{Element=$child;Depth=$item.Depth+1})
+      $child=$walker.GetNextSibling($child)
+    }
+    if($child){$complete=$false}
+  }
+  if($queue.Count -gt 0 -or -not $complete){$script:edgeHandoff.neighborhoodScanCapped=$true;return $null}
+  if($buttons.Count -gt 1){$script:edgeHandoff.ambiguous=$true;return $null}
+  if($buttons.Count -eq 1){return $buttons[0]}
+  return $null
+}
+function Get-EdgeRawFixtureSaveAction([IntPtr]$Primary,[uint32]$RootPid,[string]$FixtureFile) {
+  $filename=[IO.Path]::GetFileName($FixtureFile)
+  if([string]::IsNullOrEmpty($filename)){return $null}
+  $token='(?<![\p{L}\p{N}._-])'+[regex]::Escape($filename)+'(?![\p{L}\p{N}._-])'
+  $wins=@([EarlierSaveDialog]::VisibleWindows() | Where-Object {Test-OwnedEdgeSecondary $_ $Primary $RootPid})
+  if($wins.Count -gt 8){$script:edgeHandoff.ambiguous=$true;return $null}
+  $clock=[Diagnostics.Stopwatch]::StartNew()
+  $walker=[Windows.Automation.TreeWalker]::RawViewWalker
+  $eligible=[Collections.Generic.List[object]]::new()
+  foreach($window in $wins){
+    if($clock.ElapsedMilliseconds -ge 1200){$script:edgeHandoff.neighborhoodScanCapped=$true;return $null}
+    try{
+      $root=[Windows.Automation.AutomationElement]::FromHandle($window)
+      if(-not $root -or [IntPtr]$root.Current.NativeWindowHandle -ne $window -or $root.Current.ProcessId -ne $RootPid){continue}
+      $script:edgeHandoff.verifiedSecondaryRoot=$true
+      $queue=[Collections.Generic.Queue[object]]::new()
+      $queue.Enqueue(@{Element=$root;Depth=0})
+      $seen=0
+      while($queue.Count -gt 0 -and $seen -lt 128 -and $clock.ElapsedMilliseconds -lt 1200){
+        $next=$queue.Dequeue()
+        $seen++
+        $node=$next.Element
+        $s=$node.Current
+        if($s.ProcessId -ne $RootPid -or $s.ControlType -eq [Windows.Automation.ControlType]::Document){continue}
+        if(-not $s.IsOffscreen -and [regex]::IsMatch(([string]$s.Name),$token,[Text.RegularExpressions.RegexOptions]::IgnoreCase)){
+          $action=Get-EdgeRawFixtureRowSaveButton $node $root $window $RootPid $token $clock
+          if($script:edgeHandoff.ambiguous){return $null}
+          if($action -and -not ($eligible | Where-Object{$_.Control.Equals($action.Control)})){$eligible.Add($action)}
+        }
+        if($next.Depth -ge 10){continue}
+        $child=$walker.GetFirstChild($node)
+        while($child -and ($seen+$queue.Count) -lt 128 -and $clock.ElapsedMilliseconds -lt 1200){
+          $queue.Enqueue(@{Element=$child;Depth=$next.Depth+1})
+          $child=$walker.GetNextSibling($child)
+        }
+        if($child){$script:edgeHandoff.neighborhoodScanCapped=$true}
+      }
+      if($queue.Count -gt 0){$script:edgeHandoff.neighborhoodScanCapped=$true}
+    }catch [Windows.Automation.ElementNotAvailableException]{return $null}
+  }
+  if($clock.ElapsedMilliseconds -ge 1200){$script:edgeHandoff.neighborhoodScanCapped=$true;return $null}
+  if($eligible.Count -gt 1){$script:edgeHandoff.ambiguous=$true;return $null}
+  if($eligible.Count -eq 1){return $eligible[0]}
+  return $null
+}
+function Test-EdgeRawFixtureSaveFocus($Action,[IntPtr]$Primary,[uint32]$RootPid) {
+  try {
+    if(-not (Test-OwnedEdgeSecondary $Action.Hwnd $Primary $RootPid)){return $false}
+    $focus=[Windows.Automation.AutomationElement]::FocusedElement
+    if(-not $focus -or -not $focus.Equals($Action.Control) -or -not $focus.Current.HasKeyboardFocus){return $false}
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $check=Get-EdgeRawFixtureRowSaveButton $Action.Anchor $Action.Root $Action.Hwnd $RootPid $Action.Token $clock
+    if(-not $check -or -not $check.Control.Equals($Action.Control) -or -not $check.Row.Equals($Action.Row) -or
+       $check.Name -cne $Action.Name){return $false}
+    $again=[Windows.Automation.AutomationElement]::FocusedElement
+    return $again -and $again.Equals($Action.Control) -and $again.Current.HasKeyboardFocus
+  }catch [Windows.Automation.ElementNotAvailableException]{return $false}
+}
+
 function Write-NativeResult([hashtable]$Result) {
   $Result.brokerProof=$script:brokerProof
   $Result.browser=$Browser
@@ -707,16 +815,21 @@ do {
       $edgeScan.ElapsedMilliseconds -ge 250 -and -not $script:edgeHandoff.ambiguous) {
     $edgeScan.Restart()
     $action=if($edgeMore){Get-EdgeMenuSaveAction $edgeMore $edgeMenuBefore $parent $ownerPid $ExpectedFile}
-      else {Get-EdgeSecondarySaveAction $parent $ownerPid $ExpectedFile}
-    $filenameSeen=$filenameSeen -or $script:edgeHandoff.fixtureMatched
-    $saveAsButtonSeen=$saveAsButtonSeen -or $script:edgeHandoff.saveAsMatched
+      else {Get-EdgeRawFixtureSaveAction $parent $ownerPid $ExpectedFile}
+    if(-not $action -and -not $edgeMore -and -not $script:edgeHandoff.ambiguous -and -not $script:edgeHandoff.neighborhoodSaveAsMatched){
+      $action=Get-EdgeSecondarySaveAction $parent $ownerPid $ExpectedFile
+    }
+    $filenameSeen=$filenameSeen -or $script:edgeHandoff.fixtureMatched -or $script:edgeHandoff.neighborhoodFixtureMatched
+    $saveAsButtonSeen=$saveAsButtonSeen -or $script:edgeHandoff.saveAsMatched -or $script:edgeHandoff.neighborhoodSaveAsMatched
     if($action){
       try{$action.Control.SetFocus()}catch{
         Write-NativeResult @{nativeSaveAs=$false;code='edge-save-as-focus-not-verified'}
         exit 1
       }
       $edgeActionVerified=if($edgeMore){Test-EdgeMenuSaveFocus $action $edgeMore $parent $ownerPid}
+        elseif($action.Neighborhood){Test-EdgeRawFixtureSaveFocus $action $parent $ownerPid}
         else {Test-EdgeFocusedSaveAction $action $parent $ownerPid}
+      if($action.Neighborhood){$script:edgeHandoff.neighborhoodFocusVerified=$edgeActionVerified -eq $true}
       if(-not $edgeActionVerified){
         Write-NativeResult @{nativeSaveAs=$false;code='edge-save-as-focus-not-verified'}
         exit 1
@@ -731,9 +844,10 @@ do {
         exit 1
       }
       $script:edgeHandoff.invoked=$true
-      $script:edgeHandoff.route=if($edgeMore){'fixture-menu'}else{'direct'}
+      $script:edgeHandoff.route=if($edgeMore){'fixture-menu'}elseif($action.Neighborhood){'fixture-neighborhood'}else{'direct'}
       $usedBrowserFlyout=$true
-    } elseif(-not $edgeMenuActionAttempted -and $script:edgeHandoff.directScanComplete -and -not $script:edgeHandoff.ambiguous) {
+    } elseif(-not $edgeMenuActionAttempted -and $script:edgeHandoff.directScanComplete -and -not $script:edgeHandoff.ambiguous -and
+        -not $script:edgeHandoff.neighborhoodSaveAsMatched) {
       $more=Get-EdgeSecondarySaveAction $parent $ownerPid $ExpectedFile -More
       if($more){
         $before=Get-EdgeVisibleMenuSnapshot $more $parent $ownerPid

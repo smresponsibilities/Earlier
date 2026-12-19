@@ -74,8 +74,8 @@ function sanitizedInput(raw) {
     secondaryWindowButtonBuckets:[...new Set(windows.flatMap(w=>w.buttonKinds))],
     browserChromeDepthHit:windows.some(w=>w.relevantDepth!=='not-seen'),
     edgeHandoff:{
-      ...Object.fromEntries(['fixtureMatched','saveAsMatched','ambiguous','invoked','verifiedSecondaryRoot','directScanComplete','moreMatched','moreInvoked','menuOpened','menuSaveAsMatched'].map(k=>[k,raw.edgeHandoff?.[k]===true])),
-      route:['direct','fixture-menu'].includes(raw.edgeHandoff?.route)?raw.edgeHandoff.route:'none',
+      ...Object.fromEntries(['fixtureMatched','saveAsMatched','ambiguous','invoked','verifiedSecondaryRoot','directScanComplete','moreMatched','moreInvoked','menuOpened','menuSaveAsMatched','neighborhoodFixtureMatched','neighborhoodSaveAsMatched','neighborhoodFocusVerified','neighborhoodScanCapped'].map(k=>[k,raw.edgeHandoff?.[k]===true])),
+      route:['direct','fixture-menu','fixture-neighborhood'].includes(raw.edgeHandoff?.route)?raw.edgeHandoff.route:'none',
     },
     nativeSaveAs:raw.nativeSaveAs===true,
     dialogOwnership:['same-process','verified-broker'].includes(raw.dialogOwnership)?raw.dialogOwnership:null,

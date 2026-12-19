@@ -7,9 +7,11 @@ export const PRIVACY_KEY = 'earlier-privacy-v1';
 
 export type ForegroundReason = 'unavailable' | 'permission-required' | 'not-foreground' |
   'restricted' | 'context-changed' | 'expired' | 'limit' | 'explicit' | 'worker-lost' | 'capture-error';
+export type ForegroundStartStage = 'popup' | 'foreground' | 'policy' | 'offscreen' | 'recheck' | 'stream-id' | 'badge' | 'media' | 'ready';
 export type ForegroundStatus = {
   status: 'off' | 'starting' | 'running' | 'stopping';
   reason?: ForegroundReason;
+  startStage?: ForegroundStartStage;
   expiresAt?: number;
   frames?: number;
   /** Cumulative app-side draw authorizations in this worker lifetime, not browser buffers. */

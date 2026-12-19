@@ -270,7 +270,17 @@ async function begin(parent,{decision='grant',requirePrompt=false}={}){
   }else assert(decision==='grant'&&!requirePrompt,'unexpected-existing-grant-for-native-decision');
   phase(gatePhase+'-fresh-start-os-key');
   await uiClick(popup,startLabel,'#popup-foreground-session',true);
-  await until(()=>sessionText(popup),s=>typeof s==='string'&&s.includes('Recording this tab'),'actual-recording-not-visible');
+  try {
+    await until(()=>sessionText(popup),s=>typeof s==='string'&&s.includes('Recording this tab'),'actual-recording-not-visible');
+  } catch(error) {
+    const state=await sessionStatus(popup).catch(()=>null);
+    const status=['off','starting','running','stopping'].includes(state?.status)?state.status:null;
+    const startStage=['popup','foreground','policy','offscreen','recheck','stream-id','badge','media','ready'].includes(state?.startStage)?state.startStage:null;
+    const reason=['unavailable','permission-required','not-foreground','restricted','context-changed','expired','limit','explicit','worker-lost','capture-error'].includes(state?.reason)?state.reason:null;
+    result.startFailure={status,startStage,reason,permissionPresent:await permission().catch(()=>null),
+      popupRetained:(await popupTargets()).some(t=>t.targetId===popup.targetId),tracks:await tracks().catch(()=>null)};
+    throw error;
+  }
   assert.equal(await permission(),true);
   await until(tracks,x=>x?.live===1&&x.audio===0,'one-real-video-and-zero-audio-not-observed');
   phase(gatePhase);return popup;

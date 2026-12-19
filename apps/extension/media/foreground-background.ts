@@ -1,7 +1,7 @@
 import {browser} from 'wxt/browser';
 import {BoundedCaptureSession,SESSION_LIMITS,type SessionObservation,type SessionToken,type SampleTicket} from '../../../packages/core/src/bounded-capture-session.ts';
 import {isExactRecord} from './sender';
-import {FOREGROUND_OFFSCREEN,FOREGROUND_PERMISSION,FOREGROUND_POPUP,PRIVACY_KEY,type ForegroundReason,type ForegroundStatus} from './foreground-protocol';
+import {FOREGROUND_OFFSCREEN,FOREGROUND_PERMISSION,FOREGROUND_POPUP,PRIVACY_KEY,type ForegroundReason,type ForegroundStartStage,type ForegroundStatus} from './foreground-protocol';
 
 type Sender={id?:string;url?:string;frameId?:number;documentId?:string;tab?:unknown};
 type API={
@@ -22,12 +22,13 @@ export function registerForegroundCapture(ensureDocument:()=>Promise<void>,close
   const runtime=api.runtime;
   let active:Active|undefined, draining:Promise<void>|undefined, reason:ForegroundReason|undefined;
   let drainBlocked=false, sampled=0;
+  let startStage:ForegroundStartStage|undefined;
   const gate=new BoundedCaptureSession(()=>{
     if(active)void stop(active,active.attempts>=SESSION_LIMITS.frames?'limit':'context-changed');
   });
   const status=():ForegroundStatus=>active ?
     {status:active.ready?'running':'starting',expiresAt:active.expiresAt,frames:active.frames,sampled}:
-    {status:draining?'stopping':'off',sampled,...(reason?{reason}:{})};
+    {status:draining?'stopping':'off',sampled,...(reason?{reason}:{}),...(startStage?{startStage}:{})};
   const send=(kind:string,s:Active,fields:Record<string,unknown>={})=>
     browser.runtime.sendMessage({kind:'foreground-offscreen/'+kind,id:s.id,...fields});
   async function revoke() {
@@ -105,28 +106,37 @@ export function registerForegroundCapture(ensureDocument:()=>Promise<void>,close
     try {
       const reset=await startup;
       if(!reset){drainBlocked=true;reason='capture-error';}
+      startStage='popup';
       if(!await popupProof(sender))throw new Error('popup');
       s.popup={sender,until:performance.now()+POPUP_LEASE_MS};
+      startStage='foreground';
       const before=await observe(s,true);
       if(!before||!before.focused){void stop(s,'not-foreground');return status();}
       if(!before.permitted){void stop(s,'permission-required');return status();}
+      startStage='policy';
       const token=gate.start(before,clock(),true);
       if(!token){void stop(s,'restricted');return status();}
       s.token=token;
       s.mediaRequested=true;
+      startStage='offscreen';
       await ensureDocument();
+      startStage='recheck';
       const latest=await observe(s,true);
       if(!latest||!gate.authorize(token,latest,clock()))throw new Error('binding');
+      startStage='stream-id';
       const streamId=await api?.tabCapture?.getMediaStreamId({targetTabId:s.tabId});
       const after=await observe(s,true);
       if(!streamId||!after||!gate.authorize(token,after,clock()))throw new Error('binding');
+      startStage='badge';
       await browser.action.setBadgeBackgroundColor({color:'#E86A2C'});
       if(active!==s)throw new Error('ended');
       await browser.action.setBadgeText({text:'REC'});
       if(active!==s){await browser.action.setBadgeText({text:''});throw new Error('ended');}
+      startStage='media';
       s.initiated=true;
       if(await send('begin',s,{streamId,origin:new URL(before.binding.url).origin,expiresAt:s.expiresAt})!==true||active!==s)
         throw new Error('media');
+      startStage='ready';
       s.ready=true;
       return status();
     } catch {if(active===s)void stop(s,'capture-error');return status();}

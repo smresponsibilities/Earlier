@@ -16,10 +16,18 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Verify exact candidate checkout
+        shell: bash
+        env:
+          EARLIER_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EARLIER_EXPECTED_SHA"
       - run: node --test scripts/image-gate/test.mjs
       - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2
       - if: runner.os == 'Linux'
@@ -27,10 +35,15 @@ jobs:
       - if: runner.os == 'Windows'
         run: node .test-tools/node_modules/playwright/cli.js install chromium firefox
       - run: node scripts/image-gate/browser.mjs
+      - uses: ./.github/actions/pnpm-store-cache
       - run: npm exec -y pnpm@11.25.0 -- install --frozen-lockfile
       - run: npm exec -y pnpm@11.25.0 -- build
-      - run: node scripts/check-build.mjs
+      - id: packaged
+        run: node scripts/check-build.mjs
       - run: node scripts/image-gate/chromium-extension.mjs
       - name: Verify packaged Earlier storage maintenance
+        if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
         run: node scripts/maintenance-gate/packaged.mjs
-      - run: node scripts/image-gate/firefox-extension.mjs
+      - name: Verify packaged Firefox BiDi onboarding, storage, and image bridge
+        if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
+        run: node scripts/image-gate/firefox-extension.mjs

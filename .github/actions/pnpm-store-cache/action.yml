@@ -1,0 +1,17 @@
+name: Restore lockfile-keyed pnpm store
+description: Cache package data only; the caller must still run a frozen install.
+runs:
+  using: composite
+  steps:
+    - id: pnpm-store
+      name: Resolve pinned pnpm store path
+      shell: bash
+      run: |
+        set -euo pipefail
+        path="$(npm exec -y pnpm@11.25.0 -- store path)"
+        test -n "$path"
+        printf 'path=%s\n' "$path" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ steps.pnpm-store.outputs.path }}
+        key: pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-11.25.0-${{ hashFiles('pnpm-lock.yaml') }}

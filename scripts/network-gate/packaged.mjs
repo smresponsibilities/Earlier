@@ -21,6 +21,12 @@ const http = createServer((req, res) => {
     'content-type': 'text/plain',
   }).end('synthetic fixture only');
 });
+// Browsers may abort an unused speculative proxy/client connection during
+// teardown. Ignore only that transport reset, never attributed observations,
+// fixture counters, control failures, or server listen errors.
+http.on('connection', socket => socket.on('error', error => {
+  if (error.code !== 'ECONNRESET') throw error;
+}));
 http.on('connect', (_req, socket) => socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'));
 const component = raw => /^chrome-extension:\/\/([a-p]{32})(?:\/|$)/.exec(raw)?.[1];
 const httpRequest = raw => /^https?:\/\//.test(raw);

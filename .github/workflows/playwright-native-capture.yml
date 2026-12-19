@@ -1,8 +1,11 @@
 name: Playwright Native Capture
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
   pull_request:
     paths:
+      - '.github/actions/pnpm-store-cache/**'
       - '.github/workflows/playwright-native-capture.yml'
       - 'apps/extension/**'
       - 'packages/**'
@@ -23,12 +26,14 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24'
           package-manager-cache: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: ./.github/actions/pnpm-store-cache
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:chrome
       - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2
@@ -92,12 +97,14 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24'
           package-manager-cache: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: ./.github/actions/pnpm-store-cache
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:chrome && pnpm build:demo
       - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2 axe-core@4.10.3
@@ -133,6 +140,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Test an owned synthetic desktop control
         shell: pwsh
@@ -153,6 +161,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           ref: ${{ env.EARLIER_EXPECTED_SHA }}
       - name: Verify the exact candidate SHA
         shell: pwsh
@@ -164,6 +173,7 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: ./.github/actions/pnpm-store-cache
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:edge
       - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2
@@ -195,6 +205,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           ref: ${{ env.EARLIER_EXPECTED_SHA }}
       - name: Verify the exact candidate SHA
         shell: pwsh
@@ -206,6 +217,7 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: ./.github/actions/pnpm-store-cache
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:chrome
       - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2
@@ -239,6 +251,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           ref: ${{ env.EARLIER_EXPECTED_SHA }}
       - name: Verify exact candidate and locate signed Firefox
         shell: pwsh
@@ -258,6 +271,7 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: ./.github/actions/pnpm-store-cache
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:firefox
       - name: Native Firefox Save with benign query and fragment

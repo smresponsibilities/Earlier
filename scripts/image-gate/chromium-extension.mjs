@@ -172,6 +172,75 @@ try {
       return [day, olderLocalDay];
     } finally { db.close(); }
   });
+  // Kill the real installed MV3 worker between two image bridge calls, not
+  // the browser, offscreen document, or a mock. Await the exact stopped event
+  // before sending a new request that must reuse session-scoped dedup state.
+  const snapshotVault=async()=>overview.evaluate(async () => {
+    const read=r=>new Promise((resolve,reject)=>{
+      r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+    });
+    const db=await read(indexedDB.open('earlier-vault-v1'));
+    try{
+      const tx=db.transaction(['frames','segments']);
+      const [frames,segments]=await Promise.all([
+        read(tx.objectStore('frames').getAll()),read(tx.objectStore('segments').getAll()),
+      ]);
+      const root=await (await navigator.storage.getDirectory()).getDirectoryHandle('earlier-vault-v1');
+      const file=await (await root.getFileHandle('fixture.webp')).getFile();
+      return {frames,segments,image:Array.from(new Uint8Array(await file.arrayBuffer()))};
+    }finally{db.close();}
+  });
+  const durableBefore=await snapshotVault();
+  assert.equal(durableBefore.frames.length,4);
+  assert(durableBefore.image.length>20);
+  const cdp=await context.newCDPSession(page);
+  let previousVersion;
+  let observedStop=false,observedRestart=false;
+  cdp.on('ServiceWorker.workerVersionUpdated',({versions})=>{
+    for(const version of versions){
+      if(version.scriptURL!==background.url())continue;
+      if(!previousVersion&&version.runningStatus==='running'){
+        previousVersion=version.versionId;
+      }else if(version.versionId===previousVersion&&version.runningStatus==='stopped'){
+        observedStop=true;
+      }else if(observedStop&&version.runningStatus==='running'){
+        observedRestart=true;
+      }
+    }
+  });
+  const until=async (test,label)=>{
+    const deadline=Date.now()+10000;
+    while(!test()&&Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,40));
+    assert(test(),label);
+  };
+  try{
+    await cdp.send('ServiceWorker.enable');
+    const before=await page.evaluate(()=>{
+      // The popup was reloaded during Recovery checks, so build a fresh,
+      // uniquely keyed synthetic request rather than reusing a page global.
+      const canvas=document.createElement('canvas');
+      canvas.width=96;canvas.height=64;
+      const draw=canvas.getContext('2d');
+      draw.fillStyle='#265e83';draw.fillRect(0,0,96,64);
+      draw.fillStyle='#ffaa56';draw.fillRect(10,10,24,18);
+      window.__workerRestartFixture={route:'synthetic-image',jpeg:canvas.toDataURL('image/jpeg',0.92),
+        navigation:{tabId:10,openerTabId:null,navigationId:'worker-restart',url:'https://restart-fixture.test/'}};
+      return chrome.runtime.sendMessage(window.__workerRestartFixture);
+    });
+    assert.equal(before?.duplicate,false,'Bridge did not seed fresh session dedup state');
+    assert.equal(before.mime,'image/webp');
+    await until(()=>previousVersion,'Did not observe the exact packaged extension worker running');
+    await cdp.send('ServiceWorker.stopWorker',{versionId:previousVersion});
+    await until(()=>observedStop,'CDP did not observe the exact worker stop');
+    const after=await page.evaluate(()=>chrome.runtime.sendMessage(window.__workerRestartFixture));
+    assert.equal(after?.duplicate,true,'Replacement worker lost duplicate detection');
+    await until(()=>observedRestart,'CDP did not observe the extension worker restart');
+    assert.deepEqual(await snapshotVault(),durableBefore,'Worker recovery changed durable IDB or OPFS data');
+    console.log(JSON.stringify({mv3Worker:'cdp-stopped-and-restarted',sessionDedupRecovered:true,durableFrames:4,opfsBytesIntact:true}));
+  }finally{
+    await cdp.send('ServiceWorker.disable');
+    await cdp.detach();
+  }
   await overview.reload();
   const captureCard=overview.locator('.card').filter({hasText:'fixture.test'});
   await captureCard.waitFor();

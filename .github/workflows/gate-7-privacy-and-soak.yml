@@ -15,10 +15,14 @@ jobs:
     timeout-minutes: 24
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24'
           package-manager-cache: false
+      - uses: ./.github/actions/pnpm-store-cache
       - run: npm exec -y pnpm@11.25.0 -- install --frozen-lockfile
       - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2
       - if: runner.os == 'Linux'

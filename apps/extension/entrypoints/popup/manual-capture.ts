@@ -6,10 +6,18 @@ import { CaptureCoordinator, type CaptureSnapshot } from '../../media/capture-co
 const KEY = 'earlier-privacy-v1';
 const LIMIT = 'earlier-manual-capture-last';
 const LOCK = 'earlier-manual-capture';
+type Phase = 'tab' | 'capture' | 'encode' | 'storage';
+const failureMessage: Record<Phase,string> = {
+  tab: 'Could not check whether this tab can be saved. Reopen Earlier on the tab and try again.',
+  capture: 'The browser did not return a screenshot. Reopen Earlier from the toolbar and try again.',
+  encode: 'Earlier could not prepare the screenshot. Nothing was saved.',
+  storage: 'Earlier could not save the screenshot to local storage.',
+};
 type Settings = { pauseUntil?: number; excludedDomains?: string[] };
 
 export function mountManualCapture(target: HTMLElement) {
   const section = document.createElement('section');
+  section.className = 'manual-save';
   const heading = document.createElement('h2');
   heading.textContent = 'Save a screenshot locally';
   const privacy = document.createElement('p');
@@ -64,6 +72,8 @@ export function mountManualCapture(target: HTMLElement) {
     checked.disabled = true;
     button.disabled = true;
     const clickedEpoch = epoch;
+    let phase: Phase = 'tab';
+    let rateLimited = false;
     void (async () => {
       if (!navigator.locks || !browser.storage.session) return 'unavailable';
       return navigator.locks.request(LOCK, { ifAvailable:true }, async lock => {
@@ -72,16 +82,21 @@ export function mountManualCapture(target: HTMLElement) {
         if (!pinned) return 'blocked';
         let options: Settings = {};
         const snapshot = async (): Promise<CaptureSnapshot | null> => {
+          const priorPhase = phase;
+          phase = 'tab';
           if (!alive || !checked.checked || epoch !== clickedEpoch) return null;
           const raw = (await browser.storage.local.get(KEY))[KEY];
           options = raw && typeof raw === 'object' ? raw as Settings : {};
           const tab = await focused();
           if (!tab || !alive || epoch !== clickedEpoch || tab.tabId !== pinned.tabId ||
               tab.windowId !== pinned.windowId || tab.url !== pinned.url) return null;
+          phase = priorPhase;
           return {...tab,captureEnabled:true,foregroundGesture:true,focused:true,incognito:false,idleState:'active',
             consentGeneration:clickedEpoch,navigationGeneration:clickedEpoch,focusGeneration:clickedEpoch,now:Date.now()};
         };
+        phase = 'storage';
         const client = makeVaultClient();
+        phase = 'tab';
         try {
           const coordinator = new CaptureCoordinator({
             now: () => performance.now(),
@@ -89,18 +104,24 @@ export function mountManualCapture(target: HTMLElement) {
             policy: () => new PolicyEngine({...(options.excludedDomains ? {block:options.excludedDomains} : {}),
               ...(options.pauseUntil === undefined ? {} : {pauseUntil:options.pauseUntil})}),
             acquire: async (windowId, format) => {
+              phase = 'capture';
               const local = browser.storage.session;
               const now = Date.now();
               const last = (await local.get(LIMIT))[LIMIT];
-              if (typeof last === 'number' && now - last < 1500) throw new Error('Capture rate limited');
+              if (typeof last === 'number' && now - last < 1500) {
+                rateLimited = true;
+                throw new Error('Capture rate limited');
+              }
               await local.set({[LIMIT]:now});
               if (!await snapshot()) throw new Error('Tab changed');
               const data = await browser.tabs.captureVisibleTab(windowId,format);
+              phase = 'encode';
               const match = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(data);
               if (!match?.[1] || match[1].length > 24 * 1024 * 1024) throw new Error('Invalid image response');
               return Uint8Array.from(atob(match[1]), ch => ch.charCodeAt(0));
             },
             prepare: async (input) => {
+              phase = 'encode';
               const bitmap = await createImageBitmap(new Blob([new Uint8Array(input)],{type:'image/jpeg'}));
               try {
                 const scale = Math.min(1,1280/Math.max(bitmap.width,bitmap.height));
@@ -113,6 +134,7 @@ export function mountManualCapture(target: HTMLElement) {
               } finally { bitmap.close(); }
             },
             commit: async (webp, authorize) => {
+              phase = 'storage';
               const ts = Date.now();
               const id = crypto.randomUUID();
               const origin = new URL(pinned.url);
@@ -125,8 +147,14 @@ export function mountManualCapture(target: HTMLElement) {
         } finally { client.close(); }
       });
     })().then(result => {
-      status.textContent = result === 'stored' ? 'Screenshot saved in this browser.' : 'Screenshot was not saved. Reopen on a permitted tab and try again.';
-    }, () => { status.textContent = 'Screenshot was not saved.'; }).finally(() => {
+      if (result === 'stored') status.textContent = 'Screenshot saved in this browser.';
+      else if (rateLimited || result === 'rate-limited') status.textContent = 'Wait a moment before saving another screenshot.';
+      else if (result === 'blocked') status.textContent = 'Screenshot was not saved. Reopen on a permitted tab and try again.';
+      else if (result === 'invalidated') status.textContent = 'The tab or capture permission changed. Reopen Earlier and try again.';
+      else if (result === 'busy') status.textContent = 'Earlier could not start this save. Reopen it and try again.';
+      else if (result === 'duplicate') status.textContent = failureMessage.encode;
+      else status.textContent = failureMessage[phase];
+    }, () => { status.textContent = failureMessage[phase]; }).finally(() => {
       checked.checked = false;
       checked.disabled = false;
       running = false;

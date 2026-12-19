@@ -66,7 +66,8 @@ action('Exclude this site', async () => {
   await update(prior => ({excludedDomains: [...new Set([...(Array.isArray(prior.excludedDomains) ? prior.excludedDomains : []), host])]}));
 });
 quick.append(state, actions);
-target.append(heading, summary, quick);
+target.append(heading);
 mountManualCapture(target);
+target.append(summary, quick);
 mountRecovery(target);
 void refresh().catch(() => { state.textContent = 'Could not read local capture settings.'; });

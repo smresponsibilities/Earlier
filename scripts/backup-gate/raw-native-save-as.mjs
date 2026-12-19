@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { launchRawSignedChromium } from '../smoke/raw-signed-chromium.mjs';
+import { inspectAxSaveActions } from './edge-hub-ax.mjs';
 
 const brand=process.argv[2]??'edge';
 assert(['edge','chrome'].includes(brand),'Native backup gate accepts edge or chrome only');
@@ -163,22 +164,30 @@ async function visibleHubTargets() {
   return (out.targetInfos??[]).filter(t=>hubUrls.has(t.url)&&hubTypes.has(t.type)&&typeof t.targetId==='string');
 }
 function locateHubControl(filename,arm) {
-  const r={state:'internal-document-not-verified',oneFixtureRow:false,oneSaveAs:false,focused:false};
+  const r={state:'internal-document-not-verified',oneFixtureRow:false,oneSaveAs:false,focused:false,domMatching:0,domHidden:0,domDisabled:0,domWrapper:0,domEligible:0};
+  globalThis.earlierVerifiedEdgeHubRow=null;
   if(window!==window.top||!['edge://downloads/hub','edge://downloads/hub/','edge://downloads-hub','edge://downloads-hub/'].includes(location.href))return r;
   r.state='target-not-visible';
   if(document.visibilityState!=='visible')return r;
   const whole=new RegExp('(?:^|[^\\p{L}\\p{N}_.-])'+filename.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g,'\\$&')+'(?:$|[^\\p{L}\\p{N}_.-])','iu');
   const visible=el=>el.getClientRects().length>0&&el.checkVisibility({visibilityProperty:true,opacityProperty:true});
-  const parent=el=>el.parentElement??el.getRootNode()?.host??null;
+  const parent=el=>el.assignedSlot??el.parentElement??el.getRootNode()?.host??null;
   const row=el=>['li','tr','downloads-item','edge-downloads-item','download-item','downloads-history-item'].includes(el.localName)||
     ['row','listitem'].includes(el.getAttribute('role'))||/^edge-.*download.*item$/.test(el.localName);
   const walk=(start,limit,visit)=>{
-    const roots=[start];let count=0;
+    const roots=[start],visited=new Set();let count=0;
     while(roots.length){
       const root=roots.shift(),w=document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT);
       for(let e=root.nodeType===Node.ELEMENT_NODE?root:w.nextNode();e;e=w.nextNode()){
+        if(visited.has(e))continue;
+        visited.add(e);
         if(++count>limit)return false;
         if(e.shadowRoot){if(roots.length>=32)return false;roots.push(e.shadowRoot);}
+        if(e.localName==='slot'){
+          const distributed=e.assignedElements?.({flatten:true})??[];
+          if(roots.length+distributed.length>32)return false;
+          roots.push(...distributed);
+        }
         visit(e);
       }
     }
@@ -198,10 +207,10 @@ function locateHubControl(filename,arm) {
   r.oneFixtureRow=rows.size===1;
   if(!r.oneFixtureRow){r.state='fixture-row-not-unique';return r;}
   const only=rows.values().next().value;
+  globalThis.earlierVerifiedEdgeHubRow=only;
   const actions=new Set();
   if(!walk(only,160,e=>{
-    if(!e.matches('button,[role=button],[role=menuitem],cr-button,fluent-button')||
-       e.disabled||e.getAttribute('aria-disabled')==='true'||!visible(e))return;
+    if(!e.matches('button,[role=button],[role=menuitem],cr-button,fluent-button'))return;
     let onRow=false;
     for(let p=e,d=0;p&&d<12;p=parent(p),d++){
       if(p===only){onRow=true;break;}
@@ -209,10 +218,16 @@ function locateHubControl(filename,arm) {
     }
     if(!onRow)return;
     const name=(e.getAttribute('aria-label')||e.getAttribute('title')||e.textContent||'').trim();
-    if(/^Save as(?![\p{L}\p{N}_])/iu.test(name))actions.add(e);
+    if(!/^Save as(?![\p{L}\p{N}_])/iu.test(name))return;
+    r.domMatching++;
+    if(e.matches('cr-button,fluent-button'))r.domWrapper++;
+    if(!visible(e)){r.domHidden++;return;}
+    if(e.disabled||e.getAttribute('aria-disabled')==='true'){r.domDisabled++;return;}
+    actions.add(e);
   })){r.state='scan-capped';return r;}
+  r.domEligible=actions.size;
   r.oneSaveAs=actions.size===1;
-  if(!r.oneSaveAs){r.state='save-as-not-unique';return r;}
+  if(!r.oneSaveAs){r.state=actions.size?'dom-duplicate-exact-save-as':'dom-no-exact-save-as';return r;}
   const button=actions.values().next().value;
   if(arm){
     globalThis.earlierVerifiedEdgeHubAction={button,row:only};
@@ -225,6 +240,77 @@ function locateHubControl(filename,arm) {
   r.state=r.focused?'exact-control-focused':'save-as-focus-not-verified';
   return r;
 }
+function attestHubAxButton(phase) {
+  const r={eligible:false,focused:false};
+  const row=globalThis.earlierVerifiedEdgeHubRow;
+  if(!row||!this.isConnected||window!==window.top||this.ownerDocument!==document||
+    !['edge://downloads/hub','edge://downloads/hub/','edge://downloads-hub','edge://downloads-hub/'].includes(location.href)||
+    document.visibilityState!=='visible')return r;
+  const parent=el=>el.assignedSlot??el.parentElement??el.getRootNode()?.host??null;
+  let matched=false;
+  for(let e=this,n=0;e&&n<16;e=parent(e),n++){
+    if(e===row){matched=true;break;}
+    if(e.inert||e.disabled||e.getAttribute('aria-disabled')==='true'||e.getAttribute('aria-hidden')==='true')return r;
+  }
+  if(!matched||!this.matches('button,[role=button],[role=menuitem],cr-button,fluent-button')||
+     !this.getClientRects().length||!this.checkVisibility({visibilityProperty:true,opacityProperty:true}))return r;
+  r.eligible=true;
+  if(phase==='arm'){
+    globalThis.earlierVerifiedEdgeHubAxAction={button:this,row};
+    this.focus({preventScroll:true});
+  }
+  let node=this;
+  for(let depth=0;node&&depth<8;depth++){
+    const root=node.getRootNode();
+    if(root.activeElement!==node)return r;
+    if(root===document){
+      const prior=globalThis.earlierVerifiedEdgeHubAxAction;
+      r.focused=prior?.button===this&&prior.row===row&&document.hasFocus()&&document.visibilityState==='visible';
+      return r;
+    }
+    node=root.host;
+  }
+  return r;
+}
+async function readHubAxAction(sessionId,phase,expectedBackend) {
+  const group='earlier-edge-hub-ax';
+  const send=(method,params)=>browser.send(method,params,sessionId);
+  try{
+    const {result:row}=await send('Runtime.evaluate',{expression:'globalThis.earlierVerifiedEdgeHubRow',objectGroup:group});
+    if(!row?.objectId||row.subtype!=='node')return {axState:'row-object-not-available'};
+    const {nodes}=await send('Accessibility.queryAXTree',{objectId:row.objectId});
+    const {counts,candidates,state}=inspectAxSaveActions(nodes);
+    const evidence={...counts,axState:state};
+    if(!candidates.length)return evidence;
+    const eligible=[];
+    for(const backendNodeId of candidates){
+      const {object}=await send('DOM.resolveNode',{backendNodeId,objectGroup:group});
+      if(!object?.objectId||object.subtype!=='node')continue;
+      const call=invokeAx(object.objectId,'inspect');
+      if((await call)?.eligible)eligible.push({backendNodeId,objectId:object.objectId});
+    }
+    evidence.axEligible=eligible.length;
+    if(eligible.length!==1)return {...evidence,axState:eligible.length?'duplicate-composed-controls':'composed-control-not-eligible'};
+    const exact=eligible[0];
+    if(expectedBackend!==undefined&&expectedBackend!==exact.backendNodeId)return {...evidence,axState:'ax-control-changed'};
+    const proof=await invokeAx(exact.objectId,phase);
+    if(!proof?.eligible)return {...evidence,axState:'composed-control-not-eligible'};
+    return {...evidence,backendNodeId:exact.backendNodeId,axState:proof.focused?'focused':'focus-not-verified',axFocused:proof.focused===true};
+  }catch{return {axState:'query-unsupported'};}
+  finally{await send('Runtime.releaseObjectGroup',{objectGroup:group}).catch(()=>{});}
+  async function invokeAx(objectId,phase) {
+    const result=await send('Runtime.callFunctionOn',{objectId,functionDeclaration:attestHubAxButton.toString(),
+      arguments:[{value:phase}],returnByValue:true});
+    if(result.exceptionDetails)throw new Error('Verified AX object call failed');
+    return result.result?.value;
+  }
+}
+function keepAxReceipt(proof) {
+  const {backendNodeId,...safe}=proof;
+  Object.assign(edgeHub,safe);
+  return backendNodeId;
+}
+
 async function sameWindowId(targetId) {
   const result=await browser.send('Browser.getWindowForTarget',{targetId});
   return Number.isSafeInteger(result.windowId)&&result.windowId>0?result.windowId:null;
@@ -327,9 +413,18 @@ async function driveEdgeHub(before,isHelperActive,overview) {
         if(ret.exceptionDetails||!ret.result?.value)throw new Error('Attested Hub evaluation failed');
         return ret.result.value;
       };
-      Object.assign(edgeHub,await sample(true));
+      Object.assign(edgeHub,await sample(false));
       if(edgeHub.state==='internal-document-not-verified')return;
-      if(!edgeHub.focused){await delay(120);continue;}
+      if(!edgeHub.oneFixtureRow){await delay(120);continue;}
+      const ax=await readHubAxAction(sessionId,'arm');
+      const backend=keepAxReceipt(ax);
+      const useDom=ax.axState==='query-unsupported';
+      if(useDom){
+        Object.assign(edgeHub,await sample(true));
+        if(!edgeHub.focused){await delay(120);continue;}
+      }else if(!ax.axFocused||!Number.isSafeInteger(backend)){
+        edgeHub.state='computed-save-as-not-verified';await delay(120);continue;
+      }
       const newest=await eligibleHubTargets();
       if(newest.length!==1||newest[0].targetId!==targetId||(topLevel&&!createdHubType(newest[0].type))){edgeHub.state='hub-target-changed';return;}
       if((await sameWindowId(targetId))!==mainWindowId||(await sameWindowId(page.targetId))!==mainWindowId){
@@ -337,9 +432,16 @@ async function driveEdgeHub(before,isHelperActive,overview) {
       }
       if(await hasNativeFile()||!isHelperActive()){edgeHub.state='native-step-no-longer-needed';return;}
       Object.assign(edgeHub,await sample(false));
+      if(!useDom){
+        const final=await readHubAxAction(sessionId,'verify',backend);
+        keepAxReceipt(final);
+        edgeHub.oneSaveAs=final.axEligible===1;
+        edgeHub.focused=final.axFocused===true;
+      }
       if(!edgeHub.focused||!edgeHub.oneFixtureRow||!edgeHub.oneSaveAs||!isHelperActive()||released){
         edgeHub.state='save-as-focus-not-verified';return;
       }
+      edgeHub.actionSelection=useDom?'raw-dom':'composed-ax';
       // Raw CDP may perform this middle step once; it never satisfies the
       // native-window ownership, actual dialog dwell, or Windows confirm gate.
       released=true;

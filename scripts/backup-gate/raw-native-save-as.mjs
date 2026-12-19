@@ -31,7 +31,7 @@ let browser,page,phase='profile',version;
 const noSettings=()=>({promptPref:null,settingsPageReached:false,settingsPrivateAvailable:false,allowlistedPrefs:{}});
 let settings=noSettings();
 let inputProof=null,exportEvidence=null,exportStatus='other';
-let edgeHub={state:'not-attempted',targetType:null,route:null,navigation:null,windowVerified:false,exactTargetCount:0,preExistingExact:false,oneFixtureRow:false,oneSaveAs:false,focused:false,enterSent:false};
+let edgeHub={state:'not-attempted',targetType:null,route:null,navigation:null,windowVerified:false,liveWindowMappingUnsupported:false,ignoredKnownLiveBrowserUi:false,exactTargetCount:0,preExistingExact:false,oneFixtureRow:false,oneSaveAs:false,focused:false,enterSent:false};
 let code='fixture-failed';
 
 function invoke(page,fn,...args) {
@@ -238,7 +238,12 @@ async function driveEdgeHub(before,isHelperActive,overview) {
   if(!before){edgeHub.state='target-discovery-unsupported';return;}
   edgeHub.preExistingExact=before.length>0;
   if(edgeHub.preExistingExact){edgeHub.state='preexisting-hub-target';return;}
-  let sessionId,targetId,topLevel,released=false,preparedSince=0;
+  let sessionId,targetId,topLevel,ignoredLive,released=false,preparedSince=0;
+  const eligibleHubTargets=async()=>{
+    const raw=await visibleHubTargets();
+    edgeHub.exactTargetCount=Math.min(8,raw.length);
+    return raw.filter(t=>!(ignoredLive&&t.targetId===ignoredLive.id&&t.type==='browser_ui'&&t.url===ignoredLive.url));
+  };
   try{
     const mainWindowId=await sameWindowId(page.targetId);
     if(!mainWindowId){edgeHub.state='overview-window-not-verified';return;}
@@ -248,17 +253,20 @@ async function driveEdgeHub(before,isHelperActive,overview) {
       const prepared=await originalExportPrepared(overview);
       if(!prepared){edgeHub.state='trusted-export-not-prepared';await delay(120);continue;}
       if(!preparedSince)preparedSince=Date.now();
-      let hits=await visibleHubTargets();
-      edgeHub.exactTargetCount=Math.min(8,hits.length);
+      const hits=await eligibleHubTargets();
       if(hits.length>1){edgeHub.state='ambiguous-hub-target';return;}
+      if(ignoredLive&&!topLevel&&hits.length){edgeHub.state='unexpected-hub-target-after-live-rejection';return;}
       if(!hits.length){
-        edgeHub.state='hub-target-not-observed';
-        if(targetId||Date.now()-preparedSince<1250){await delay(120);continue;}
+        edgeHub.state=ignoredLive?'live-hub-window-mapping-unsupported':'hub-target-not-observed';
+        if(targetId||(!ignoredLive&&Date.now()-preparedSince<1250)){await delay(120);continue;}
         // Exactly one deliberate top-level attempt, never an arbitrary browser
         // window and never before the original app has prepared its export.
         if(!(await originalExportPrepared(overview))||await hasNativeFile()||!isHelperActive())return;
         if(await sameWindowId(page.targetId)!==mainWindowId){edgeHub.state='overview-window-not-verified';return;}
-        if((await visibleHubTargets()).length!==0){await delay(120);continue;}
+        if((await eligibleHubTargets()).length!==0){
+          if(ignoredLive){edgeHub.state='unexpected-hub-target-after-live-rejection';return;}
+          await delay(120);continue;
+        }
         edgeHub.route='top-level';
         topLevel=await browser.newPage();
         targetId=topLevel.targetId;
@@ -266,7 +274,7 @@ async function driveEdgeHub(before,isHelperActive,overview) {
         if((await sameWindowId(targetId))!==mainWindowId){edgeHub.state='hub-window-mismatch';return;}
         edgeHub.windowVerified=true;
         if(!isHelperActive()||await hasNativeFile()){edgeHub.state='native-step-no-longer-needed';return;}
-        const nav=await topLevel.send('Page.navigate',{url:'edge://downloads/hub'});
+        const nav=await topLevel.send('Page.navigate',{url:ignoredLive?'edge://downloads-hub/':'edge://downloads/hub'});
         if(nav.errorText){edgeHub.state='hub-navigation-rejected';return;}
         const navLimit=Math.min(until,Date.now()+2400);
         let committed=null;
@@ -287,7 +295,22 @@ async function driveEdgeHub(before,isHelperActive,overview) {
       edgeHub.targetType=target.type;
       edgeHub.navigation=hubRoute(target.url);
       if(targetId&&targetId!==target.targetId){edgeHub.state='hub-target-changed';return;}
-      if((await sameWindowId(target.targetId))!==mainWindowId){edgeHub.state='hub-window-mismatch';return;}
+      if(topLevel&&target.type!=='page'){edgeHub.state='top-level-target-not-ordinary';return;}
+      // Browser UI targets can be observable without having an ordinary
+      // Browser.getWindowForTarget mapping. Never attach/input in this case.
+      let targetWindowId;
+      try{targetWindowId=await sameWindowId(target.targetId);}catch(error){
+        if(target.type!=='browser_ui'||targetId||topLevel||ignoredLive||released)throw error;
+        targetWindowId=null;
+      }
+      if(targetWindowId===null&&target.type==='browser_ui'&&!targetId&&!topLevel&&!ignoredLive&&!released){
+        ignoredLive={id:target.targetId,url:target.url};
+        edgeHub.liveWindowMappingUnsupported=true;
+        edgeHub.ignoredKnownLiveBrowserUi=true;
+        edgeHub.state='live-hub-window-mapping-unsupported';
+        continue;
+      }
+      if(targetWindowId!==mainWindowId){edgeHub.state='hub-window-mismatch';return;}
       edgeHub.windowVerified=true;
       if(!sessionId){
         edgeHub.route='live-flyout';
@@ -304,8 +327,8 @@ async function driveEdgeHub(before,isHelperActive,overview) {
       Object.assign(edgeHub,await sample(true));
       if(edgeHub.state==='internal-document-not-verified')return;
       if(!edgeHub.focused){await delay(120);continue;}
-      const newest=await visibleHubTargets();
-      if(newest.length!==1||newest[0].targetId!==targetId){edgeHub.state='hub-target-changed';return;}
+      const newest=await eligibleHubTargets();
+      if(newest.length!==1||newest[0].targetId!==targetId||(topLevel&&newest[0].type!=='page')){edgeHub.state='hub-target-changed';return;}
       if((await sameWindowId(targetId))!==mainWindowId||(await sameWindowId(page.targetId))!==mainWindowId){
         edgeHub.state='hub-window-mismatch';return;
       }

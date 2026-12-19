@@ -42,7 +42,7 @@ function cdp(method, params = {}, sessionId) {
 }
 
 async function evaluate(session, expression) {
-  const r = await cdp('Runtime.evaluate', {expression, returnByValue:true}, session);
+  const r = await cdp('Runtime.evaluate', {expression, returnByValue:true, awaitPromise:true}, session);
   assert(!r.exceptionDetails, 'Native popup JavaScript evaluation failed');
   return r.result.value;
 }

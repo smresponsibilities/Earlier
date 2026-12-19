@@ -27,7 +27,7 @@ test('tabless native popup is document-bound even when Chromium omits MessageSen
   assert.equal(await verifyPopupDocument({getContexts},sender,'test',popup,'stale'),false);
 });
 
-function worker(dirty=false){
+function worker(dirty=false,streamError='test transport error'){
   const win={id:3,type:'normal',state:'normal',focused:true,incognito:false};
   let data:Record<string,unknown>=dirty?{[marker]:true}:{};
   let hasPermission=true;
@@ -35,7 +35,7 @@ function worker(dirty=false){
   let listener:Handler|undefined;
   const event={addListener:vi.fn()};
   const remove=vi.fn(async()=>{hasPermission=false;return true;});
-  const getMediaStreamId=vi.fn(async()=>{assert.equal(data[marker],true);throw new Error('test transport error');});
+  const getMediaStreamId=vi.fn(async()=>{assert.equal(data[marker],true);throw new Error(streamError);});
   Object.assign(mock.browser,{
     runtime:{id:'test',getURL:(path:string)=>new URL(path.replace(/^\//,''),root).href,onMessage:{addListener:(fn:Handler)=>{listener=fn;}},
       onConnect:event},
@@ -82,4 +82,16 @@ test('prior worker crash revokes marked capture without restarting it', async ()
   assert.equal((await w.send('status')).status,'off');
   assert.equal(w.remove.mock.calls.length,1);
   assert.equal(w.getMediaStreamId.mock.calls.length,0);
+});
+
+test('a browser refusal of a cached pre-consent tab grant preserves dormant consent until explicit revoke', async () => {
+  const w=worker(false,'Extension has not been invoked for the current page (see activeTab permission). Chrome pages cannot be captured.');
+  const result=await w.send('start');
+  assert.equal(result.status,'off');
+  assert.equal(result.startStage,'stream-id');
+  assert.equal(result.reason,'fresh-toolbar-tab');
+  assert.equal(w.getMediaStreamId.mock.calls.length,1);
+  assert.equal(w.remove.mock.calls.length,0);
+  assert.equal((await w.send('stop')).reason,'explicit');
+  assert.equal(w.remove.mock.calls.length,1);
 });

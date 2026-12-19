@@ -25,7 +25,8 @@ for(const browser of ['chrome','edge']) for(const scenario of ['deny','allow']){
     x.denied?.rows===0&&x.denied?.permissionAbsent&&x.denied?.trackLive===false&&
     x.manualAfterDeny?.trustedNativePopup&&x.manualAfterDeny?.previewVisible&&x.manualAfterDeny?.rows===1&&
     x.manualAfterDeny?.originOnly&&x.manualAfterDeny?.permissionAbsent&&x.manualAfterDeny?.trackLive===false:
-    x.permissionBeforeFreshStart?.present&&x.permissionBeforeFreshStart?.zeroTracks&&x.permissionBeforeFreshStart?.rowsUnchanged&&
+    x.cachedTabGrant?.outcome==='browser-rejected-pre-consent-tab-grant'&&x.cachedTabGrant?.permissionRetained&&
+    x.cachedTabGrant?.zeroTracks&&x.cachedTabGrant?.rowsUnchanged&&x.permissionBeforeFreshStart?.present&&x.permissionBeforeFreshStart?.zeroTracks&&x.permissionBeforeFreshStart?.rowsUnchanged&&
     x.positive?.rows>=2&&x.positive?.originOnly&&x.positive?.overviewPlayed&&x.positive?.blurStopped&&
     x.races?.length===15&&new Set(x.races.map(r=>r.kind)).size===5&&
     x.races.every(r=>r.stopAttested&&r.sampledBefore===r.sampledAfter&&r.protectedDurableRows===0)&&

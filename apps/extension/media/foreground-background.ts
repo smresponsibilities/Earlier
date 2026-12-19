@@ -43,7 +43,7 @@ export function registerForegroundCapture(ensureDocument:()=>Promise<void>,close
     await browser.storage.local.remove(CRASH_MARKER);
     return true;
   })().catch(()=>false);
-  function stop(s:Active,why:ForegroundReason) {
+  function stop(s:Active,why:ForegroundReason,keepDormantPermission=false) {
     if(active!==s)return draining??Promise.resolve();
     active=undefined;reason=why;clearTimeout(s.timer);clearTimeout(s.focusTimer);
     if(s.token)gate.stop(s.token);
@@ -51,7 +51,7 @@ export function registerForegroundCapture(ensureDocument:()=>Promise<void>,close
       const clear=browser.action.setBadgeText({text:''}).catch(()=>{});
       const removed=(async()=>{
         await s.marking?.catch(()=>{});
-        return revoke();
+        return keepDormantPermission || revoke();
       })();
       const quiet=!s.initiated || await send('stop',s).catch(()=>false)===true;
       await clear;
@@ -138,7 +138,21 @@ export function registerForegroundCapture(ensureDocument:()=>Promise<void>,close
       const latest=await observe(s,true);
       if(!latest||!gate.authorize(token,latest,clock()))throw new Error('binding');
       startStage='stream-id';
-      const streamId=await api?.tabCapture?.getMediaStreamId({targetTabId:s.tabId});
+      let streamId:string|undefined;
+      try{
+        streamId=await api?.tabCapture?.getMediaStreamId({targetTabId:s.tabId});
+      }catch(error){
+        // activeTab may have been granted before optional tabCapture was granted.
+        // Chromium does not upgrade an existing per-tab grant via another toolbar
+        // invocation. It must mint a fresh per-tab grant; never obtain a stream
+        // from another tab or navigate the user's current tab on their behalf.
+        if(error instanceof Error&&/^Extension has not been invoked for the current page[ .(]/i.test(error.message)&&active===s){
+          await stop(s,'fresh-toolbar-tab',true);
+          return status();
+        }
+        throw error;
+      }
+      startStage='stream-recheck';
       const after=await observe(s,true);
       if(!streamId||!after||!gate.authorize(token,after,clock()))throw new Error('binding');
       startStage='badge';
@@ -234,7 +248,7 @@ export function registerForegroundCapture(ensureDocument:()=>Promise<void>,close
       if(m.kind==='foreground-session/stop'){
         if(active)await stop(active,'explicit');
         else if(draining)await draining;
-        else if(!await revoke())reason='capture-error';
+        else reason=await revoke()?'explicit':'capture-error';
         return status();
       }
       if(drainBlocked)return failure('recovery-marker');

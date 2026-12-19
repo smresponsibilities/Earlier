@@ -63,3 +63,12 @@ set before touching media and cleared after successful teardown/revocation. If
 it survives a worker or browser restart, the fresh worker revokes the grant;
 it never restores a recording or target. The media watchdog still tears down
 the stream independently of startup recovery.
+
+Chromium separately requires a browser-minted per-tab stream grant. If
+Earlier already held an activeTab grant when optional tabCapture was
+approved, reopening the popup on the same tab may not upgrade that grant.
+Earlier does not retarget or navigate automatically: open the page in a new
+tab, invoke the toolbar again, and explicitly choose Start. A browser
+refusal before any stream leaves consent dormant so the user can retry or
+revoke it. The signed test exercises the pre-consent tab refusal and the
+fresh-tab path separately.

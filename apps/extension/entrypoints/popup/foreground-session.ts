@@ -50,7 +50,9 @@ export function mountForegroundSession(target: HTMLElement) {
     start.hidden = canStop;
     start.disabled = !scope || !!operation || granted === null;
     start.textContent = granted === true ? 'Start 10-minute tab session' : 'Allow tab capture';
-    stop.hidden = !canStop;
+    const retryOnNewTab=snapshot?.status==='off'&&snapshot.reason==='fresh-toolbar-tab'&&granted===true;
+    stop.hidden = !canStop&&!retryOnNewTab;
+    stop.textContent=retryOnNewTab?'Revoke tab capture permission':'Stop session now';
     stop.disabled = operation === 'stop' || snapshot?.status === 'stopping';
     let message = notice || 'No eligible active tab.';
     if (operation === 'stop' || snapshot?.status === 'stopping') message = 'Stopping session…';
@@ -60,7 +62,8 @@ export function mountForegroundSession(target: HTMLElement) {
       message = 'Recording this tab · ' + snapshot.frames + ' / 30 frames · ' + time + ' left';
     } else if (operation === 'start' || snapshot?.status === 'starting') message = 'Starting session…';
     else if (!snapshot) message = notice || 'Could not verify session status.';
-    else if (scope && !notice) message = granted === false ? 'Allow tab capture, then reopen Earlier and choose Start. Nothing records until you start.' : 'Session off';
+    else if (scope && !notice) message = granted === false ? 'Allow tab capture, then open the page in a new tab and choose Start in Earlier. Nothing records until you start.' : 'Session off';
+    if(retryOnNewTab&&!operation)message='The browser needs a fresh tab grant. Open the page in a new tab, then reopen Earlier and choose Start.';
     if (status.textContent !== message) status.textContent = message;
     const announcement = knownRunning ? 'Recording this tab.' : message;
     if (a11yStatus.textContent !== announcement) a11yStatus.textContent = announcement;
@@ -107,6 +110,7 @@ export function mountForegroundSession(target: HTMLElement) {
         void browser.permissions.request(permission).then(allowed => {
           if (current !== generation || disposed) return;
           granted = allowed;
+          if (allowed) notice = 'Permission granted. Open the page in a new tab, reopen Earlier, then choose Start.';
           if (!allowed) notice = 'Permission not granted. Session remains off.';
         }, () => {
           if (current === generation && !disposed) notice = 'Permission not granted. Session remains off.';

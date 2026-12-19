@@ -244,9 +244,15 @@ const sessionStatus=page=>call(page,async()=>{
 async function begin(parent,{decision='grant',requirePrompt=false}={}){
   const gatePhase=result.phase;
   phase(gatePhase+'-toolbar-open');
-  let popup=await openPopup(parent);
+  const permissionNeeded=!await permission();
+  // Browser kTabCaptureForTab is minted on a native toolbar invocation after
+  // runtime consent. An activeTab grant cached before consent is not upgraded.
+  // Exercise the real grant on a disposable fixture tab, then start via a
+  // separate native action on the untouched target tab. Deny remains same-tab.
+  const consentTab=permissionNeeded&&decision==='grant'?await launched.browser.newPage(route('article')):parent;
+  let popup=await openPopup(consentTab);
   let proof=null;
-  if(!await permission()){
+  if(permissionNeeded){
     const beforeGrant=await vault();
     phase(gatePhase+'-permission-os-key');
     await uiClick(popup,grantLabel,'#popup-foreground-session',true);
@@ -264,13 +270,36 @@ async function begin(parent,{decision='grant',requirePrompt=false}={}){
     await until(permission,p=>p===(decision==='grant'),'native-permission-result-not-observed');
     assert.equal((await tracks()).live,0,'permission-alone-started-a-live-track');
     stable(beforeGrant,await vault());
-    if(!survived)popup=await openPopup(parent);
+    if(decision==='deny'&&!survived)popup=await openPopup(parent);
     if(decision==='deny'){
       await until(()=>sessionText(popup),s=>typeof s==='string'&&(
         s.includes('Permission not granted')||s.includes(grantLabel)),'denial-state-not-visible');
       phase(gatePhase);return popup;
     }
-    if(requirePrompt)result.permissionBeforeFreshStart={present:true,zeroTracks:true,rowsUnchanged:true};
+    if(requirePrompt){
+      if(!survived)popup=await openPopup(consentTab);
+      phase(gatePhase+'-cached-tab-grant');
+      await uiClick(popup,startLabel,'#popup-foreground-session',true);
+      let cached;
+      try {
+        cached=await until(()=>sessionStatus(popup),s=>s?.status==='running'||
+          (s?.status==='off'&&s.startStage==='stream-id'&&s.reason==='fresh-toolbar-tab'),'cached-tab-grant-outcome-not-attested',4500);
+      } catch(error) {
+        const state=await sessionStatus(popup).catch(()=>null);
+        result.cachedTabGrant={outcome:'unattested',reason:state?.reason??null,startStage:state?.startStage??null,permissionPresent:await permission()};
+        throw error;
+      }
+      assert.equal(cached.reason,'fresh-toolbar-tab','cached tab unexpectedly became stream-capable; re-evaluate browser behavior');
+      assert.equal(await permission(),true,'browser-refused-target-revoked-dormant-permission');
+      assert.equal((await tracks()).live,0,'browser-refused-target-started-track');
+      stable(beforeGrant,await vault());
+      result.cachedTabGrant={outcome:'browser-rejected-pre-consent-tab-grant',startStage:cached.startStage,
+        permissionRetained:true,zeroTracks:true,rowsUnchanged:true};
+      result.permissionBeforeFreshStart={present:true,zeroTracks:true,rowsUnchanged:true};
+    }
+    if(survived||requirePrompt)await endPopup(consentTab);
+    await consentTab.close();
+    popup=await openPopup(parent);
   }else assert(decision==='grant'&&!requirePrompt,'unexpected-existing-grant-for-native-decision');
   phase(gatePhase+'-fresh-start-os-key');
   await uiClick(popup,startLabel,'#popup-foreground-session',true);
@@ -281,9 +310,9 @@ async function begin(parent,{decision='grant',requirePrompt=false}={}){
     const status=['off','starting','running','stopping'].includes(state?.status)?state.status:null;
     const popupStage=await call(popup,()=>document.querySelector('#popup-foreground-session')?.dataset.startStage).catch(()=>null);
     const allowedStages=['popup-active-tab','popup-sender-context','popup-request','popup-transport','foreground',
-      'permission-check','policy','recovery-marker','offscreen','recheck','stream-id','badge','media','ready'];
+      'permission-check','policy','recovery-marker','offscreen','recheck','stream-id','stream-recheck','badge','media','ready'];
     const startStage=allowedStages.includes(popupStage)?popupStage:allowedStages.includes(state?.startStage)?state.startStage:null;
-    const reason=['unavailable','permission-required','not-foreground','restricted','context-changed','expired','limit','explicit','worker-lost','capture-error'].includes(state?.reason)?state.reason:null;
+    const reason=['unavailable','permission-required','not-foreground','restricted','fresh-toolbar-tab','context-changed','expired','limit','explicit','worker-lost','capture-error'].includes(state?.reason)?state.reason:null;
     result.startFailure={status,startStage,reason,permissionPresent:await permission().catch(()=>null),
       popupRetained:(await popupTargets()).some(t=>t.targetId===popup.targetId),tracks:await tracks().catch(()=>null)};
     throw error;

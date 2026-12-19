@@ -1,14 +1,23 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { verifyFirefoxReel } from './firefox-reel.mjs';
+import { createFixture } from '../smoke/windows-fixture-server.mjs';
 import { fileURLToPath } from 'node:url';
-const { firefox } = await import(new URL('../../.test-tools/node_modules/playwright/index.mjs', import.meta.url).href);
+const native=process.env.EARLIER_WINDOWS_NATIVE_FIREFOX==='1';
+const executable=process.env.EARLIER_FIREFOX_EXECUTABLE;
+const testedSha=process.env.EARLIER_EXPECTED_SHA;
+const receiptDirectory=process.env.EARLIER_FIREFOX_RECEIPT_DIRECTORY;
+if(native){
+  assert.equal(process.platform,'win32','Signed Firefox native gate needs Windows');
+  assert(executable && receiptDirectory && /^[0-9a-f]{40}$/.test(testedSha??''),'Native Firefox gate requires signed executable and exact-checkout receipt inputs');
+  assert.equal(execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),testedSha);
+}
 
-const path=fileURLToPath(new URL('../../apps/extension/.output/firefox-mv3/',import.meta.url));
+let path=fileURLToPath(new URL('../../apps/extension/.output/firefox-mv3/',import.meta.url));
 const addonId='earlier@shivammahajan.com';
 const uuid='ef020455-4501-47d0-97e5-ba6189d6f498';
 const profile=await mkdtemp(join(tmpdir(),'earlier-t05-firefox-'));
@@ -23,9 +32,29 @@ const prefs={
 };
 await writeFile(join(profile,'user.js'),Object.entries(prefs).map(([key,value])=>
   'user_pref('+JSON.stringify(key)+', '+JSON.stringify(value)+');').join('\n')+'\n');
-const exec=process.env.EARLIER_FIREFOX_EXECUTABLE || firefox.executablePath();
-const child=spawn(exec,['--headless','--no-remote','--profile',profile,'--remote-debugging-port','0','about:blank'],{stdio:['ignore','pipe','pipe']});
-let ws,timer;
+if(native){
+  const signedFile=JSON.parse(execFileSync('powershell.exe',[
+    '-NoProfile','-NonInteractive','-Command',
+    "$p=$env:EARLIER_FIREFOX_EXECUTABLE; $s=Get-AuthenticodeSignature -LiteralPath $p; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch '(?:^|,\\s*)O=Mozilla Corporation(?:,|$)') { throw 'Expected valid Mozilla Authenticode signature' }; $f=Get-Item -LiteralPath $p; @{version=$f.VersionInfo.ProductVersion;sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant()} | ConvertTo-Json -Compress"
+  ],{encoding:'utf8',timeout:30_000}));
+  assert(signedFile.version && /^[0-9a-f]{64}$/.test(signedFile.sha256));
+  const original=path;
+  path=join(profile,'test-addon');
+  await cp(original,path,{recursive:true});
+  const manifestPath=join(path,'manifest.json');
+  const manifest=JSON.parse(await readFile(manifestPath,'utf8'));
+  assert((manifest.permissions??[]).includes('activeTab'));
+  assert.equal((manifest.host_permissions??[]).length,0);
+  manifest.commands??={};
+  manifest.commands._execute_action??={suggested_key:{default:'Ctrl+Shift+Y'}};
+  assert.equal(manifest.commands._execute_action.suggested_key?.default,'Ctrl+Shift+Y');
+  await writeFile(manifestPath,JSON.stringify(manifest));
+  await mkdir(receiptDirectory,{recursive:true});
+  await writeFile(join(receiptDirectory,'browser.json'),JSON.stringify({testedSha,...signedFile,temporarilyInstalledTestManifest:true},null,2)+'\n');
+}
+const exec=executable || (await import(new URL('../../.test-tools/node_modules/playwright/index.mjs', import.meta.url).href)).firefox.executablePath();
+const child=spawn(exec,[...(native?[]:['--headless']),'--no-remote','--profile',profile,'--remote-debugging-port','0','about:blank'],{stdio:['ignore','pipe','pipe']});
+let ws,timer,server,command;
 try {
   const endpoint=await new Promise((resolve,reject)=>{
     const read=b=>{
@@ -40,7 +69,7 @@ try {
   ws=new WebSocket(endpoint+'/session');
   await Promise.race([once(ws,'open'),once(ws,'error').then(()=>{throw new Error('BiDi websocket failed');})]);
   let next=0;
-  function command(method,params) {
+  command=function(method,params) {
     const id=++next;
     return new Promise((resolve,reject)=>{
       const done=event=>{
@@ -55,12 +84,68 @@ try {
       ws.addEventListener('message',done);
       ws.send(JSON.stringify({id,method,params}));
     });
-  }
+  };
   await command('session.new',{capabilities:{alwaysMatch:{}}});
+  const initial=(await command('browsingContext.getTree',{maxDepth:0})).contexts[0].context;
   const install=await command('webExtension.install',{extensionData:{type:'path',path}});
   assert.equal(install.extension,addonId);
   const tree=await command('browsingContext.getTree',{maxDepth:0});
   const context=tree.contexts[0].context;
+  if(native){
+    const deny=process.env.EARLIER_NATIVE_DENIAL_ONLY==='1';
+    const origin='moz-extension://'+uuid;
+    const evalIn=async(context,expression)=>{
+      const result=await command('script.evaluate',{target:{context},expression,awaitPromise:true});
+      assert.equal(result.type,'success','Fixture script evaluation failed');
+      return result.result.value;
+    };
+    const poll=async(check,label)=>{
+      for(let i=0;i<75;i++){
+        const value=await check();
+        if(value)return value;
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      throw new Error(label);
+    };
+    const contexts=async()=>(await command('browsingContext.getTree',{maxDepth:0})).contexts;
+    const navigate=(context,url)=>command('browsingContext.navigate',{context,url,wait:'complete'});
+    const welcome=tree.contexts.find(tab=>tab.url===origin+'/welcome.html');
+    const setup=welcome?.context??(await command('browsingContext.create',{type:'tab'})).context;
+    if(!welcome) await navigate(setup,origin+'/welcome.html');
+    for(const caption of ['Next','Skip import','Next','Start Visual Timeline']){
+      await poll(()=>evalIn(setup,'(()=>{const target=[...document.querySelectorAll("button")].find(e=>e.textContent.trim()==='+JSON.stringify(caption)+'&&!e.disabled&&e.getClientRects().length);if(!target)return false;target.click();return true})()'),'Welcome fixture step not available');
+    }
+    const overviewURL=await poll(()=>evalIn(setup,'[...document.querySelectorAll("a")].find(e=>e.textContent.trim()==="Open full overview")?.href??""'),'Onboarding did not finish');
+    assert.equal(new URL(overviewURL).protocol,'moz-extension:');
+    assert.equal(new URL(overviewURL).hostname,uuid);
+    await navigate(setup,overviewURL);
+    await poll(()=>evalIn(setup,'document.body?.innerText.includes("No saved moments yet.")'),'Fresh vault was not empty');
+    server=createFixture();
+    server.listen(0,'127.0.0.1');
+    await once(server,'listening');
+    const site='http://127.0.0.1:'+server.address().port;
+    const targetURL=site+(deny?'/login':'/article?tab=1#section-2');
+    const target=initial===setup?(await command('browsingContext.create',{type:'tab'})).context:initial;
+    await navigate(target,targetURL);
+    await command('browsingContext.activate',{context:target});
+    await poll(()=>evalIn(target,'location.href==='+JSON.stringify(targetURL)+' && document.visibilityState==="visible"'),'Exact local fixture is not the active Firefox tab');
+    assert((await contexts()).some(tab=>tab.context===target&&tab.url===targetURL));
+    const status=deny?'Screenshot was not saved. Reopen on a permitted tab and try again.':'Screenshot saved in this browser.';
+    execFileSync('powershell.exe',[
+      '-STA','-NoProfile','-NonInteractive','-File',fileURLToPath(new URL('../capture-gate/windows-firefox-action.ps1',import.meta.url)),
+      '-BrowserPid',String(child.pid),'-BrowserExecutable',executable,'-ProfileDirectory',profile,'-ExpectedStatus',status,'-Scenario',deny?'denial':'positive',
+    ],{stdio:'inherit',timeout:45_000});
+    const rows=JSON.parse(await evalIn(setup,'new Promise((resolve,reject)=>{const req=indexedDB.open("earlier-vault-v1");req.onerror=()=>reject(req.error);req.onsuccess=()=>{const db=req.result;const r=db.transaction("frames").objectStore("frames").getAll();r.onsuccess=()=>{db.close();resolve(JSON.stringify(r.result.map(({url,bytes})=>({url,bytes}))));};r.onerror=()=>{db.close();reject(r.error);};};})'));
+    assert.equal(rows.length,deny?0:1);
+    if(!deny){
+      assert.equal(rows[0].url,site+'/','Persist only the local fixture origin');
+      assert(rows[0].bytes>0,'Positive fixture has no saved pixels');
+    }
+    const report={engine:'signed-mozilla-firefox',nativeInput:'os-shortcut-and-mouse',scenario:deny?'policy-denial':'query-anchor-save',durableRows:rows.length,preClickProtectedPage:deny,inlineThumbnailEvidence:'not-checked',testedSha,temporarilyInstalledTestManifest:true,physicalWindows:false};
+    await writeFile(join(receiptDirectory,report.scenario+'.json'),JSON.stringify(report,null,2)+'\n',{flag:'wx'});
+    console.log(JSON.stringify(report));
+    await command('webExtension.uninstall',{extension:addonId});
+  } else {
   await command('browsingContext.navigate',{context,url:'moz-extension://'+uuid+'/popup.html',wait:'complete'});
   const x=await command('script.evaluate',{target:{context},awaitPromise:true,expression:`(async()=>{
     const canvas=document.createElement('canvas'); canvas.width=96; canvas.height=64;
@@ -81,7 +166,12 @@ try {
   await verifyFirefoxReel({command,context,rewind:'moz-extension://'+uuid+'/rewind.html',downloads});
   await command('webExtension.uninstall',{extension:addonId});
   console.log('Packaged Firefox MV3 event page returned WebP metadata, then a session duplicate.');
+  }
 } finally {
+  if(native && ws?.readyState===WebSocket.OPEN && command){
+    await Promise.race([command('browser.close',{}).catch(()=>{}),new Promise(resolve=>setTimeout(resolve,2500))]);
+  }
+  if(server?.listening){server.closeAllConnections(); await new Promise(resolve=>server.close(resolve));}
   clearTimeout(timer);
   ws?.close();
   if(child.exitCode===null) {

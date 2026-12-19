@@ -7,6 +7,7 @@ on:
       - 'apps/extension/**'
       - 'packages/**'
       - 'scripts/capture-gate/**'
+      - 'scripts/image-gate/firefox-extension.mjs'
       - 'scripts/active-tab-probe/**'
       - 'apps/demo-site/**'
       - 'scripts/smoke/windows-fixture-server.mjs'
@@ -224,5 +225,64 @@ jobs:
         with:
           name: earlier-signed-chrome-native-receipts
           path: ${{ runner.temp }}/earlier-chrome-native/*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  windows-signed-firefox-native-capture:
+    name: Hosted Windows signed Firefox native action
+    needs: windows-native-input-feasibility
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      EARLIER_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      EARLIER_FIREFOX_RECEIPT_DIRECTORY: ${{ runner.temp }}/earlier-firefox-native
+      EARLIER_WINDOWS_NATIVE_FIREFOX: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.EARLIER_EXPECTED_SHA }}
+      - name: Verify exact candidate and locate signed Firefox
+        shell: pwsh
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EARLIER_EXPECTED_SHA) { throw 'Firefox candidate SHA mismatch.' }
+          $path = Join-Path $env:ProgramFiles 'Mozilla Firefox\firefox.exe'
+          if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'The hosted Windows image did not supply Mozilla Firefox.' }
+          $signature = Get-AuthenticodeSignature -LiteralPath $path
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O=Mozilla Corporation(?:,|$)') {
+            throw 'Expected an installed, Authenticode-verified Mozilla Firefox executable.'
+          }
+          "EARLIER_FIREFOX_EXECUTABLE=$path" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:firefox
+      - name: Native Firefox Save with benign query and fragment
+        run: node scripts/image-gate/firefox-extension.mjs
+      - name: Native Firefox sensitive-page denial on a clean profile
+        env:
+          EARLIER_NATIVE_DENIAL_ONLY: '1'
+        run: node scripts/image-gate/firefox-extension.mjs
+      - name: Validate both hosted action receipts
+        shell: pwsh
+        run: |
+          foreach ($scenario in @('query-anchor-save','policy-denial')) {
+            $count = if ($scenario -ceq 'query-anchor-save') { 1 } else { 0 }
+            $record = Get-Content -Raw -LiteralPath (Join-Path $env:EARLIER_FIREFOX_RECEIPT_DIRECTORY "$scenario.json") | ConvertFrom-Json
+            if ($record.testedSha -cne $env:EARLIER_EXPECTED_SHA -or $record.engine -cne 'signed-mozilla-firefox' -or
+                $record.scenario -cne $scenario -or $record.nativeInput -cne 'os-shortcut-and-mouse' -or
+                $record.durableRows -ne $count -or $record.physicalWindows -ne $false -or
+                $record.preClickProtectedPage -ne ($scenario -ceq 'policy-denial') -or
+                $record.inlineThumbnailEvidence -cne 'not-checked' -or
+                $record.temporarilyInstalledTestManifest -ne $true) { throw 'Incomplete native Firefox evidence.' }
+          }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: earlier-signed-firefox-native-receipts
+          path: ${{ runner.temp }}/earlier-firefox-native/*.json
           if-no-files-found: warn
           retention-days: 14

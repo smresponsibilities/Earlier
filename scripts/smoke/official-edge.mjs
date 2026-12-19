@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFile, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 // Only exact signed Microsoft Edge and the documented DevTools installation
@@ -14,21 +14,6 @@ export function launchOfficialEdge(chromium, profile, dist, options = {}) {
 export function launchOfficialChrome(chromium, profile, dist, options = {}) {
   return launchSignedChromium(chromium,profile,dist,'chrome',options);
 }
-// Only the pinned native Save As fixture relies on this Playwright protocol seam.
-export async function launchWithBrowserOwnedDownloads(chromium,profile,options) {
-  const manifest=JSON.parse(await readFile(new URL('../../.test-tools/node_modules/playwright/package.json',import.meta.url),'utf8'));
-  assert.equal(manifest.version,'1.58.2','Browser-owned Download protocol seam must be re-reviewed when Playwright changes');
-  assert.equal(typeof chromium._channel?.launchPersistentContext,'function','Pinned Playwright launcher protocol unavailable');
-  const {acceptDownloads:_unused,viewport,...raw}=options;
-  const result=await chromium._channel.launchPersistentContext({...raw,userDataDir:profile,timeout:30000,
-    noDefaultViewport:viewport===null,acceptDownloads:'internal-browser-default'});
-  const context=result.context?._object;
-  const browser=result.browser?._object;
-  assert(context&&browser,'Pinned launcher did not expose the exact persistent context');
-  browser._connectToBrowserType(chromium,{},undefined);
-  return context;
-}
-
 async function launchSignedChromium(chromium, profile, dist, brand, options) {
   const isEdge = brand === 'edge';
   const label = isEdge ? 'Microsoft Edge' : 'Google Chrome';
@@ -54,16 +39,13 @@ async function launchSignedChromium(chromium, profile, dist, brand, options) {
   assert.match(identity.version,/^\d+\.\d+\.\d+\.\d+$/,'Unexpected Edge binary version');
   let context, session;
   try {
-    const launchOptions={
+    context=await chromium.launchPersistentContext(profile,{
       executablePath,acceptDownloads:true,ignoreDefaultArgs:['--disable-extensions'],
       ...(options.native ? {headless:false,viewport:null} : {}),
       // Playwright connects over its built-in remote-debugging pipe.
       args:['--enable-unsafe-extension-debugging','--no-first-run','--no-default-browser-check',
         ...(options.native ? ['--start-maximized','--remote-debugging-port=0'] : [])],
-    };
-    context=options.browserOwnedDownloads
-      ? await launchWithBrowserOwnedDownloads(chromium,profile,launchOptions)
-      : await chromium.launchPersistentContext(profile,launchOptions);
+    });
     const browser=context.browser();
     assert(browser,'Could not open the CDP browser session for official Edge');
     session=await browser.newBrowserCDPSession();

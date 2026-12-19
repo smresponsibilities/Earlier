@@ -4,7 +4,10 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 function fixture(action) {
-  return (async () => {
+  // Use the same exclusive vault lock as startup maintenance. Completing
+  // Welcome now enables that maintenance, which must not race a seeded
+  // generation between OPFS creation and its matching committed IDB row.
+  return navigator.locks.request('earlier-vault-v1', async () => {
     const request = r => new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
     const db=await request(indexedDB.open('earlier-vault-v1'));
     const dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('earlier-vault-v1',{create:true});
@@ -50,7 +53,7 @@ function fixture(action) {
         VideoEncoder.isConfigSupported({codec,width,height,bitrate:Math.max(80000,Math.round(width*height*1.45)),framerate:4,latencyMode:'realtime',hardwareAcceleration})));
       return {supported:Boolean(decoder.supported&&encoders.some(e=>e.supported)),reason:'VP9 capability query'};
     } finally {db.close();}
-  })();
+  });
 }
 
 export async function verifyFirefoxReel({command, context, rewind, downloads, whenConfirm}) {
@@ -65,7 +68,14 @@ export async function verifyFirefoxReel({command, context, rewind, downloads, wh
     do { const value=await read(); if(pass(value)) return value; await delay(120); } while(Date.now()<until);
     throw new Error(message);
   };
-  const nav=()=>command('browsingContext.navigate',{context,url:rewind,wait:'complete'});
+  let overviewOpened=false;
+  const nav=async()=>{
+    if(overviewOpened)await command('browsingContext.reload',{context,wait:'complete'});
+    else{
+      await command('browsingContext.navigate',{context,url:rewind,wait:'complete'});
+      overviewOpened=true;
+    }
+  };
   const model=action=>evaluate('('+fixture+')('+JSON.stringify(action)+')');
   const click=async selector=>{
     const coords=await poll(()=>evaluate(`(()=>{const e=[...document.querySelectorAll('button')].find(${selector}); if(!e||e.disabled)return null;e.scrollIntoView({block:'center'});const b=e.getBoundingClientRect();return {x:Math.floor(b.x+b.width/2),y:Math.floor(b.y+b.height/2)}})()`),Boolean,'Missing control');
@@ -82,7 +92,20 @@ export async function verifyFirefoxReel({command, context, rewind, downloads, wh
   assert.equal(before.keys.length,3);
   assert.equal(Object.keys(before.files).length,3);
   await nav();
-  await click("e=>e.classList.contains('card')");
+  assert.deepEqual(await model('read'),before,'Firefox synthetic reel fixtures changed across the Overview reload');
+  try{await click("e=>e.classList.contains('card')");}
+  catch(error){
+    const facts=await evaluate(`({
+      dayOptions:document.querySelectorAll('select[aria-label="Day"] option').length,
+      cards:document.querySelectorAll('button.card').length,
+      storageOpening:document.body.textContent.includes('Opening local storage'),
+      noSavedMoments:document.body.textContent.includes('No saved moments yet.'),
+      noMatches:document.body.textContent.includes('No matching segments.'),
+      visible:document.visibilityState==='visible',
+    })`);
+    console.error(JSON.stringify({firefoxOverviewDiagnostic:facts}));
+    throw error;
+  }
   await exportReel();
   const result=await poll(status,s=>s===succeeded||s===refused,'No terminal result from Firefox reel export');
   if(capability.supported) assert.equal(result,succeeded,'Firefox advertised exact VP9 WebCodecs but the packaged export failed');

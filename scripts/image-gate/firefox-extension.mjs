@@ -244,8 +244,13 @@ try {
   await once(server,'listening');
   await command('browsingContext.navigate',{context:neutral,url:'http://127.0.0.1:'+server.address().port+'/article',wait:'complete'});
   assert(positiveNetworkRequests.length>0,'Firefox BiDi missed the ordinary request positive control');
+  // Activate while this is still an ordinary synthetic document. Firefox's
+  // BiDi does not necessarily support activating a privileged addon page.
+  await command('browsingContext.activate',{context:testing});
+  await poll(()=>evaluate(testing,"document.visibilityState==='visible'"),'Firefox synthetic test tab never became visible');
   extensionContexts.add(testing);
   await command('browsingContext.navigate',{context:testing,url:origin+'/popup.html',wait:'complete'});
+  await poll(()=>evaluate(testing,"document.visibilityState==='visible'"),'Firefox packaged addon tab did not stay visible');
   const x=await command('script.evaluate',{target:{context:testing},awaitPromise:true,expression:`(async()=>{
     const canvas=document.createElement('canvas'); canvas.width=96; canvas.height=64;
     const p=canvas.getContext('2d'); p.fillStyle='#7392bb'; p.fillRect(0,0,96,64);

@@ -29,7 +29,6 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ env.EARLIER_EXPECTED_SHA }}
-          persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
           node-version: '24'

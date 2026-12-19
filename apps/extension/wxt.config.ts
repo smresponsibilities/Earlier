@@ -33,9 +33,9 @@ export default defineConfig({
     content_security_policy: {
       extension_pages: "script-src 'self'; object-src 'self'; worker-src 'self'; connect-src 'none'",
     },
-    // Toolbar capture uses activeTab. History and Chromium tab groups require runtime consent; no host permissions.
+    // Toolbar capture uses activeTab. History, Chromium tab groups and tab capture require runtime consent; no host permissions.
     permissions: browser === 'firefox' ? ['storage', 'activeTab'] : ['storage', 'offscreen', 'activeTab'],
-    optional_permissions: browser === 'firefox' ? ['history'] : ['history', 'tabGroups'],
+    optional_permissions: browser === 'firefox' ? ['history'] : ['history', 'tabCapture', 'tabGroups'],
     ...(browser === 'firefox' ? {
       browser_specific_settings: {
         gecko: {
@@ -44,6 +44,6 @@ export default defineConfig({
           data_collection_permissions: { required: ['none'] },
         },
       },
-    } : {}),
+    } : { commands: { 'stop-session': { description: 'Stop the active Earlier recording session' } } }),
   }),
 });

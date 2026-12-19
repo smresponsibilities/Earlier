@@ -3,7 +3,7 @@ export * from './vault.ts';
 export { searchMonth } from './search-storage.ts';
 type Request =
   | { kind: 'put'; frame: Draft; buffer: ArrayBuffer }
-  | { kind: 'guardedPut'; frame: Draft; buffer: ArrayBuffer; authorization: MessagePort }
+  | { kind: 'guardedPut'; frame: Draft; buffer: ArrayBuffer; authorization: MessagePort; guardStage?: true }
   | { kind: 'putBatch'; frames: {frame: Draft;buffer: ArrayBuffer}[]; durability?: 'strict' | 'relaxed' }
   | { kind: 'forget'; day: string; after: number; before: number }
   | { kind: 'forgetRecent'; after: number; before: number }
@@ -30,19 +30,32 @@ export class VaultClient {
     this.worker.onerror = () => this.close();
     this.worker.onmessageerror = () => this.close();
   }
-  async guardedPut(frame: Draft, buffer: ArrayBuffer, authorize: () => Promise<boolean>): Promise<unknown> {
+  async guardedPut(frame: Draft, buffer: ArrayBuffer, authorize: () => Promise<boolean>,
+    options?: {beforeStage: () => Promise<boolean>}): Promise<unknown> {
     const channel = new MessageChannel();
+    const beforeStage = options?.beforeStage;
+    let stage: 'initial' | 'checking' | 'allowed' | 'denied' = 'initial';
     let used = false;
     channel.port1.onmessage = async ({ data }) => {
-      if (data !== 'authorize' || used) return;
+      if (data === 'authorize-stage' && beforeStage && stage === 'initial') {
+        stage = 'checking';
+        let allowed = false;
+        try { allowed = await beforeStage() === true; } catch { /* fail closed */ }
+        stage = allowed ? 'allowed' : 'denied';
+        channel.port1.postMessage({phase:'authorize-stage',allowed});
+        return;
+      }
+      if (data !== 'authorize' || used || (beforeStage && stage !== 'allowed')) return;
       used = true;
       let allowed = false;
       try { allowed = await authorize() === true; } catch { /* fail closed */ }
-      channel.port1.postMessage(allowed);
+      channel.port1.postMessage(beforeStage ? {phase:'authorize',allowed} : allowed);
     };
-    try { return await this.request({kind:'guardedPut', frame, buffer, authorization:channel.port2}); }
+    try { return await this.request({kind:'guardedPut',frame,buffer,authorization:channel.port2,
+      ...(beforeStage ? {guardStage:true as const} : {})}); }
     finally { channel.port1.close(); channel.port2.close(); }
   }
+
   request(input: Request): Promise<unknown> {
     return new Promise((resolve, reject) => {
       if (this.closed) { reject(new Error('Storage worker is closed')); return; }

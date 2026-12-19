@@ -115,7 +115,13 @@ async function exactBrand(brand) {
   return {executablePath,version:id.version};
 }
 
-export async function launchRawSignedChromium(profile,dist,brand='edge') {
+export async function launchRawSignedChromium(profile,dist,brand='edge',{loopbackProxy}={}) {
+  assert(loopbackProxy===undefined||/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(loopbackProxy),
+    'The fixture proxy must be exact loopback');
+  const proxyArgs=loopbackProxy ? [
+    '--proxy-server='+loopbackProxy, '--proxy-bypass-list=<-loopback>;127.0.0.1;localhost',
+    '--disable-quic', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost',
+  ] : [];
   const actual=await realpath(profile);
   const diff=relative(await realpath(tmpdir()),actual);
   assert(diff&&!isAbsolute(diff)&&diff!=='..'&&!diff.startsWith('..'+sep)&&/^earlier-[a-z0-9-]+$/i.test(basename(actual)),
@@ -125,7 +131,7 @@ export async function launchRawSignedChromium(profile,dist,brand='edge') {
   const child=spawn(executablePath,[
     '--user-data-dir='+actual,'--remote-debugging-pipe','--enable-unsafe-extension-debugging',
     '--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-sync',
-    '--start-maximized','about:blank',
+    '--start-maximized',...proxyArgs,'about:blank',
   ],{stdio:['ignore','ignore','ignore','pipe','pipe'],windowsHide:false});
   const cd=createRawCdpTransport(child.stdio[3],child.stdio[4]);
   const finished=new Promise(resolve=>{

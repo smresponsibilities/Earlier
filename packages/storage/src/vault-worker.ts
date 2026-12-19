@@ -7,7 +7,7 @@ import type { Draft, Frame, Segment } from './vault.ts';
 
 type Input =
   | { kind: 'put'; frame: Draft; buffer: ArrayBuffer }
-  | { kind: 'guardedPut'; frame: Draft; buffer: ArrayBuffer; authorization: MessagePort }
+  | { kind: 'guardedPut'; frame: Draft; buffer: ArrayBuffer; authorization: MessagePort; guardStage?: true }
   | { kind: 'putBatch'; frames: { frame: Draft; buffer: ArrayBuffer }[]; durability?: 'strict' | 'relaxed' }
   | { kind: 'forget'; day: string; after: number; before: number }
   | { kind: 'forgetRecent'; after: number; before: number }
@@ -115,7 +115,8 @@ function eligibleManual(input: Draft): boolean {
     return (url.protocol === 'http:' || url.protocol === 'https:') && input.url === url.origin + '/';
   } catch { return false; }
 }
-async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: {frame:Draft;buffer:ArrayBuffer}[], durability: 'strict' | 'relaxed', authorize?: () => Promise<boolean>) {
+async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: {frame:Draft;buffer:ArrayBuffer}[], durability: 'strict' | 'relaxed', authorize?: () => Promise<boolean>,
+  beforeStage?: () => Promise<boolean>) {
   if (!Array.isArray(items) || !items.length || items.length > 25 ||
       new Set(items.map(item => item.frame.id)).size !== items.length) throw new Error('Expected 1–25 distinct frames');
   const changes: Change[] = [];
@@ -166,6 +167,7 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
     if (!authorize) await compactBefore(db, changes);
     const rows: Frame[] = [];
     try {
+      if (beforeStage && !await beforeStage()) throw new Error('Capture staging authorization invalidated');
       for (const {frame,buffer} of drafts) rows.push(await writeFrame(dir, frame, buffer));
       if (authorize && !await authorize()) throw new Error('Capture authorization invalidated');
       const stores = ['frames', 'search_deltas', 'settings'];
@@ -260,13 +262,25 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
     }
     case 'guardedPut': {
       const port = input.authorization;
+      const challenge = (phase: 'authorize-stage' | 'authorize') => new Promise<boolean>(resolve => {
+        const finish = (allowed: boolean) => {
+          clearTimeout(timer);
+          port.onmessage = null;
+          port.onmessageerror = null;
+          resolve(allowed);
+        };
+        const timer = setTimeout(() => finish(false), 3000);
+        port.onmessage = ({ data }) => {
+          if (input.guardStage === true) {
+            finish(data?.phase === phase && data?.allowed === true);
+          } else finish(phase === 'authorize' && data === true);
+        };
+        port.onmessageerror = () => finish(false);
+        try { port.postMessage(phase); } catch { finish(false); }
+      });
       try {
-        return (await putBatch(db, dir, [input], 'strict', () => new Promise<boolean>(resolve => {
-          const timer = setTimeout(() => resolve(false), 3000);
-          port.onmessage = ({ data }) => { clearTimeout(timer); resolve(data === true); };
-          port.onmessageerror = () => { clearTimeout(timer); resolve(false); };
-          port.postMessage('authorize');
-        })))[0];
+        return (await putBatch(db, dir, [input], 'strict', () => challenge('authorize'),
+          input.guardStage === true ? () => challenge('authorize-stage') : undefined))[0];
       } finally { port.close(); }
     }
     case 'put': return (await putBatch(db, dir, [input], 'strict'))[0];

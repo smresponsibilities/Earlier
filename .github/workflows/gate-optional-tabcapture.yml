@@ -1,0 +1,94 @@
+name: Gate Optional Tab Capture
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/gate-optional-tabcapture.yml'
+      - '.github/actions/pnpm-store-cache/**'
+      - 'apps/extension/**'
+      - 'packages/**'
+      - 'scripts/bounded-session-gate/**'
+      - 'scripts/smoke/raw-signed-chromium.mjs'
+      - 'pnpm-lock.yaml'
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: earlier-bounded-session-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+jobs:
+  signed-production:
+    if: github.repository == 'smresponsibilities/Earlier' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    name: Signed ${{ matrix.browser }} real extension / ${{ matrix.scenario }}
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, edge]
+        scenario: [deny, allow]
+    runs-on: windows-latest
+    timeout-minutes: 23
+    env:
+      GATE_BROWSER: ${{ matrix.browser }}
+      GATE_CASE: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: ./.github/actions/pnpm-store-cache
+      - run: pnpm install --frozen-lockfile
+      - name: Build the exact shipping-browser configuration
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:EXPECTED_SHA) { throw 'Exact candidate mismatch' }
+          pnpm run ('build:' + $env:GATE_BROWSER)
+          exit $LASTEXITCODE
+      - name: Verify real popup, native consent and bounded foreground capture
+        shell: pwsh
+        run: |
+          $env:OUT = Join-Path $env:RUNNER_TEMP 'earlier-bounded-session'
+          node scripts/bounded-session-gate/run.mjs $env:GATE_BROWSER $env:GATE_CASE
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: earlier-session-${{ matrix.browser }}-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/earlier-bounded-session/
+          if-no-files-found: error
+          retention-days: 14
+  acceptance:
+    if: always() && !cancelled() && github.repository == 'smresponsibilities/Earlier' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    needs: [signed-production]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        continue-on-error: true
+        with:
+          pattern: earlier-session-*
+          path: raw
+      - run: node scripts/bounded-session-gate/scorecard.mjs raw audit "$EXPECTED_SHA"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: earlier-option-b-production-acceptance
+          path: audit/
+          if-no-files-found: error
+          retention-days: 14
+

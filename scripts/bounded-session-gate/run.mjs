@@ -1,0 +1,509 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { launchRawSignedChromium } from '../smoke/raw-signed-chromium.mjs';
+
+const [engine,scenario]=process.argv.slice(2);
+assert.equal(process.platform,'win32');
+assert.equal(process.env.GITHUB_ACTIONS,'true');
+assert(['chrome','edge'].includes(engine)&&['deny','allow'].includes(scenario));
+const sha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
+assert(/^[0-9a-f]{40}$/.test(sha)&&sha===process.env.EXPECTED_SHA);
+assert(process.env.OUT);
+const source=fileURLToPath(new URL('../../apps/extension/.output/'+engine+'-mv3/',import.meta.url));
+const profile=await mkdtemp(join(tmpdir(),'earlier-bounded-session-profile-'));
+const work=await mkdtemp(join(tmpdir(),'earlier-bounded-session-package-'));
+const dist=join(work,'extension'), fixtureKey=randomUUID();
+const result={schema:1,sha,browser:engine,scenario,phase:'packaged-fixture',status:'BLOCKED',
+  productionManifestsUnchanged:true,shortcutOnlyFixtureDiff:false,nonSyntheticNetworkBlocked:false,
+  nativeConsent:null,network:null,positive:null,races:[],explicitStop:null,workerKill:null,
+  rawBrowserMediaBuffer:'NOT MEASURED',physicalWindows:false};
+const phase=name=>{result.phase=name;console.log('Bounded session:',name);};
+let launched, observer, activeMonitor, networkAttempts=0, monitorFault=false, proxyHits=0;
+let origin, alternate, crossOrigin, sameTab, protectedTab, otherWindow, sawOffscreen=false;
+const stopWatchers=[], monitored=new Set(), observedKinds=new Set();
+const startLabel='Start 10-minute tab session',stopLabel='Stop session now';
+function fixtureRequest(req,res){
+  const raw=req.url??'';
+  if(/^https?:\/\//i.test(raw)){proxyHits++;res.writeHead(502).end();return;}
+  const request=new URL(raw,'http://127.0.0.1');
+  if(req.method!=='GET'||!['127.0.0.1','localhost'].includes((req.headers.host??'').split(':')[0])||
+     !['article','diagram','login','checkout'].includes(request.pathname.slice(1))||request.searchParams.get('key')!==fixtureKey){
+    res.writeHead(404).end();return;
+  }
+  const protectedRoute=['/login','/checkout'].includes(request.pathname)||req.headers.host.startsWith('localhost:');
+  const style=protectedRoute?'background:#ff00ff':'background:#007b86;animation:pattern 8s steps(1,end) infinite';
+  res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'"});
+  res.end('<!doctype html><title>Earlier isolated session fixture</title><style>body,html{height:100%;margin:0}body{'+style+'}'+
+     '@keyframes pattern{0%{background:repeating-linear-gradient(90deg,#00444c 0 6%,#3abfa9 6% 12%)}50%{background:repeating-linear-gradient(135deg,#caefd6 0 9%,#004459 9% 18%)}}</style>');
+}
+const fixture=createServer(fixtureRequest), crossFixture=createServer(fixtureRequest);
+crossFixture.on('clientError',(_error,socket)=>socket.destroy());
+fixture.on('connect',(_req,socket)=>{proxyHits++;socket.on('error',()=>{});socket.destroy();});
+fixture.on('clientError',(_error,socket)=>socket.destroy());
+
+async function until(read,valid,label,budget=10000){
+  const end=Date.now()+budget;
+  do{let answer;try{answer=await read();}catch{}if(valid(answer))return answer;await wait(90);}while(Date.now()<end);
+  throw new Error(label);
+}
+const route=(name,host=origin)=>host+'/'+name+'?key='+fixtureKey;
+const opts={permissions:['tabCapture']};
+const targets=()=>launched.browser.send('Target.getTargets').then(x=>x.targetInfos);
+function call(page,fn,...args){return page.evaluate('('+fn.toString()+')('+args.map(x=>JSON.stringify(x)).join(',')+')');}
+const permission=()=>call(observer,opts=>chrome.permissions.contains(opts),opts);
+async function info(page){
+  return call(page,()=>({focused:document.hasFocus(),visible:document.visibilityState==='visible'}));
+}
+async function attach(targetId){
+  const {sessionId}=await launched.browser.send('Target.attachToTarget',{targetId,flatten:true});
+  const send=(method,params)=>launched.browser.send(method,params,sessionId);
+  return {targetId,send,waitForEvent:(method,opts)=>launched.browser.waitForEvent(method,{...opts,sessionId}),
+    async evaluate(expression){
+      const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
+      assert(!r.exceptionDetails,'scoped-evaluation-failed');return r.result.value;
+    }};
+}
+async function digestTree(dir,sub=''){
+  const found=[];
+  for(const entry of (await readdir(join(dir,sub),{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){
+    const path=join(sub,entry.name);
+    if(entry.isDirectory())found.push(...await digestTree(dir,path));
+    else {
+      assert(entry.isFile(),'unexpected package entry');
+      if(path!=='manifest.json')found.push([path,createHash('sha256').update(await readFile(join(dir,path))).digest('hex')]);
+    }
+  }
+  return found;
+}
+async function prepare(){
+  await cp(source,dist,{recursive:true});
+  const path=join(dist,'manifest.json');
+  const manifest=JSON.parse(await readFile(path,'utf8'));
+  assert.deepEqual((manifest.permissions??[]).sort(),['activeTab','offscreen','storage']);
+  assert(manifest.optional_permissions?.includes('tabCapture')&&!(manifest.permissions??[]).includes('tabCapture'));
+  for(const name of ['host_permissions','optional_host_permissions','content_scripts','externally_connectable'])
+    assert(!(manifest[name]?.length??Boolean(manifest[name])),'scope-not-local-'+name);
+  assert.match(manifest.content_security_policy?.extension_pages??'',/connect-src 'none'/);
+  assert.equal(manifest.action.default_popup,'popup.html');assert(!manifest.commands?._execute_action);
+  const copy=structuredClone(manifest);
+  copy.commands={...copy.commands,_execute_action:{suggested_key:{default:'Ctrl+Shift+Y'}}};
+  const check=structuredClone(copy);delete check.commands._execute_action;
+  if(!manifest.commands)delete check.commands;
+  assert.deepEqual(check,manifest);
+  await writeFile(path,JSON.stringify(copy));
+  const pristine=await digestTree(source), actual=await digestTree(dist);
+  assert.deepEqual(actual,pristine);
+  result.shortcutOnlyFixtureDiff=true;
+  result.packagePayloadSha256=createHash('sha256').update(JSON.stringify(actual)).digest('hex');
+  result.backgroundPayload=manifest.background.service_worker;
+}
+function native(mode){
+  const file=fileURLToPath(new URL('./windows-input.ps1',import.meta.url));
+  try{
+    const raw=execFileSync('pwsh.exe',['-STA','-NoProfile','-NonInteractive','-File',file,
+      '-ExpectedPid',String(launched.pid),'-ExpectedBinary',launched.executablePath,'-Engine',engine,'-Mode',mode],
+    {encoding:'utf8',timeout:28000,windowsHide:true,stdio:['ignore','pipe','pipe']});
+    return raw.trim()?JSON.parse(raw.trim()):null;
+  }catch(error){
+    const message=String(error.stderr??'');
+    const tag=message.match(/EARLIER_CONSENT_(NO_FOREGROUND|NO_WARNING|NO_ATTESTED_ACTIONS|FOCUS_CHANGED)/)?.[1];
+    const peer=message.match(/EARLIER_EDGE_ENUM ([^\n\r]+)/)?.[1];
+    if(peer)try{result.ownedPromptWindowEnums=JSON.parse(peer);}catch{}
+    if(tag)result.nativeFailure=tag;
+    throw new Error('native-input-not-attested');
+  }
+}
+const popupTargets=async()=> (await targets()).filter(t=>t.url===launched.origin+'/popup.html'&&t.type!=='service_worker');
+async function openPopup(page){
+  await page.bringToFront();
+  await until(()=>info(page),x=>x?.focused&&x.visible,'synthetic-parent-not-focused');
+  assert.equal((await popupTargets()).length,0,'old-toolbar-popup');
+  native('toolbar');
+  const popup=await until(popupTargets,x=>x?.length===1,'native-popup-target-not-found');
+  const handle=await attach(popup[0].targetId);
+  await until(()=>info(handle),x=>x?.focused&&x.visible,'native-popup-not-focused');
+  return handle;
+}
+async function endPopup(parent){
+  if((await popupTargets()).length){
+    await parent.bringToFront().catch(()=>{});
+    if((await popupTargets()).length)native('close');
+  }
+  await until(popupTargets,x=>Array.isArray(x)&&x.length===0,'native-popup-did-not-close');
+}
+async function uiClick(page,label,region,requireNativePopup=false){
+  const point=await until(()=>call(page,(label,region,requireNativePopup)=>{
+    const root=document.querySelector(region);
+    if(!root||!document.hasFocus()||document.visibilityState!=='visible')return false;
+    if(requireNativePopup&&
+      !(chrome.extension.getViews({type:'popup'}).some(view=>view===window)))return false;
+    const found=[...root.querySelectorAll('button')].filter(e=>e.textContent.trim()===label&&e.getClientRects().length&&!e.disabled&&!e.hidden);
+    if(found.length!==1)return false;
+    const node=found[0];
+    node.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+    const box=node.getBoundingClientRect(),x=box.left+box.width/2,y=box.top+box.height/2;
+    if(!node.contains(document.elementFromPoint(x,y)))return false;
+    window.__boundedGateTrusted={trusted:0,active:0};
+    node.addEventListener('click',e=>{
+      if(e.isTrusted)window.__boundedGateTrusted.trusted++;
+      if(e.isTrusted&&navigator.userActivation.isActive)window.__boundedGateTrusted.active++;
+    },{capture:true,once:true});
+    return {x,y};
+  },label,region,requireNativePopup),Boolean,'verified-visible-control-missing-'+label);
+  await page.send('Input.dispatchMouseEvent',{...point,type:'mousePressed',button:'left',buttons:1,clickCount:1});
+  await page.send('Input.dispatchMouseEvent',{...point,type:'mouseReleased',button:'left',buttons:0,clickCount:1});
+  const evidence=await until(()=>page.evaluate('window.__boundedGateTrusted'),v=>v?.trusted===1&&v.active===1,'one-trusted-activated-click-not-seen');
+  assert.deepEqual(evidence,{trusted:1,active:1});
+}
+const sessionText=page=>call(page,()=>document.querySelector('#popup-foreground-session')?.textContent??'');
+const sessionStatus=page=>call(page,()=>chrome.runtime.sendMessage({kind:'foreground-session/status'}));
+async function begin(parent,{decision='grant',requirePrompt=false}={}){
+  const popup=await openPopup(parent);
+  await uiClick(popup,startLabel,'#popup-foreground-session',true);
+  let proof=null;
+  if(!requirePrompt){
+    const remembered=await until(()=>sessionStatus(popup),s=>s?.status==='running'||s?.status==='starting','regrant-not-yet-resolved',1200).catch(()=>null);
+    if(remembered&&await permission())proof={rememberedAfterEarlierNativeGrant:true};
+  }
+  if(!proof){
+    proof=native(decision);
+    assert(proof?.nativeWarningAndTwoActions&&proof.exactPromptActionFocused&&proof.nativeDecisionKey,'browser-prompt-not-attested');
+  }
+  if(requirePrompt)result.nativeConsent=proof;
+  if(decision==='deny'){
+    await until(()=>sessionText(popup),s=>typeof s==='string'&&s.includes('Permission not granted'),'denial-not-visible');
+    assert.equal(await permission(),false);
+  }else{
+    await until(()=>sessionText(popup),s=>typeof s==='string'&&s.includes('Recording this tab'),'actual-recording-not-visible');
+    assert.equal(await permission(),true);
+    await until(tracks,x=>x?.live===1&&x.audio===0,'one-real-video-and-zero-audio-not-observed');
+  }
+  return popup;
+}
+async function waitOff(){
+  await until(async()=>({p:await permission(),tracks:await tracks()}),x=>x?.p===false&&x.tracks?.live===0,'offscreen-track-or-permission-not-cleared');
+}
+async function tracks(){
+  const t=(await targets()).filter(t=>t.url===launched.origin+'/image-offscreen.html');
+  if(!t.length)return {live:0,audio:0,absent:true};
+  assert.equal(t.length,1,'ambiguous-offscreen-target');
+  const v=await attach(t[0].targetId);
+  return call(v,()=>{
+    const clips=[...document.querySelectorAll('video')].map(x=>x.srcObject).filter(x=>x instanceof MediaStream);
+    return {live:clips.flatMap(x=>x.getVideoTracks()).filter(t=>t.readyState==='live').length,
+      audio:clips.flatMap(x=>x.getAudioTracks()).length,absent:false};
+  });
+}
+async function monitorTargets(){
+  for(const t of await targets()){
+    if(!t.url.startsWith(launched.origin+'/')||monitored.has(t.targetId)||!['page','service_worker','background_page','other'].includes(t.type))continue;
+    monitored.add(t.targetId);
+    try{
+      const x=await attach(t.targetId);
+      await x.send('Network.enable');
+      observedKinds.add(t.type);
+      if(t.url.endsWith('/image-offscreen.html'))sawOffscreen=true;
+      let open=true;stopWatchers.push(()=>{open=false;});
+      void(async()=>{
+        while(open){
+          try{const event=await x.waitForEvent('Network.requestWillBeSent',{timeout:500});
+            if(/^https?:\/\//i.test(event.request?.url))networkAttempts++;
+          }catch{}
+        }
+      })();
+    }catch{
+      // A vanished popup is not persistent monitoring coverage.
+      if((await targets()).some(v=>v.targetId===t.targetId))monitorFault=true;
+    }
+  }
+}
+async function measurePermissionWarnings(){
+  const folder=join(work,'permission-warning-control');
+  let page;
+  try{
+    // Separate metadata-only control; Earlier itself gains no management capability.
+    await mkdir(folder);
+    await writeFile(join(folder,'manifest.json'),JSON.stringify({
+      manifest_version:3,name:'Earlier Isolated Warning Metadata Control',version:'0.0.1',permissions:['management'],
+      content_security_policy:{extension_pages:"script-src 'self'; object-src 'none'; connect-src 'none'"},
+    }));
+    await writeFile(join(folder,'index.html'),'<!doctype html><title>Earlier permission metadata control</title>');
+    const {id}=await launched.browser.send('Extensions.loadUnpacked',{path:folder});
+    page=await launched.browser.newPage('chrome-extension://'+id+'/index.html');
+    const optional=JSON.parse(await readFile(join(source,'manifest.json'),'utf8'));
+    const mandatory={...optional,permissions:[...optional.permissions,'tabCapture'],
+      optional_permissions:optional.optional_permissions.filter(p=>p!=='tabCapture')};
+    const values=await call(page,(optional,mandatory)=>
+      Promise.all([optional,mandatory].map(m=>chrome.management.getPermissionWarningsByManifest(JSON.stringify(m)))),optional,mandatory);
+    assert(values?.length===2&&values.every(w=>Array.isArray(w)&&w.length<=20&&w.every(v=>typeof v==='string'&&v.length<=250)));
+    return {status:'API MEASURED',source:'management.getPermissionWarningsByManifest',nativeInstallWarningUi:'NOT MEASURED',
+      optionalOnlyTabCapture:values[0],hypotheticalMandatoryTabCapture:values[1]};
+  }catch{return {status:'NOT MEASURED',source:'browser management API unavailable or not attested',nativeInstallWarningUi:'NOT MEASURED'};}
+  finally{await page?.close().catch(()=>{});}
+}
+async function networkControl(){
+  const probe=join(work,'network-control');await mkdir(probe);
+  await writeFile(join(probe,'manifest.json'),JSON.stringify({manifest_version:3,name:'Earlier isolated network control',version:'0.0.1',
+    host_permissions:[origin+'/*'],content_security_policy:{extension_pages:"script-src 'self'; object-src 'none'; connect-src "+origin}}));
+  await writeFile(join(probe,'index.html'),'<!doctype html><title>Earlier isolated loopback control</title>');
+  const id=(await launched.browser.send('Extensions.loadUnpacked',{path:probe})).id;
+  const page=await launched.browser.newPage('chrome-extension://'+id+'/index.html');
+  await page.send('Network.enable');
+  const loopback=route('article');
+  const event=page.waitForEvent('Network.requestWillBeSent',{predicate:e=>e.request?.url===loopback,timeout:3500});
+  const [,status]=await Promise.all([event,call(page,url=>fetch(url).then(r=>r.status),loopback)]);
+  assert.equal(status,200,'extension-attribution-positive-control-missing');
+  await page.close();
+  const before=proxyHits;
+  const blocked=await launched.browser.newPage();
+  await blocked.send('Page.navigate',{url:origin.replace('127.0.0.1','127.0.0.2')+'/blocked-proxy-control'}).catch(()=>{});
+  await until(()=>proxyHits,n=>typeof n==='number'&&n>before,'loopback-egress-proxy-control-missing');
+  await blocked.close();
+  return {attributeSyntheticExtensionRequest:true,proxyInterceptedNonFixture:true};
+}
+const vault=()=>call(observer,async()=>{
+  const names=(await indexedDB.databases()).map(x=>x.name);
+  if(!names.includes('earlier-vault-v1'))return {rows:[],magenta:0,images:0,hashes:[]};
+  const read=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+  const db=await read(indexedDB.open('earlier-vault-v1'));
+  let rows;
+  try{rows=await read(db.transaction('frames').objectStore('frames').getAll());}finally{db.close();}
+  if(!rows.length)return {rows:[],magenta:0,images:0,hashes:[]};
+  if(rows.length>90)throw Error('fixture-bound');
+  const folder=await (await navigator.storage.getDirectory()).getDirectoryHandle('earlier-vault-v1');
+  const surface=new OffscreenCanvas(32,32),ctx=surface.getContext('2d',{willReadFrequently:true});
+  let magenta=0,images=0;
+  const hashes=[];
+  for(const row of rows){
+    const f=await (await folder.getFileHandle(row.file)).getFile();
+    if(f.size!==row.bytes||f.type&&f.type!=='image/webp')throw Error('file-shape');
+    const bytes=new Uint8Array(await f.arrayBuffer());
+    if(String.fromCharCode(...bytes.slice(8,12))!=='WEBP')throw Error('not-webp');
+    const image=await createImageBitmap(f);
+    try{ctx.drawImage(image,0,0,32,32);images++;}finally{image.close();}
+    const pixels=ctx.getImageData(0,0,32,32).data;
+    let matches=0;
+    for(let i=0;i<pixels.length;i+=4)if(pixels[i]>175&&pixels[i+1]<85&&pixels[i+2]>175)matches++;
+    if(matches>=11)magenta++;
+    hashes.push(Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).map(n=>n.toString(16).padStart(2,'0')).join(''));
+  }
+  return {rows:rows.map(({id,url,domain,segment})=>({id,url,domain,segment})),magenta,images,hashes};
+});
+function verifyRows(data){
+  assert(data&&data.images===data.rows.length&&data.magenta===0,'protected-or-undecodable-durable-frame');
+  for(const row of data.rows)assert.equal(row.url,origin+'/','non-origin-only-metadata');
+}
+function stable(before,after){
+  verifyRows(after);assert.deepEqual(after,before,'durable-write-after-stop');
+}
+async function prepareWelcome(){
+  const welcome=await launched.browser.newPage(launched.origin+'/welcome.html');
+  for(const [label,exclusion] of [['Next',false],['Skip import',false],['Next',true],['Start Visual Timeline',false]]){
+    if(exclusion){
+      await until(()=>call(welcome,()=>{
+        const input=document.querySelector('#exclusion');if(!input)return false;
+        input.value='localhost';input.dispatchEvent(new Event('input',{bubbles:true}));return true;
+      }),Boolean,'exclusion-field-missing');
+      await uiClick(welcome,'Add','main');
+      await until(()=>call(welcome,()=>document.body.textContent.includes('Remove localhost')),Boolean,'excluded-fixture-host-not-configured');
+    }
+    await uiClick(welcome,label,'main');
+  }
+  await until(()=>call(welcome,()=>document.querySelector('h1')?.textContent),s=>s==='Your timeline','disposable-onboarding-not-complete');
+  await welcome.close();
+}
+async function reloadOverview(){await observer.navigate(launched.origin+'/rewind.html?fixture-view='+randomUUID());}
+async function playback(){
+  await reloadOverview();
+  const part=await until(()=>call(observer,()=>[...document.querySelectorAll('button.card')].some(b=>b.textContent.includes('127.0.0.1'))),Boolean,'no-real-overview-card');
+  assert(part);
+  await observer.bringToFront();
+  await uiClick(observer,'Play saved moments','main').catch(async error=>{
+    // A card selection is explicit; select the single benign origin.
+    const name=await call(observer,()=>[...document.querySelectorAll('button.card')].find(b=>b.textContent.includes('127.0.0.1'))?.textContent.trim());
+    if(!name)throw error;
+    await uiClick(observer,name,'main');
+    await uiClick(observer,'Play saved moments','main');
+  });
+  await until(()=>call(observer,()=>{
+    const canvas=document.querySelector('canvas[aria-label="Local screenshot"]');
+    if(!canvas?.width)return false;
+    const ctx=canvas.getContext('2d');
+    return !!ctx&&ctx.getImageData(canvas.width>>1,canvas.height>>1,1,1).data[3]===255;
+  }),Boolean,'overview-real-frame-not-rendered');
+}
+async function makeWindow(url){
+  const {targetId}=await launched.browser.send('Target.createTarget',{url,newWindow:true});
+  return attach(targetId);
+}
+async function workerStop(){
+  const workerUrl=launched.origin+'/'+result.backgroundPayload;
+  const page=await attach(observer.targetId);
+  const initial=page.waitForEvent('ServiceWorker.workerVersionUpdated',{predicate:evt=>evt.versions?.some(v=>v.scriptURL===workerUrl&&v.runningStatus==='running')});
+  await page.send('ServiceWorker.enable');
+  const version=(await initial).versions.find(v=>v.scriptURL===workerUrl&&v.runningStatus==='running');
+  const ended=page.waitForEvent('ServiceWorker.workerVersionUpdated',{predicate:evt=>evt.versions?.some(v=>v.versionId===version.versionId&&v.runningStatus==='stopped')});
+  await page.send('ServiceWorker.stopWorker',{versionId:version.versionId});
+  await ended;
+}
+function sampledStatus(s){
+  assert(Number.isInteger(s?.sampled)&&s.sampled>=0,'actual-app-sample-counter-unavailable');
+  return s.sampled;
+}
+async function sawSessionEnded(parent,expected){
+  const popup=await openPopup(parent);
+  try{
+    const status=await until(()=>sessionStatus(popup),x=>x?.status==='off','terminal-popup-state-not-observed');
+    if(expected)assert.equal(status.reason,expected,'wrong-stop-reason');
+    return status;
+  }finally{await endPopup(parent);}
+}
+try{
+  await prepare();
+  fixture.listen(0,'127.0.0.1');await new Promise((resolve,reject)=>{fixture.once('listening',resolve);fixture.once('error',reject);});
+  origin='http://127.0.0.1:'+fixture.address().port;
+  alternate='http://localhost:'+fixture.address().port;
+  crossFixture.listen(0,'127.0.0.1');await new Promise((resolve,reject)=>{crossFixture.once('listening',resolve);crossFixture.once('error',reject);});
+  crossOrigin='http://127.0.0.1:'+crossFixture.address().port;
+  phase('signed-launch');
+  launched=await launchRawSignedChromium(profile,dist,engine,{loopbackProxy:origin});
+  result.installedBrowserVersion=launched.version;
+  result.installWarningComparison=await measurePermissionWarnings();
+  const net=await networkControl();
+  result.nonSyntheticNetworkBlocked=net.proxyInterceptedNonFixture;
+  phase('disposable-onboarding');
+  observer=await launched.browser.newPage(launched.origin+'/rewind.html');
+  await prepareWelcome();
+  await monitorTargets();
+  activeMonitor=setInterval(()=>{void monitorTargets().catch(()=>{monitorFault=true;});},160);
+  assert.equal(await permission(),false);assert.equal((await vault()).rows.length,0);
+  result.zeroBeforeOwnerAction=true;
+  sameTab=await launched.browser.newPage(route('article'));
+  const firstPopup=await begin(sameTab,{decision:scenario==='allow'?'grant':'deny',requirePrompt:true});
+  if(scenario==='deny'){
+    await endPopup(sameTab);
+    await wait(5600);
+    assert.equal(await permission(),false);assert.equal((await vault()).rows.length,0);
+    assert.equal((await tracks()).live,0);
+    result.denied={permissionAbsent:true,rows:0,trackLive:false};
+  }else{
+    phase('positive-sampling');
+    result.livePopupImages={};
+    for(const scheme of ['light','dark']){
+      try{
+        await firstPopup.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+        assert.equal(await call(firstPopup,scheme=>matchMedia('(prefers-color-scheme: '+scheme+')').matches,scheme),true);
+        await wait(80);
+        const capture=await firstPopup.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+        const png=Buffer.from(capture.data,'base64');
+        assert(png.length>128&&png.length<2*1024*1024&&png.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])));
+        assert(png.readUInt32BE(16)>0&&png.readUInt32BE(16)<=1000&&png.readUInt32BE(20)>0&&png.readUInt32BE(20)<=1000);
+        await mkdir(process.env.OUT,{recursive:true});
+        await writeFile(join(process.env.OUT,engine+'-live-popup-'+scheme+'.png'),png);
+        result.livePopupImages[scheme]='captured-synthetic-native-popup';
+      }catch{result.livePopupImages[scheme]='native-popup-image-unavailable';}
+    }
+    await endPopup(sameTab);
+    const positive=await until(vault,x=>x?.rows?.length>=2,'expected-at-least-two-real-app-frames',24000);
+    verifyRows(positive);
+    await monitorTargets();
+    assert(sawOffscreen,'no-offscreen-network-attribution');
+    phase('external-window-blur');
+    otherWindow=await makeWindow(route('diagram'));
+    await otherWindow.send('Page.bringToFront');
+    await waitOff();
+    const parked=await vault();
+    await wait(5500);stable(parked,await vault());
+    await otherWindow.send('Page.close').catch(()=>launched.browser.send('Target.closeTarget',{targetId:otherWindow.targetId}));
+    await playback();
+    result.positive={rows:positive.rows.length,images:positive.images,originOnly:true,overviewPlayed:true,blurStopped:true};
+    const variants=['tab-switch-login','same-tab-login','same-tab-checkout','excluded-host','cross-origin'];
+    phase('fifteen-protected-races');
+    for(let i=0;i<15;i++){
+      const kind=variants[i%variants.length];
+      const target=await launched.browser.newPage(route('article'));
+      if(kind==='tab-switch-login'){
+        protectedTab=await launched.browser.newPage(route('login'));
+        await target.bringToFront();
+      }
+      const popup=await begin(target);
+      const before=sampledStatus(await sessionStatus(popup)), observedAt=performance.now();
+      await endPopup(target);
+      const persistedBefore=await vault();verifyRows(persistedBefore);
+      // Deliberately change the target just before the first eligible sampling
+      // boundary. Vary offsets; this tests the app, not browser internal buffers.
+      await wait(Math.max(0,4050+(i%5)*120-(performance.now()-observedAt)));
+      assert(performance.now()-observedAt<4780,'protected-transition-missed-pre-sample-window');
+      if(kind==='tab-switch-login')await protectedTab.bringToFront();
+      else await target.navigate(route(kind==='same-tab-login'?'login':kind==='same-tab-checkout'?'checkout':'article',
+        kind==='excluded-host'?alternate:kind==='cross-origin'?crossOrigin:origin));
+      await waitOff();
+      const end=await sawSessionEnded(kind==='tab-switch-login'?protectedTab:target,'context-changed');
+      const after=sampledStatus(end);
+      const settled=await vault();
+      stable(persistedBefore,settled);
+      assert.equal(after,before,'additional-app-sample-after-protected-transition');
+      result.races.push({kind,stopAttested:true,sampledBefore:before,sampledAfter:after,protectedDurableRows:0});
+      if(kind==='tab-switch-login')await protectedTab.close();
+      await target.close();
+    }
+    phase('explicit-stop');
+    const stopTab=await launched.browser.newPage(route('diagram'));
+    const stopPopup=await begin(stopTab);
+    const beforeExplicit=await vault();
+    await uiClick(stopPopup,stopLabel,'#popup-foreground-session',true);
+    await waitOff();
+    assert.equal((await sessionStatus(stopPopup)).status,'off');
+    await endPopup(stopTab);
+    await wait(5250);stable(beforeExplicit,await vault());
+    assert.equal(await permission(),false);assert.equal((await tracks()).live,0);
+    result.explicitStop={nativeToolbarControl:true,trackLive:false,permissionGone:true,noAutoResume:true};
+    await stopTab.close();
+    phase('worker-watchdog');
+    const watched=await launched.browser.newPage(route('article'));
+    await begin(watched);
+    await endPopup(watched);
+    const beforeKill=await vault();
+    assert.equal((await tracks()).live,1);
+    await workerStop();
+    await until(tracks,x=>x?.live===0,'worker-loss-watchdog-kept-stream-alive',6500);
+    const settledAfterKill=await vault();stable(beforeKill,settledAfterKill);
+    // No prompt, new grant, or popup action should be able to resume on restart.
+    await wait(5200);stable(settledAfterKill,await vault());
+    assert.equal((await tracks()).live,0);
+    const off=await sawSessionEnded(watched);
+    assert.equal(off.status,'off');
+    result.workerKill={stoppedByCdp:true,watchdogTrackEnded:true,noAutoResume:true,
+      preKillRows:beforeKill.rows.length,settledRows:settledAfterKill.rows.length};
+    await watched.close();
+  }
+  phase('network-final');
+  await monitorTargets();
+  assert(!monitorFault&&observedKinds.has('service_worker')&&observedKinds.has('page'));
+  assert.equal(networkAttempts,0,'extension-attributable-http-attempt');
+  result.network={...net,extensionHttpAttempts:networkAttempts,observedKinds:[...observedKinds].sort(),offscreenObserved:sawOffscreen,
+    scope:'CDP attached extension targets while measured, synthetic positive control; browser built-in traffic is excluded'};
+  phase('complete');result.status='MEASURED';
+}catch(error){
+  const message=String(error?.message??'');
+  result.code=/^[a-z][a-z0-9-]{2,100}$/.test(message)?message:'fixture-or-transport-assertion';
+  console.log('Bounded session stopped:',result.phase,result.code);
+  process.exitCode=1;
+}finally{
+  clearInterval(activeMonitor);for(const stop of stopWatchers)stop();
+  await launched?.browser.close().catch(()=>{});
+  for(const srv of [fixture,crossFixture])if(srv.listening){srv.closeAllConnections();await new Promise(resolve=>srv.close(resolve));}
+  await mkdir(process.env.OUT,{recursive:true});
+  await writeFile(join(process.env.OUT,engine+'-'+scenario+'.json'),JSON.stringify(result,null,2)+'\n');
+  console.log(JSON.stringify(result));
+  await rm(profile,{force:true,recursive:true,maxRetries:4}).catch(()=>{});
+  await rm(work,{force:true,recursive:true,maxRetries:4}).catch(()=>{});
+}
+

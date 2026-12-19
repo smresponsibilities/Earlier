@@ -1,0 +1,224 @@
+import {browser} from 'wxt/browser';
+import {BoundedCaptureSession,SESSION_LIMITS,type SessionObservation,type SessionToken,type SampleTicket} from '../../../packages/core/src/bounded-capture-session.ts';
+import {isExactRecord} from './sender';
+import {FOREGROUND_OFFSCREEN,FOREGROUND_PERMISSION,FOREGROUND_POPUP,PRIVACY_KEY,type ForegroundReason,type ForegroundStatus} from './foreground-protocol';
+
+type Sender={id?:string;url?:string;frameId?:number;documentId?:string;tab?:unknown};
+type API={
+  runtime?:{getContexts(filter:{contextTypes:string[];documentIds:string[]}):Promise<{documentId?:string;documentUrl?:string;windowId?:number}[]>};
+  tabCapture?:{getMediaStreamId(input:{targetTabId:number}):Promise<string>};
+};
+type Active={id:string;tabId:number;windowId:number;popup?:{sender:Sender;until:number};focusEpoch:number;sampleEpoch?:number;focusPendingUntil:number;focusTimer?:ReturnType<typeof setTimeout>;sampled:boolean;token?:SessionToken;ticket?:SampleTicket;frames:number;
+  attempts:number;expiresAt:number;ready:boolean;initiated:boolean;mediaRequested?:boolean;timer?:ReturnType<typeof setTimeout>};
+const POPUP_LEASE_MS=650;
+const FOCUS_GRACE_MS=450;
+const clock=()=>({wall:Date.now(),mono:performance.now()});
+const senderAt=(sender:Sender,page:string)=>sender.id===browser.runtime.id &&
+  sender.url===new URL(page,browser.runtime.getURL('/')).href && !sender.tab && (sender.frameId===undefined || sender.frameId===0);
+
+export function registerForegroundCapture(ensureDocument:()=>Promise<void>,closeIdleDocument:()=>Promise<void>) {
+  const api=(globalThis as unknown as {chrome?:API}).chrome;
+  if (!api?.runtime?.getContexts) return;
+  const runtime=api.runtime;
+  let active:Active|undefined, draining:Promise<void>|undefined, reason:ForegroundReason|undefined;
+  let drainBlocked=false, sampled=0;
+  const gate=new BoundedCaptureSession(()=>{
+    if(active)void stop(active,active.attempts>=SESSION_LIMITS.frames?'limit':'context-changed');
+  });
+  const status=():ForegroundStatus=>active ?
+    {status:active.ready?'running':'starting',expiresAt:active.expiresAt,frames:active.frames,sampled}:
+    {status:draining?'stopping':'off',sampled,...(reason?{reason}:{})};
+  const send=(kind:string,s:Active,fields:Record<string,unknown>={})=>
+    browser.runtime.sendMessage({kind:'foreground-offscreen/'+kind,id:s.id,...fields});
+  async function revoke() {
+    try {await browser.permissions.remove(FOREGROUND_PERMISSION);return !await browser.permissions.contains(FOREGROUND_PERMISSION);}
+    catch {return false;}
+  }
+  const startup=revoke();
+  function stop(s:Active,why:ForegroundReason) {
+    if(active!==s)return draining??Promise.resolve();
+    active=undefined;reason=why;clearTimeout(s.timer);clearTimeout(s.focusTimer);
+    if(s.token)gate.stop(s.token);
+    draining=(async()=>{
+      const clear=browser.action.setBadgeText({text:''}).catch(()=>{});
+      const removed=revoke();
+      const quiet=!s.initiated || await send('stop',s).catch(()=>false)===true;
+      await clear;
+      if(!quiet || !await removed){reason='capture-error';drainBlocked=true;}
+      if(s.mediaRequested&&quiet)await closeIdleDocument().catch(()=>{});
+    })().finally(()=>{draining=undefined;});
+    return draining;
+  }
+  const stopTab=(id:number)=>{if(active?.tabId===id)void stop(active,'context-changed');};
+  browser.tabs.onUpdated.addListener((id,info)=>{if(info.url!==undefined||info.status==='loading'||info.discarded===true)stopTab(id);});
+  browser.tabs.onActivated.addListener(({windowId})=>{if(active?.windowId===windowId)void stop(active,'context-changed');});
+  browser.tabs.onRemoved.addListener(stopTab);
+  browser.tabs.onDetached.addListener(stopTab);
+  browser.tabs.onReplaced?.addListener((_next,old)=>stopTab(old));
+  browser.windows.onRemoved.addListener(id=>{if(active?.windowId===id)void stop(active,'context-changed');});
+  browser.windows.onFocusChanged.addListener(id=>{
+    const s=active;
+    if(!s)return;
+    const epoch=++s.focusEpoch; // invalidate preexisting tickets synchronously, before any focus lookup
+    clearTimeout(s.focusTimer);
+    s.focusPendingUntil=0;
+    if(id===s.windowId)return;
+    if(id!==browser.windows.WINDOW_ID_NONE){void stop(s,'context-changed');return;}
+    s.focusPendingUntil=performance.now()+FOCUS_GRACE_MS;
+    s.focusTimer=setTimeout(()=>{
+      void observe(s,true).then(value=>{
+        if(active===s&&s.focusEpoch===epoch&&!value?.focused)void stop(s,'context-changed');
+      },()=>{if(active===s&&s.focusEpoch===epoch)void stop(s,'context-changed');});
+    },FOCUS_GRACE_MS);
+  });
+  browser.storage.onChanged.addListener((changes,area)=>{if(active&&area==='local'&&Object.hasOwn(changes,PRIVACY_KEY))void stop(active,'context-changed');});
+  browser.commands.onCommand.addListener(command=>{if(command==='stop-session'&&active)void stop(active,'explicit');});
+  browser.permissions.onRemoved.addListener(({permissions})=>{if(active&&permissions?.includes('tabCapture'))void stop(active,'permission-required');});
+  async function popupProof(sender:Sender) {
+    if(!senderAt(sender,FOREGROUND_POPUP)||!sender.documentId)return false;
+    const rows=await runtime.getContexts({contextTypes:['POPUP'],documentIds:[sender.documentId]});
+    return rows.length===1&&rows[0]?.documentId===sender.documentId&&rows[0]?.documentUrl===sender.url; // Chromium gives actual action POPUP contexts windowId=-1.
+  }
+  async function observe(s:Active,allowOwnPopup=false):Promise<SessionObservation|null> {
+    if(active!==s)return null;
+    const [win,tabs,permitted,stored]=await Promise.all([
+      browser.windows.get(s.windowId),browser.tabs.query({active:true,windowId:s.windowId}),
+      browser.permissions.contains(FOREGROUND_PERMISSION),browser.storage.local.get(PRIVACY_KEY),
+    ]);
+    const tab=tabs.length===1?tabs[0]:undefined;
+    const native=win.focused===true;
+    const proof=allowOwnPopup?s.popup:undefined;
+    let ownPopup=false;
+    if(!native&&proof&&performance.now()<proof.until&&await popupProof(proof.sender)){
+      const last=await browser.windows.getLastFocused({windowTypes:['normal']});
+      ownPopup=last.id===s.windowId&&last.type==='normal'&&last.incognito===false&&!!last.state&&last.state!=='minimized'&&
+        performance.now()<proof.until;
+    }
+    const focused=native||ownPopup;
+    if(active!==s||win.id!==s.windowId||win.type!=='normal'||!win.state||win.state==='minimized'||win.incognito!==false||
+        !tab?.url||tab.pendingUrl||tab.id!==s.tabId||tab.windowId!==s.windowId||!tab.active||tab.discarded||tab.status!=='complete')return null;
+    const raw=stored[PRIVACY_KEY] as {pauseUntil?:number;excludedDomains?:string[]}|undefined;
+    return {binding:{tabId:s.tabId,windowId:s.windowId,url:tab.url,documentId:s.id},permitted,focused,
+      incognito:tab.incognito!==false,captureEnabled:true,idleState:'active',policy:{pauseUntil:raw?.pauseUntil,block:raw?.excludedDomains}};
+  }
+  async function launch(s:Active,sender:Sender):Promise<ForegroundStatus> {
+    try {
+      const reset=await startup;
+      if(!reset){drainBlocked=true;reason='capture-error';}
+      if(!await popupProof(sender))throw new Error('popup');
+      s.popup={sender,until:performance.now()+POPUP_LEASE_MS};
+      const before=await observe(s,true);
+      if(!before||!before.focused){void stop(s,'not-foreground');return status();}
+      if(!before.permitted){void stop(s,'permission-required');return status();}
+      const token=gate.start(before,clock(),true);
+      if(!token){void stop(s,'restricted');return status();}
+      s.token=token;
+      s.mediaRequested=true;
+      await ensureDocument();
+      const latest=await observe(s,true);
+      if(!latest||!gate.authorize(token,latest,clock()))throw new Error('binding');
+      const streamId=await api?.tabCapture?.getMediaStreamId({targetTabId:s.tabId});
+      const after=await observe(s,true);
+      if(!streamId||!after||!gate.authorize(token,after,clock()))throw new Error('binding');
+      await browser.action.setBadgeBackgroundColor({color:'#E86A2C'});
+      if(active!==s)throw new Error('ended');
+      await browser.action.setBadgeText({text:'REC'});
+      if(active!==s){await browser.action.setBadgeText({text:''});throw new Error('ended');}
+      s.initiated=true;
+      if(await send('begin',s,{streamId,origin:new URL(before.binding.url).origin,expiresAt:s.expiresAt})!==true||active!==s)
+        throw new Error('media');
+      s.ready=true;
+      return status();
+    } catch {if(active===s)void stop(s,'capture-error');return status();}
+  }
+  async function offscreen(kind:string,m:Record<string,unknown>) {
+    const s=active;
+    if(!s?.token||!s.initiated||s.id!==m.id){
+      if(kind==='ended'&&!s&&!draining)void closeIdleDocument().catch(()=>{});
+      return false;
+    }
+    const token=s.token;
+    if(kind==='ended'){void stop(s,'worker-lost');return true;}
+    if(kind==='finish'){
+      if(!s.ticket||m.number!==s.attempts)return false;
+      const ticket=s.ticket;s.ticket=undefined;
+      if(m.stored===true)s.frames++;
+      return gate.finish(token,ticket);
+    }
+    const focusEpoch=s.focusEpoch;
+    const observed=await observe(s,kind==='lease').catch(()=>null);
+    if(active!==s||focusEpoch!==s.focusEpoch)return kind==='lease'&&active===s&&performance.now()<s.focusPendingUntil;
+    if(!observed){void stop(s,'context-changed');return false;}
+    if(kind==='lease'){
+      if(!observed.focused&&performance.now()<s.focusPendingUntil)return true;
+      return gate.authorize(token,observed,clock());
+    }
+    // A popup lease can keep the track alive, but cannot authorize an app sample,
+    // pre-stage, or commit. Never revive a ticket issued before any focus event.
+    if(!observed.focused||performance.now()<s.focusPendingUntil||
+        (s.popup&&performance.now()<s.popup.until))return false;
+    if(kind==='sample'){
+      const ticket=gate.sample(token,observed,clock());
+      if(!ticket)return false;
+      s.ticket=ticket;s.sampled=false;s.sampleEpoch=s.focusEpoch;return ++s.attempts;
+    }
+    if(m.number!==s.attempts||!s.ticket||s.sampleEpoch!==s.focusEpoch)return false;
+    if(kind==='sampling'){
+      if(s.sampled||!gate.authorize(token,observed,clock()))return false;
+      s.sampled=true;sampled++;return true;
+    }
+    if(kind==='prepare')return gate.authorize(token,observed,clock());
+    return kind==='commit'&&gate.commit(token,s.ticket,observed,clock());
+  }
+  browser.runtime.onConnect.addListener(port=>{
+    const sender=port.sender;
+    const s=active;
+    if(!s?.initiated||!sender||!senderAt(sender,FOREGROUND_OFFSCREEN)||port.name!=='foreground-lease/'+s.id){
+      if(port.name.startsWith('foreground-lease/'))port.disconnect();
+      return;
+    }
+    port.onDisconnect.addListener(()=>{if(active===s)void stop(s,'worker-lost');});
+    // A per-generation channel detects a worker restart; timer/lease still cover disconnect delivery delay.
+    port.postMessage({ready:true});
+  });
+  browser.runtime.onMessage.addListener((m,sender,reply)=>{
+    if(isExactRecord(m,['kind','id'],['number','stored'])&&typeof m.kind==='string'&&
+        m.kind.startsWith('foreground-worker/')&&senderAt(sender,FOREGROUND_OFFSCREEN)){
+      void offscreen(m.kind.slice('foreground-worker/'.length),m).then(reply,()=>reply(false));return true;
+    }
+    if(!senderAt(sender,FOREGROUND_POPUP)||!isExactRecord(m,['kind'],['tabId','windowId','popupFocused'])||
+        typeof m.kind!=='string'||!m.kind.startsWith('foreground-session/'))return;
+    void(async()=>{
+      const reset=await startup;
+      if(!reset){drainBlocked=true;reason='capture-error';}
+      if(!await popupProof(sender))return {status:'off',reason:'unavailable'} as const;
+      if(m.kind==='foreground-session/status'){
+        const s=active;
+        if(s&&m.popupFocused===true&&m.tabId===s.tabId&&m.windowId===s.windowId){
+          // Chromium's popup has its own document, not a windowId. The packaged
+          // popup verifies visibility and focus, then the worker verifies exact
+          // document, normal-window focus history, and active tab before every lease.
+          s.popup={sender,until:performance.now()+POPUP_LEASE_MS};
+        }
+        return status();
+      }
+      if(m.kind==='foreground-session/stop'){
+        if(active)await stop(active,'explicit');
+        else if(draining)await draining;
+        else if(!await revoke())reason='capture-error';
+        return status();
+      }
+      if(m.kind!=='foreground-session/start'||drainBlocked||!Number.isSafeInteger(m.tabId)||!Number.isSafeInteger(m.windowId))
+        return {status:'off',reason:'unavailable'} as const;
+      if(active||draining)return status();
+      const s:Active={id:crypto.randomUUID(),tabId:m.tabId as number,windowId:m.windowId as number,
+        expiresAt:Date.now()+SESSION_LIMITS.durationMs,frames:0,attempts:0,ready:false,initiated:false,focusEpoch:0,focusPendingUntil:0,sampled:false};
+      active=s;
+      s.timer=setTimeout(()=>void stop(s,'expired'),SESSION_LIMITS.durationMs);
+      return launch(s,sender);
+    })().then(reply,()=>reply({status:'off',reason:'unavailable'}));
+    return true;
+  });
+  // No resurrection after restart. The older media document independently expires if its lease is lost.
+  void browser.action.setBadgeText({text:''}).catch(()=>{});
+}

@@ -65,6 +65,7 @@ try {
         '-ExpectedBinary',edge.executablePath,'-Decision',decision],{encoding:'utf8',timeout:25000,windowsHide:true}));
       assert.equal(proof.nativePrompt,true);
       assert.equal(proof.decision,decision);
+      assert(['OS-keyboard','OS-pointer'].includes(proof.activation),'Missing native activation receipt');
       let runtimeRevocation=false;
       if(decision==='deny'){
         await welcome.getByText('History access was declined. You can continue without it.').waitFor();
@@ -97,7 +98,7 @@ try {
         assert.deepEqual((await state())?.history,[],'Permission removal must erase imported history');
         runtimeRevocation=true;
       }else assert.equal(rows.length,0);
-      const receipt={testedSha:sha,version:edge.version,scenario:decision,nativePermissionPrompt:true,
+      const receipt={testedSha:sha,version:edge.version,scenario:decision,nativePermissionPrompt:true,nativeActivation:proof.activation,
         importedOriginCount:rows.length,originAndTimeOnly:true,protectedFixtureExcluded:true,runtimeRevocation,nativeRevokeUi:false};
       await mkdir(receiptDir,{recursive:true});
       await writeFile(join(receiptDir,decision+'.json'),JSON.stringify(receipt,null,2)+'\n',{flag:'wx'});

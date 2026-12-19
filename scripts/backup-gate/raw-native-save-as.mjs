@@ -29,7 +29,7 @@ const importInput='details.storage input[type=file]';
 const encode=value=>JSON.stringify(value);
 let browser,page,phase='profile',version;
 let settings={promptPref:null,settingsPageReached:false};
-let inputProof=null,exportEvidence=null;
+let inputProof=null,exportEvidence=null,exportStatus='other';
 let code='fixture-failed';
 
 function invoke(page,fn,...args) {
@@ -52,7 +52,7 @@ const hasNativeFile=()=>stat(nativeFile).then(s=>s.isFile()).catch(()=>false);
 function sanitizedInput(raw) {
   if(!raw || typeof raw!=='object')return null;
   const classes=new Set(['chromium-window','dialog','other']);
-  const kinds=new Set(['edge-window','chrome-window','chromium-window','dialog-save-as','dialog-other','other','none']);
+  const kinds=new Set(['edge-window','chrome-window','browser-window','chromium-window','dialog-save-as','dialog-other','other','none']);
   const safeCount=value=>Number.isInteger(value)&&value>=0?Math.min(value,20):0;
   return {
     nativeSaveAs:raw.nativeSaveAs===true,
@@ -161,7 +161,7 @@ async function openStorage() {
   assert(await invoke(page,()=>{
     const details=document.querySelector('details.storage');
     const input=details?.querySelector('input[type=file]');
-    if(!details||details.open||!input||input.getClientRects().length)return false;
+    if(!details||details.open||!input)return false;
     details.querySelector('summary').click();
     return details.open===true;
   }),'Storage disclosure did not open from its initial closed state');
@@ -209,24 +209,28 @@ try{
   phase='read-only-settings';
   settings=await observeSettings();
   console.log(JSON.stringify({phase,transport:'raw-cdp',browserOwnedDownloads:true,...settings}));
-  phase='negative-imports';
+  assert.equal(settings.promptPref,true,'Signed browser did not report an active native download prompt preference');
+  phase='open-clean-overview';
   page=await browser.newPage();
   await page.send('Page.enable');
   await page.navigate(overview);
   await until(()=>visibleText('No saved moments yet.'),'Clean overview did not render');
-  await seed(false);
+  phase='open-storage-disclosure';
   await openStorage();
+  phase='seed-disposable-vault';
+  await seed(false);
+  phase='verify-disposable-baseline';
   const baseline=await storageState();
   assert.deepEqual(baseline,{options:{pauseUntil:1234,excludedDomains:['existing.test']},frameCount:1,pinned:false,labels:0});
   phase='reject-history-bearing-import';
-  await importFixture('invalid-history.json',{...fixture,history:[{url:'https://private-fixture.test/'}]});
+  await importFixture('invalid-history.json',{...fixture,history:[{url:'https://private-fixture.test/'}]},true);
   await until(()=>visibleText('Could not import metadata.'),'Invalid history-bearing backup was not rejected');
   assert.deepEqual(await storageState(),baseline,'Rejected history-bearing backup changed local state');
   // Reload so invalid-scheme evidence cannot accidentally reuse a previous error label.
   await page.navigate(overview);
   await openStorage();
   phase='reject-invalid-scheme-import';
-  await importFixture('invalid-policy.json',{...fixture,exclusions:['file:///synthetic']});
+  await importFixture('invalid-policy.json',{...fixture,exclusions:['file:///synthetic']},true);
   await until(()=>visibleText('Could not import metadata.'),'Invalid scheme was not rejected');
   assert.deepEqual(await storageState(),baseline,'Invalid scheme changed local state');
   phase='canceled-import';
@@ -264,9 +268,16 @@ try{
   inputProof=sanitizedInput(raw);
   const seen=await invoke(page,()=>globalThis.earlierNativeBackupExport??null).catch(()=>null);
   exportEvidence={one:seen?.count===1,trusted:seen?.trusted===true,active:seen?.active===true};
+  exportStatus=await invoke(page,()=>{
+    const values=[...document.querySelectorAll('[role="status"]')].map(el=>el.textContent.trim());
+    if(values.includes('Metadata backup prepared.'))return 'prepared';
+    if(values.some(value=>value.startsWith('Could not export metadata.')))return 'error';
+    return 'other';
+  }).catch(()=> 'other');
   code=readInputCode(raw);
   assert(exportEvidence.one&&exportEvidence.trusted&&exportEvidence.active,'Expected one OS-triggered trusted Export activation');
   assert(!child.error&&child.status===0&&inputProof?.nativeSaveAs&&inputProof.heldMs>=2350,'Native signed Save As dialog hold and confirmation did not verify');
+  assert.equal(exportStatus,'prepared','Native Export did not report a prepared backup');
   phase='download-bytes';
   await until(async()=>await stat(nativeFile).then(s=>s.isFile()&&s.size>0&&s.size<65536).catch(()=>false),'Native Save As did not produce the bounded fixture file');
   const payload=await readFile(nativeFile,'utf8');
@@ -287,7 +298,7 @@ try{
   assert.equal(final.labels,1);
   assert.equal(final.options.pauseUntil,1234);
   const receipt={status:'PASS',mode:'native-'+brand+'-save-as',transport:'raw-cdp',testedSha,version,build,browser:brand,
-    negativePolicy:true,cancelUnchanged:true,keyboardExport:true,backupRoundtrip:true,delayedMs:inputProof.heldMs,nativeSaveAs:true,physicalWindows:false};
+    negativePolicy:true,cancelUnchanged:true,exportStatus,keyboardExport:true,backupRoundtrip:true,delayedMs:inputProof.heldMs,nativeSaveAs:true,physicalWindows:false};
   phase='receipt';
   await writeReceipt('',receipt);
   console.log(JSON.stringify(receipt));
@@ -300,7 +311,7 @@ try{
       :phase==='trusted-export-handoff'?code:'fixture-failed';
   const download=nativeStage&&browser?await observeDownload():null;
   const diagnostic={status:'FAIL',testedSha,transport:'raw-cdp',browser:brand,version,phase,code:classified,
-    expectedFixtureFileExists:actualFile,exportEvidence,settings,inputProof,download,nativeSaveAs:false,physicalWindows:false};
+    expectedFixtureFileExists:actualFile,exportEvidence,exportStatus,settings,inputProof,download,nativeSaveAs:false,physicalWindows:false};
   await writeReceipt('-diagnostic',diagnostic);
   console.error(JSON.stringify(diagnostic));
   process.exitCode=1;

@@ -44,6 +44,24 @@ jobs:
       - name: Verify packaged Earlier storage maintenance
         if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
         run: node scripts/maintenance-gate/packaged.mjs
-      - name: Verify packaged Firefox BiDi onboarding, storage, and image bridge
+      - id: firefox
+        name: Verify packaged Firefox BiDi onboarding, storage, and image bridge
         if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
         run: node scripts/image-gate/firefox-extension.mjs
+      - name: Diagnose Firefox Overview only after the original Linux fixture fails
+        if: ${{ failure() && runner.os == 'Linux' && steps.firefox.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d "$RUNNER_TEMP/earlier-firefox-trace.XXXXXXXX")"
+          trap 'rm -rf "$scratch"' EXIT
+          git archive HEAD | tar -x -C "$scratch"
+          node scripts/image-gate/trace-firefox-overview.mjs "$scratch"
+          (
+            cd "$scratch"
+            npm exec -y pnpm@11.25.0 -- install --frozen-lockfile
+            npm exec -y pnpm@11.25.0 -- build:firefox
+          )
+          # This instrumented package is never uploaded or distributed. The
+          # original, uninstrumented Firefox step remains the required result.
+          EARLIER_FIREFOX_TRACE_BUILD="$scratch/apps/extension/.output/firefox-mv3" node scripts/image-gate/firefox-extension.mjs

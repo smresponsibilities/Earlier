@@ -145,6 +145,8 @@ export async function verifyFirefoxReel({command, context, rewind, downloads, wh
       noSavedMoments:document.body.textContent.includes('No saved moments yet.'),
       noMatches:document.body.textContent.includes('No matching segments.'),
       visible:document.visibilityState==='visible',
+      storageTrace:globalThis.__earlierCiStorageTrace??null,
+      renderTrace:globalThis.__earlierCiRenderTrace??null,
     })`);
     console.error(JSON.stringify({firefoxOverviewDiagnostic:facts}));
     throw error;

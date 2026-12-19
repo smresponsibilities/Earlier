@@ -88,13 +88,17 @@ try {
   await consent.focus();
   await consent.press('Space');
   assert(await consent.isChecked());
+  const saveStatus=save.locator('..').getByRole('status');
+  const statusBeforeSynthetic=await saveStatus.textContent();
   await save.dispatchEvent('click');
-  assert.equal(await page.getByRole('status').allTextContents().then(values => values.includes('Screenshot saved in this browser.')),false);
-  // A trusted click in an extension-document tab does not authorize capturing that tab.
+  assert.equal(await saveStatus.textContent(),statusBeforeSynthetic,'Synthetic click must not start capture');
+  assert(await consent.isChecked(),'Synthetic click must not reset one-shot consent');
+  // A trusted click in an extension-document tab does not authorize capture.
+  // Chrome may withhold the URL (no eligible tab), or expose it for the policy to deny.
   await save.press('Enter');
-  await page.getByText('Screenshot was not saved. Reopen on a permitted tab and try again.').waitFor({state:'visible'});
+  await saveStatus.filter({hasText:/^No eligible tab was found\. Keep a normal web page focused and reopen Earlier from the toolbar\.$|^Screenshot was not saved\. Reopen on a permitted tab and try again\.$/}).waitFor({state:'visible'});
   assert(await save.isDisabled());
-  assert.equal(await consent.isChecked(),false,'Denied capture did not consume the one-shot consent');
+  assert.equal(await consent.isChecked(),false,'Denied trusted attempt must reset one-shot consent');
   assert.equal(await page.evaluate(async () => (await indexedDB.databases()).some(db=>db.name==='earlier-vault-v1')),false);
   console.log('Chromium packaged popup refused synthetic and extension-page capture; no durable vault opened.');
   await page.getByLabel('Choose site export').setInputFiles({

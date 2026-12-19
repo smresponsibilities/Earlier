@@ -22,7 +22,7 @@ A receipt with `nativeExecuted:false` says nothing about permission lifetime.
 
 [Chromium's activeTab documentation](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab)
 describes the lifetime contract. Even a passing observation applies only to the
-tested browser/build and duration; it does not show capture permission,
+tested browser/build and duration; it does not show
 immutable targeting, behavior after suspend/restart, Edge/Firefox parity, or
 that automatic capture is safe. `captureVisibleTab` uses a window, not a
 tab ID; do not start a production capture session from this experiment.

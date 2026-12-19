@@ -54,12 +54,12 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/earlier-visuals"
           xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24 -nolisten tcp" bash -c 'openbox > "$RUNNER_TEMP/earlier-probe-openbox.log" 2>&1 & exec node scripts/active-tab-probe/native-chromium.mjs --native' 2>&1 | tee "$RUNNER_TEMP/earlier-visuals/active-tab-probe.log"
-      - name: Verify a separate native 2× DPR profile
+      - name: Verify a real 2× DPR save and aligned payload
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/earlier-visuals"
-          EARLIER_NATIVE_DPR=2 EARLIER_NATIVE_DENIAL_ONLY=1 xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24 -nolisten tcp" bash -c 'openbox > "$RUNNER_TEMP/earlier-dpr-openbox.log" 2>&1 & exec node scripts/capture-gate/native-chromium.mjs' 2>&1 | tee "$RUNNER_TEMP/earlier-visuals/native-dpr2.log"
+          EARLIER_NATIVE_DPR=2 EARLIER_NATIVE_DPR_ONLY=1 xvfb-run --auto-servernum --server-args="-screen 0 1440x1080x24 -nolisten tcp" bash -c 'openbox > "$RUNNER_TEMP/earlier-dpr-openbox.log" 2>&1 & exec node scripts/capture-gate/native-chromium.mjs' 2>&1 | tee "$RUNNER_TEMP/earlier-visuals/native-dpr2.log"
       - name: State which acceptance lanes ran
         if: ${{ !cancelled() }}
         shell: bash
@@ -100,6 +100,19 @@ jobs:
       - run: pnpm build:chrome && pnpm build:demo
       - run: npm install --prefix .test-tools --no-save --no-package-lock playwright@1.58.2 axe-core@4.10.3
       - run: node .test-tools/node_modules/playwright/cli.js install chromium
+      - name: Record packaged Windows harness capabilities
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'earlier-packaged-visual'
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          [ordered]@{
+            runnerOS = $env:RUNNER_OS
+            processSessionId = (Get-Process -Id $PID).SessionId
+            userInteractive = [Environment]::UserInteractive
+            nativeBrowserToolbar = 'not run; this runner uses packaged browser DOM evidence only'
+            physicalWindows = $false
+          } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $dest 'windows-harness.json')
       - name: Verify layout, keyboard and offline axe on packaged surfaces
         run: node scripts/capture-gate/packaged-visual.mjs
         env:

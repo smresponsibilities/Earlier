@@ -55,6 +55,7 @@ export function mountManualCapture(target: HTMLElement) {
   const clearPreview = () => {
     previewGeneration++;
     preview.hidden = true;
+    openSaved.hidden = true;
     preview.getContext('2d')?.clearRect(0,0,preview.width,preview.height);
   };
   const changed = () => { epoch++; lastSaved = null; clearPreview(); };

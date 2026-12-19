@@ -17,6 +17,8 @@ const statusSelector = '.manual-save [role="status"]';
 const denialOnly = process.env.EARLIER_NATIVE_DENIAL_ONLY === '1';
 const visuals = denialOnly ? undefined : process.env.EARLIER_VISUAL_DIR;
 const dpr = Number(process.env.EARLIER_NATIVE_DPR ?? '1');
+const dprOnly = process.env.EARLIER_NATIVE_DPR_ONLY === '1';
+assert(!(dprOnly && denialOnly),'DPR screenshot checks require the positive fixture');
 assert([1, 2].includes(dpr), 'Native test DPR must be 1 or 2');
 const theme = process.env.EARLIER_VISUAL_THEME === 'dark' ? 'dark' : 'light';
 if (visuals) await mkdir(visuals, {recursive:true});
@@ -259,6 +261,8 @@ try {
     await shot(setup,'07-overview');
     await setup.locator('details.storage summary').click();
     await shot(setup,'08-storage');
+  }
+  if (!denialOnly && !dprOnly) {
     // Keep the original single-save screenshots stable; subsequent actions still
     // use the real toolbar and an isolated loopback-only fixture.
     await sleep(1600); // Chromium and the extension both rate-limit captures.
@@ -316,7 +320,21 @@ try {
   }));
   if (denialOnly) {
     assert.equal(saved.length,0,'A genuine trusted Login action must persist zero rows');
-    console.log(JSON.stringify({nativeChromeAction:'keyboard-shortcut',playwright:true,theme,scenario:'policy-denial',durableRows:saved.length,sensitiveDenied:true,physicalWindows:false}));
+    console.log(JSON.stringify({nativeChromeAction:'keyboard-shortcut',playwright:true,theme,scenario:'policy-denial',durableRows:saved.length,sensitiveDenied:true,fixtureDpr:dpr,physicalWindows:false}));
+  } else if (dprOnly) {
+    assert.equal(dpr,2,'This lane must render the fixture at exactly 2×');
+    assert.equal(saved.length,1,'One real action must write exactly one frame');
+    const row = saved[0];
+    assert.equal(row.url,simpleUrl+'/');
+    const dims = await setup.evaluate(async filename => {
+      const root = await navigator.storage.getDirectory();
+      const vault = await root.getDirectoryHandle('earlier-vault-v1');
+      const blob = await (await vault.getFileHandle(filename)).getFile();
+      const image = await createImageBitmap(blob);
+      try { return [image.width,image.height]; } finally { image.close(); }
+    },row.file);
+    assert(dims.every(n => n >= 16 && n % 16 === 0),'Decoded OPFS screenshot must be 16-pixel aligned');
+    console.log(JSON.stringify({scenario:'native-dpr-positive',requestedAndObservedDpr:dpr,decodedWidth:dims[0],decodedHeight:dims[1],durableRows:saved.length,physicalWindows:false}));
   } else {
     assert.equal(saved.length,3,'Three trusted actions and no automatic or background-tab capture');
     assert.equal(new Set(saved.map(row => row.id)).size,3,'Saves must create distinct durable frame IDs');

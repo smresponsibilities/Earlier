@@ -37,11 +37,22 @@ async function eventually(check,message,ms=9000){
   throw Error(message);
 }
 function native(launched,action){
-  const res=spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-File',helper,'-ExpectedPid',
-    String(launched.pid),'-ExpectedBinary',launched.executablePath,'-Mode',action],
+  const res=spawnSync('pwsh.exe',['-STA','-NoProfile','-NonInteractive','-File',helper,'-ExpectedPid',
+    String(launched.pid),'-ExpectedBinary',launched.executablePath,'-Mode',action,'-Browser',brand],
   {encoding:'utf8',windowsHide:true,timeout:25000});
   if(res.status!==0||res.error){
-    note.nativeError=(res.stderr??'').match(/history-input:[a-z-]+/)?.[0]??'history-input:helper-failed';
+    const diagnostic = (res.stdout??'').match(/^earlier-history-diagnostic (\{[^\r\n]+\})\r?$/m)?.[1];
+    if (diagnostic) {
+      try {
+        const summary = JSON.parse(diagnostic);
+        const keys = ['historyLong','historyShort','historyReadOnly','allow','deny','cancel','notNow','addExtension'];
+        if (keys.every(key=>Number.isSafeInteger(summary[key])&&summary[key]>=0)) {
+          note.nativeDiagnostic = Object.fromEntries(keys.map(key=>[key,summary[key]]));
+        }
+      } catch {}
+    }
+    note.nativeError=['no-interactive-desktop','foreground-not-signed-test-pid','prompt-foreground-changed',
+      'unique-native-history-prompt-not-found','prompt-action-not-focused'].find(reason=>(res.stderr??'').includes('history-input:'+reason))??'helper-failed';
     throw Error('Native input did not complete');
   }
   return JSON.parse(res.stdout.trim());
@@ -73,6 +84,50 @@ const state=page=>run(page,async()=>{
     frames:await read('earlier-vault-v1','frames',s=>s.count())??0,
   };
 });
+
+// Seed one real, decodable OPFS WebP + committed IDB frame/segment in the
+// disposable extension. This is storage preservation evidence, not a user save.
+async function revocationFrame(page,seed){
+  return run(page,async seed=>{
+    const name='earlier-vault-v1',id='0f7d2314-7167-4c24-82b9-28d171fcfbd2',file='frame-'+id;
+    const read=request=>new Promise((resolve,reject)=>{
+      request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+    });
+    if(!(await indexedDB.databases()).some(x=>x.name===name))throw Error('Fixture vault not initialized');
+    const db=await read(indexedDB.open(name));
+    try{
+      const directory=await (await navigator.storage.getDirectory()).getDirectoryHandle(name,{create:seed});
+      if(seed){
+        const canvas=new OffscreenCanvas(32,32),ctx=canvas.getContext('2d');
+        ctx.fillStyle='#187f65';ctx.fillRect(0,0,32,32);
+        ctx.fillStyle='#f3e4d0';ctx.fillRect(2,2,12,12);
+        const encoded=await canvas.convertToBlob({type:'image/webp'});
+        if(encoded.type!=='image/webp'||encoded.size<25||encoded.size>8192)throw Error('Synthetic WebP unavailable');
+        const writer=await (await directory.getFileHandle(file,{create:true})).createWritable();
+        await writer.write(encoded);await writer.close();
+        const ts=Date.now(),d=new Date(ts);
+        const day=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+        await new Promise((resolve,reject)=>{
+          const tx=db.transaction(['frames','segments'],'readwrite',{durability:'strict'});
+          tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+          tx.objectStore('segments').add({id,day,start:ts,status:'ready',pinned:false,pinKey:0});
+          tx.objectStore('frames').add({id,ts,day,segment:id,url:'https://captured.test/',domain:'captured.test',
+            file,bytes:encoded.size,reelOffsetMs:null,stripIndex:null,dpr:1,zoomFactor:1,source:'browser'});
+        });
+      }
+      const tx=db.transaction(['frames','segments']);
+      const [frame,segment,count]=await Promise.all([read(tx.objectStore('frames').get(id)),
+        read(tx.objectStore('segments').get(id)),read(tx.objectStore('frames').count())]);
+      const stored=await (await directory.getFileHandle(file)).getFile();
+      const bytes=Array.from(new Uint8Array(await stored.arrayBuffer()));
+      if(bytes.length<25||bytes.length>8192||frame?.bytes!==bytes.length||frame?.segment!==segment?.id||count!==1)throw Error('Synthetic vault frame invariant failed');
+      const decoded=await createImageBitmap(stored);
+      const dimensions=[decoded.width,decoded.height];
+      decoded.close();
+      return {frame,segment,bytes,dimensions};
+    }finally{db.close();}
+  },seed);
+}
 
 try{
   await new Promise((resolve,reject)=>{fixture.once('error',reject);fixture.listen(0,'127.0.0.1',resolve)});
@@ -141,7 +196,16 @@ try{
   assert.equal(note.trustedRequestClicks,1);
   assert.equal(note.activeRequestClicks,1);
   phase='native-permission-prompt';
-  const decision=native(launched,grant?'grant':'deny');
+  let decision;
+  try { decision=native(launched,grant?'grant':'deny'); }
+  catch(error) {
+    // Only report known fixture UI states, not DOM text, URLs, or process details.
+    const current=await status(welcome).catch(()=>null);
+    note.rendererStatusAfterNativeFailure=current==='History access was declined. You can continue without it.'?'declined':
+      current==='Preview ready. Nothing has been saved.'?'preview':'no-terminal-status';
+    note.permissionAfterNativeFailure=await hasHistory(welcome).catch(()=>null);
+    throw error;
+  }
   note.nativePrompt=decision.nativeWarningAndTwoActions===true;
   note.exactPromptActionFocused=decision.exactPromptActionFocused===true;
   note.nativeDecision=decision.nativeDecisionKey===true;
@@ -166,7 +230,7 @@ try{
   assert.equal(saved.settings?.captureEnabled,false);
   assert.equal(saved.frames,0);
   assert(!Object.hasOwn(saved.settings,'history'),'History unexpectedly written to capture settings');
-  note.captureDisabled=true;note.zeroFrames=true;
+  note.captureDisabled=true;note.zeroFramesBeforeSeed=true;note.zeroFrames=mode!=='revoke';
   const rows=saved.record.history;
   note.storedCount=rows.length;
   if(grant){
@@ -175,6 +239,17 @@ try{
     assert.equal(rows[0].origin,site);
     assert(Number.isFinite(rows[0].ts)&&rows[0].ts>=Date.now()-7*86400000&&rows[0].ts<=Date.now());
     note.minimized=true;
+    let originalFrame;
+    if(mode==='revoke'){
+      phase='seed-revocation-vault-frame';
+      const overview=await browser.newPage(launched.origin+'/rewind.html');
+      await eventually(()=>run(overview,async()=>(await indexedDB.databases()).some(x=>x.name==='earlier-vault-v1')),'Vault database did not initialize');
+      originalFrame=await revocationFrame(overview,true);
+      assert.deepEqual(originalFrame.dimensions,[32,32]);
+      note.vaultFrameOrigin='seeded-test-only-opfs-idb-webp';
+      await overview.close();
+      await welcome.bringToFront();
+    }
     phase=mode==='revoke'?'api-revoke-and-reload':'delete-and-reload';
     if(mode==='revoke'){
       // Exercise real permission revocation from this disposable extension only.
@@ -194,11 +269,18 @@ try{
     const after=await state(welcome);
     assert.equal(after.record.captureEnabled,false);
     assert.equal(after.settings.captureEnabled,false);
-    assert.equal(after.frames,0);
     if(mode==='revoke'){
       assert.equal(await hasHistory(welcome),false);
+      assert.equal(after.frames,1);
+      const preserved=await revocationFrame(welcome,false);
+      assert.deepEqual(preserved,originalFrame);
       note.revocationPurge=true;
-    }else note.deleted=true;
+      note.vaultFramePreserved=true;
+      note.vaultFrameCountAfterRevoke=after.frames;
+    }else{
+      assert.equal(after.frames,0);
+      note.deleted=true;
+    }
   }else assert.equal(rows.length,0,'Declined History was persisted');
   phase='complete';note.passed=true;
 }catch(error){

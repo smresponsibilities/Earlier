@@ -1,7 +1,8 @@
 param(
   [Parameter(Mandatory)][int]$ExpectedPid,
   [Parameter(Mandatory)][string]$ExpectedBinary,
-  [Parameter(Mandatory)][ValidateSet('deny','grant')][string]$Mode
+  [Parameter(Mandatory)][ValidateSet('deny','grant')][string]$Mode,
+  [ValidateSet('chrome','edge')][string]$Browser = 'chrome'
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms,UIAutomationClient,UIAutomationTypes
@@ -29,9 +30,15 @@ $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
 $buttonType = [System.Windows.Automation.ControlType]::Button
 $hwnd = Get-ExactForeground
 if ($hwnd -eq [IntPtr]::Zero) { throw 'history-input:foreground-not-signed-test-pid' }
+$longWarning = 'Read and change your browsing history on all your signed-in devices'
+$shortWarning = 'Read and change your browsing history'
+function Find-Label($root,[string]$label) {
+  $condition = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty,$label)
+  $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition) | ForEach-Object { $_ }
+}
 function Get-PromptCandidate($root) {
-  $warningCondition = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty,'Read and change your browsing history on all your signed-in devices')
-  $warnings = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$warningCondition)
+  $warnings = @(Find-Label $root $longWarning)
+  if ($Browser -ceq 'edge') { $warnings += @(Find-Label $root $shortWarning) }
   if ($warnings.Count -ne 1) { return $null }
   $cursor = $warnings[0]
   for ($depth = 0; $depth -lt 8 -and $null -ne $cursor; $depth++) {
@@ -76,7 +83,17 @@ do {
   try { $prompt = Get-PromptCandidate $root } catch [System.Windows.Automation.ElementNotAvailableException] {}
   if ($null -eq $prompt) { Start-Sleep -Milliseconds 120 }
 } while ($null -eq $prompt -and [DateTime]::UtcNow -lt $deadline)
-if ($null -eq $prompt) { throw 'history-input:unique-native-history-prompt-not-found' }
+if ($null -eq $prompt) {
+  if ($Browser -ceq 'edge' -and (Get-ExactForeground) -eq $hwnd) {
+    $root = $element::FromHandle($hwnd)
+    $summary = [ordered]@{}
+    foreach ($entry in [ordered]@{historyLong=$longWarning;historyShort=$shortWarning;historyReadOnly='Read your browsing history';allow='Allow';deny='Deny';cancel='Cancel';notNow='Not now';addExtension='Add extension'}.GetEnumerator()) {
+      $summary[$entry.Key] = @((Find-Label $root $entry.Value) | Where-Object { $_.Current.ProcessId -eq $ExpectedPid -and -not $_.Current.IsOffscreen }).Count
+    }
+    Write-Output ('earlier-history-diagnostic ' + ($summary | ConvertTo-Json -Compress))
+  }
+  throw 'history-input:unique-native-history-prompt-not-found'
+}
 $key = if ($Mode -eq 'grant') {'Allow'} else {'Deny'}
 $target = $prompt[$key]
 $target.SetFocus()

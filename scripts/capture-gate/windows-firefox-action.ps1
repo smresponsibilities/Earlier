@@ -22,6 +22,11 @@ public static class EarlierFirefoxInput {
   [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr h,uint flags);
   [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+  [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
+  public static bool CursorMatches(int x, int y) {
+    Point actual;
+    return GetCursorPos(out actual) && actual.X==x && actual.Y==y;
+  }
   public static bool OwnedBy(IntPtr h, IntPtr main, uint process) {
     uint owner;
     return h != IntPtr.Zero && GetWindowThreadProcessId(h,out owner)!=0 &&
@@ -114,20 +119,61 @@ $save = Wait-Condition {
 if ($Scenario -ceq 'denial') {
   [void](Wait-Condition { @(Find-Visible 'Protected page (cannot save)' $false).Count -ge 1 } 'Native popup did not identify the active login page as protected before Save.')
 }
-$point = $save.GetClickablePoint()
-if ((OwnedForeground) -eq [IntPtr]::Zero -or
-    -not [EarlierFirefoxInput]::OwnsPoint([int]$point.X,[int]$point.Y,$main,$owner) -or
-    -not [EarlierFirefoxInput]::SetCursorPos([int]$point.X,[int]$point.Y)) {
-  throw 'Lost the signed Firefox foreground before native Save.'
+function Test-SavePoint([int]$X,[int]$Y,$ExpectedControl) {
+  if ((OwnedForeground) -eq [IntPtr]::Zero -or
+      -not [EarlierFirefoxInput]::OwnsPoint($X,$Y,$main,$owner)) { return $false }
+  try {
+    $h = [System.Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($X,$Y))
+    for ($depth=0; $h -and $depth -lt 6; $depth++) {
+      if ($h.Equals($ExpectedControl)) { return $true }
+      $h = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($h)
+    }
+  } catch [System.Windows.Automation.ElementNotAvailableException] { return $false }
+  return $false
 }
-$hit = [System.Windows.Automation.AutomationElement]::FromPoint($point)
-$matchesSave=$false
-for ($depth=0; $hit -and $depth -lt 4; $depth++) {
-  if ($hit.Equals($save)) { $matchesSave=$true; break }
-  $hit = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($hit)
+$candidates = [Collections.Generic.List[Windows.Point]]::new()
+$providerPointAvailable = $false
+try {
+  $candidates.Add($save.GetClickablePoint())
+  $providerPointAvailable = $true
+} catch {
+  if ($_.Exception -isnot [System.Windows.Automation.NoClickablePointException] -and
+      $_.Exception.InnerException -isnot [System.Windows.Automation.NoClickablePointException]) { throw }
 }
-if (-not $matchesSave) { throw 'Native Save hit-test did not confirm the exact same control.' }
-if ((OwnedForeground) -eq [IntPtr]::Zero) { throw 'Firefox foreground changed during hit-test.' }
+# Some Gecko providers do not implement GetClickablePoint. A position from
+# the bounds is never trusted until OS HWND ownership and UIA hit-testing
+# agree on the exact Save button (or a child of that button).
+$bounds = $save.Current.BoundingRectangle
+if (-not $bounds.IsEmpty -and $bounds.Width -ge 3 -and $bounds.Height -ge 3) {
+  foreach ($u in @(0.5,0.25,0.75)) {
+    foreach ($v in @(0.5,0.25,0.75)) {
+      $candidates.Add([Windows.Point]::new($bounds.X+$bounds.Width*$u,$bounds.Y+$bounds.Height*$v))
+    }
+  }
+}
+$selected = $null
+$tried = [Collections.Generic.HashSet[string]]::new()
+foreach ($point in $candidates) {
+  if ([double]::IsNaN($point.X) -or [double]::IsInfinity($point.X) -or
+      [double]::IsNaN($point.Y) -or [double]::IsInfinity($point.Y)) { continue }
+  $x = [int][Math]::Round($point.X)
+  $y = [int][Math]::Round($point.Y)
+  if ($tried.Add("$x,$y") -and (Test-SavePoint $x $y $save)) {
+    $selected = [Windows.Point]::new($x,$y)
+    break
+  }
+}
+Write-Host ("Firefox native input phase=save-target providerPoint={0} pointsExamined={1} ownedExactHit={2}" -f
+  $providerPointAvailable,$tried.Count,($null -ne $selected))
+if ($null -eq $selected) { throw 'No on-screen point matched the exact Save control in the owned Firefox popup.' }
+$x = [int]$selected.X
+$y = [int]$selected.Y
+if (-not [EarlierFirefoxInput]::SetCursorPos($x,$y) -or
+    -not [EarlierFirefoxInput]::CursorMatches($x,$y) -or
+    -not (Test-SavePoint $x $y $save) -or
+    (OwnedForeground) -eq [IntPtr]::Zero) {
+  throw 'Firefox popup focus or the exact Save hit changed after cursor placement; no mouse input sent.'
+}
 [EarlierFirefoxInput]::mouse_event(0x0002,0,0,0,[UIntPtr]::Zero)
 [EarlierFirefoxInput]::mouse_event(0x0004,0,0,0,[UIntPtr]::Zero)
 [void](Wait-Condition { @(Find-Visible $ExpectedStatus $false).Count -ge 1 } 'Native Firefox popup did not expose the expected terminal Save status.')

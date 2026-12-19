@@ -14,7 +14,7 @@ const build=mode==='chromium'?'chrome-mv3':'edge-mv3';
 const dist=fileURLToPath(new URL('../../apps/extension/.output/'+build+'/',import.meta.url));
 const profile = await mkdtemp(join(tmpdir(),'earlier-backup-smoke-'));
 const downloads=join(profile,'synthetic-downloads');
-let context, nativeSession;
+let context;
 try {
   let origin, version, executablePath;
   if(mode!=='chromium'){
@@ -24,7 +24,7 @@ try {
       await mkdir(downloads,{recursive:true});
       await writeFile(join(preferences,'Preferences'),JSON.stringify({download:{prompt_for_download:true,default_directory:downloads,directory_upgrade:true},savefile:{default_directory:downloads}}),{flag:'wx'});
     }
-    const result=await launchOfficialEdge(chromium,profile,dist,{native:nativeSaveAs});
+    const result=await launchOfficialEdge(chromium,profile,dist,{native:nativeSaveAs,browserOwnedDownloads:nativeSaveAs});
     if(nativeSaveAs) assert(!result.blocked,result.blocked);
     if(result.blocked){
       console.log(result.blocked+(result.version?' ('+result.version+')':''));
@@ -33,8 +33,8 @@ try {
       ({context,origin,version,executablePath}=result);
       if(nativeSaveAs){
         await verifyNativeDownloadPrompt(context);
-        nativeSession=await context.browser().newBrowserCDPSession();
-        await nativeSession.send('Browser.setDownloadBehavior',{behavior:'default'});
+        // Native launch bypasses Playwright download setup entirely. Do not send Browser.setDownloadBehavior here.
+        console.log(JSON.stringify({phase:'native-save-as-transport',browserOwnedDownloads:true,playwrightDownloadOverride:false}));
       }
     }
   }else{
@@ -46,7 +46,7 @@ try {
     version=context.browser()?.version();
   }
   if(context)await checkBackup(context,origin,version,executablePath);
-}finally{await nativeSession?.detach().catch(()=>{});try { await context?.close(); } finally { await rm(profile,{recursive:true,force:true,maxRetries:4,retryDelay:250}); }}
+}finally{try { await context?.close(); } finally { await rm(profile,{recursive:true,force:true,maxRetries:4,retryDelay:250}); }}
 
 async function verifyNativeDownloadPrompt(context) {
   const settings=await context.newPage();

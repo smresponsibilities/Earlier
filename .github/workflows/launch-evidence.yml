@@ -16,6 +16,7 @@ on:
       - 'THIRD_PARTY_NOTICES.md'
       - 'scripts/supply-chain/**'
       - 'scripts/launch-gate/**'
+      - 'scripts/release/**'
       - 'scripts/check-amo-source.py'
       - 'scripts/assets/**'
       - 'scripts/check-build.mjs'
@@ -42,6 +43,8 @@ jobs:
       - run: pnpm audit --prod --audit-level=moderate
       - run: pnpm build:demo
       - run: pnpm zip:firefox
+      - run: pnpm zip:chrome
+      - run: pnpm zip:edge
       - name: Rebuild AMO sources in independent checkout and compare
         shell: bash
         run: |
@@ -69,6 +72,9 @@ jobs:
           (cd "$source_root" && pnpm install --frozen-lockfile && pnpm build:firefox)
           diff -rq apps/extension/.output/firefox-mv3 "$source_root/apps/extension/.output/firefox-mv3"
           printf 'Extracted source ZIP builds an identical Firefox extension.\n' > tests/artifacts/launch/amo-extracted-build.txt
+      - name: Reproducible store package receipt from two clean exports
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node scripts/release/build-store-packages.mjs --expected-sha "${GITHUB_SHA}" --compare --out tests/artifacts/launch/release
       - name: Install video encoder and inspector
         run: |
           sudo apt-get update
@@ -90,7 +96,7 @@ jobs:
           node scripts/supply-chain/validate-sbom.mjs --enrich "$RUNNER_TEMP/earlier-raw.cdx.json" tests/artifacts/launch/licenses.json pnpm-lock.yaml tests/artifacts/launch/earlier.cdx.json "$RUNNER_TEMP/earlier-cdx-schema"
       - name: Hash evidence files
         shell: bash
-        run: ( cd tests/artifacts/launch && rm -f SHA256SUMS && find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0r sha256sum -- > SHA256SUMS && sha256sum --check SHA256SUMS )
+        run: ( cd tests/artifacts/launch && rm -f SHA256SUMS && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0r sha256sum -- > SHA256SUMS && sha256sum --check SHA256SUMS )
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: earlier-launch-evidence

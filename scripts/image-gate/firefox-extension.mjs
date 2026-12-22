@@ -173,7 +173,7 @@ try {
     ],{stdio:['ignore','pipe','inherit'],encoding:'utf8',timeout:50_000,env:{...process.env,PSModulePath:join(frameworkPowerShell,'Modules')}});
     const nativeOutput=helper.stdout??'';
     for(const line of nativeOutput.split(/\r?\n/)){
-      if(/^Firefox native input phase=/.test(line)) console.log(line);
+      if(line.startsWith('Firefox native input phase=')) console.log(line);
     }
     assert.equal(helper.status,0,'Windows native Firefox input helper failed');
     const transport=[...nativeOutput.matchAll(/^earlier-native-save-input=(mouse|keyboard)\r?$/gm)];

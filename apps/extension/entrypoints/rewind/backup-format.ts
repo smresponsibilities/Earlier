@@ -20,7 +20,11 @@ export function parseBackup(text: string): Backup {
   });
   const labels = raw.labels.map((v: unknown): Backup['labels'][number] => {
     if (!keys(v, ['frameId','title']) || !backupId(v.frameId) || typeof v.title !== 'string' ||
-        v.title.length > 100 || /[\u0000-\u001f\u007f]/u.test(v.title)) throw invalid();
+        v.title.length > 100) throw invalid();
+    for (const ch of v.title) {
+      const code = ch.codePointAt(0);
+      if (code !== undefined && (code <= 0x1f || code === 0x7f)) throw invalid();
+    }
     return { frameId: v.frameId, title: v.title };
   });
   const pins = raw.pins.map((v: unknown): string => {

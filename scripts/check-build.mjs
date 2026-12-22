@@ -34,7 +34,7 @@ for (const browser of ['chrome', 'edge', 'firefox']) {
   assert.equal(manifest.content_security_policy.extension_pages, csp);
   for (const key of blocked) assert(!manifest[key]?.length && (Array.isArray(manifest[key]) || manifest[key] === undefined), browser + ': unexpected ' + key);
   assert.deepEqual((manifest.permissions ?? []).toSorted(), firefox ? ['activeTab', 'storage'] : ['activeTab', 'offscreen', 'storage'], browser + ': unexpected mandatory permission');
-  assert.deepEqual(manifest.optional_permissions?.toSorted(), firefox ? ['history'] : ['history', 'tabCapture', 'tabGroups']);
+  assert.deepEqual(manifest.optional_permissions?.toSorted(), firefox ? ['history'] : ['history', 'tabCapture']);
   assert.deepEqual(JSON.parse(await readFile(new URL('_locales/en/messages.json', folder), 'utf8')), locale);
   const background = manifest.background;
   if (firefox) {

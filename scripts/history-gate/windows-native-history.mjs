@@ -263,7 +263,7 @@ try{
   phase='complete';note.passed=true;
 }catch(error){
   const msg=String(error?.message??'');
-  note.stop=/^Raw CDP Input\.dispatchMouseEvent rejected/.test(msg)?'renderer-input-rejected':
+  note.stop=msg.startsWith('Raw CDP Input.dispatchMouseEvent rejected')?'renderer-input-rejected':
     /could not be attested/.test(msg)?'request-control-unattested':
     /No browser-trusted request click/.test(msg)?'trusted-click-not-seen':
     /Windows|Native input/.test(msg)?'native-helper-rejected':'assertion-or-transport';

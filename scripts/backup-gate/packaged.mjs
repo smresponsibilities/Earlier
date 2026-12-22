@@ -33,7 +33,7 @@ try {
   if(context)await checkBackup(context,origin,version);
 }finally{try { await context?.close(); } finally { await rm(profile,{recursive:true,force:true,maxRetries:4,retryDelay:250}); }}
 
-async function checkBackup(context,origin,version,executablePath){
+async function checkBackup(context,origin,version,_executablePath){
   const p=await context.newPage();
   await p.goto(origin+'/rewind.html');
   const storage=p.locator('details.storage');

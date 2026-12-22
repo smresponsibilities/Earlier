@@ -112,7 +112,7 @@ export async function runVaultSoak(browser, url) {
     });
     worker=await workerSession(browser,'/storage/vault-worker.ts?soak=1');
     const beforeNegative=await sample(renderer);
-    await page.evaluate(()=>{globalThis.heapProbeNegative=new Array(1_500_000).fill(17);});
+    await page.evaluate(()=>{globalThis.heapProbeNegative=Array.from({length:1_500_000},()=>17);});
     const retained=await sample(renderer);
     assert(retained-beforeNegative>2*1024*1024,'Renderer heap negative control did not register retained data');
     await page.evaluate(()=>{delete globalThis.heapProbeNegative;});

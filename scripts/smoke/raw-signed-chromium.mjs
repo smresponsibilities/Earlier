@@ -44,7 +44,7 @@ export function createRawCdpTransport(writer,reader) {
         else entry.resolve(msg.result??{});
         continue;
       }
-      for(const entry of [...observers]){
+      for(const entry of observers){
         if(entry.method!==msg.method||(entry.sessionId!==undefined&&entry.sessionId!==msg.sessionId))continue;
         try{
           if(!entry.predicate||entry.predicate(msg.params??{})){

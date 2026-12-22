@@ -275,7 +275,7 @@ async function main() {
     else if (lf(await readFile(location,'utf8')) !== expected) throw new Error('Stale generated notices: ' + name + '; use --write');
   }
   if (output) await writeFile(resolve(output),JSON.stringify({
-    ...state, packages:state.packages.map(({files,...p})=>p),
+    ...state, packages:state.packages.map(({files:_files,...p})=>p),
   },null,2)+'\n');
   console.log('Verified ' + state.packages.length + ' production and reviewed tooling package versions; generated notices and exact Mediabunny MPL checked.');
 }

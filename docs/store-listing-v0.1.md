@@ -20,13 +20,12 @@ Status: text prepared, not uploaded, signed, approved, or listed. Recheck each f
 | `storage` | Keep extension preferences and local session state. Screenshots and timeline metadata are stored locally. |
 | `offscreen` (Chrome/Edge) | Process on-device image data outside the popup; not a network feature. |
 | `history` (optional) | Import only after a separate native grant and explicit choice; keep origins and timestamps, not page paths. |
-| `tabGroups` (optional, Chrome/Edge) | Reserved in the candidate manifest, not requested by the v0.1 UI. Recheck whether to remove it before submitting if the store asks why unused permission is declared. Do not present it as a working feature. |
 
 Disclose local handling of screenshots, preferences and optional imported history accurately. Do not equate local processing with no data handling. Explicit local JSON and WebM downloads leave extension storage and may contain private user content. No remote code is intended; verify the exact packaged manifest and contents. Verify the live public privacy URL against the candidate before pasting into any store.
 
 ## Reviewer steps and package
 
-1. Use Node 24 and the package-manager version pinned in the root manifest. Run `pnpm install --frozen-lockfile` and the target browser build.
+1. Use Node 24 or 26 and the package-manager version pinned in the root manifest. Run `pnpm install --frozen-lockfile` and the target browser build.
 2. In a disposable profile, open a synthetic HTTP(S) fixture, click the extension toolbar button, and choose **Save**. Verify one entry appears in Overview and no passive second capture occurs. Try search, pin and delete. Grant History only if testing import; use synthetic visits, then revoke the permission. Check that matching metadata restores without importing screenshots or visit history. Export a WebM and check the original screenshots are still present.
 3. **Chrome Web Store:** build with `pnpm zip:chrome`; upload that package zip and complete the [Chrome privacy fields](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy). Provide actual package screenshots and the approved privacy URL.
 4. **Microsoft Edge Add-ons:** build with `pnpm zip:edge`; upload that package zip. Follow [Partner Center publishing guidance](https://learn.microsoft.com/en-us/microsoft-edge/extensions-chromium/publish/publish-extension), including explicit purpose, permission justifications, and privacy declarations.

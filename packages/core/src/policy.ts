@@ -29,7 +29,7 @@ const SENSITIVE_HOSTS = new Set([
   'onlinesbi.com', 'sbi.bank.in', 'netbanking.hdfcbank.com', 'incometax.gov.in',
   'irs.gov', 'turbotax.intuit.com',
 ]);
-const SECRET_PATH = /(?:^|[\/._-])(?:login|signin|sign-in|oauth2?|sso|2fa|mfa|checkout|billing|payments?|reset-password)(?:$|[\/._-])/i;
+const SECRET_PATH = /(?:^|[._/-])(?:login|signin|sign-in|oauth2?|sso|2fa|mfa|checkout|billing|payments?|reset-password)(?:$|[._/-])/i;
 const SECRET_PARAMETER = /^(?:access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|api[_-]?key|client[_-]?secret|secret|password|passwd|authorization|auth[_-]?code|code|session[_-]?id|samlresponse|assertion|otp)$/i;
 function hasSensitiveLocation(u: URL): boolean {
   const raw = u.hash.slice(1);
@@ -45,7 +45,7 @@ function hasSensitiveLocation(u: URL): boolean {
       const equals = part.indexOf('=');
       if (equals < 1) continue;
       const key = decodedPath(part.slice(0, equals).replace(/\+/g, ' ').trim());
-      if (key === null || key.split(/[.\[\]]/).some(piece => SECRET_PARAMETER.test(piece.trim()))) return true;
+      if (key === null || key.split(/[.[\]]/).some(piece => SECRET_PARAMETER.test(piece.trim()))) return true;
     }
   }
   return false;
@@ -53,10 +53,20 @@ function hasSensitiveLocation(u: URL): boolean {
 const CHROME_LEGACY_STORE = /^\/webstore(?:\/|$)/i;
 type Rules = { exact: Set<string>; suffix: Set<string> };
 
+// Control characters, space, DEL and backslash never appear in a canonical URL
+// string; match them by code point instead of a control-character regex class.
+function hasDisallowedUrlChar(text: string): boolean {
+  for (const ch of text) {
+    const code = ch.codePointAt(0);
+    if (code !== undefined && (code <= 0x20 || code === 0x7f || code === 0x5c)) return true;
+  }
+  return false;
+}
+
 export function parseCaptureUrl(raw: unknown): URL | null {
   // Reject parser repair of spaces/backslashes and malformed or noncanonical authorities.
   if (typeof raw !== 'string' || raw.length > 8192 || !/^https?:\/\/[^/]/i.test(raw) ||
-      /[\u0000-\u0020\u007f\\]/.test(raw)) return null;
+      hasDisallowedUrlChar(raw)) return null;
   try {
     const url = new URL(raw);
     if ((url.protocol !== 'https:' && url.protocol !== 'http:') ||
@@ -89,7 +99,7 @@ function compileRules(values: readonly string[]): Rules {
     const host = u ? canonicalCaptureHost(u) : '';
     const local = !wildcard && /^localhost\.?$/i.test(input) && host === 'localhost';
     const ipv6 = !wildcard && /^\[[0-9a-f:.]+\]$/i.test(input) && host.startsWith('[');
-    const dns = !/[\/@?#*:%]/.test(input) && host.includes('.') &&
+    const dns = !input.includes('/') && !/[@?#*:%]/.test(input) && host.includes('.') &&
       host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
     if (!u || !(local || ipv6 || dns)) throw new TypeError('Invalid hostname rule');
     (wildcard ? suffix : exact).add(host);
@@ -105,7 +115,12 @@ function decodedPath(path: string): string | null {
   try {
     // Bounded decoding; residual encoded bytes are ambiguous rather than trusted.
     for (let i = 0; i < 2 && /%[0-9a-f]{2}/i.test(path); i++) path = decodeURIComponent(path);
-    return /%|[\u0000-\u001f\u007f]/.test(path) ? null : path;
+    if (path.includes('%')) return null;
+    for (const ch of path) {
+      const code = ch.codePointAt(0);
+      if (code !== undefined && (code <= 0x1f || code === 0x7f)) return null;
+    }
+    return path;
   } catch {
     return null;
   }

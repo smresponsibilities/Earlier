@@ -182,3 +182,40 @@ export async function encodeWebmReel(moments: readonly RawMoment[], permit: Idle
   }
   throw new Error('Could not encode and verify a VP9 WebM in this browser');
 }
+
+/**
+ * Safe redaction support: decode kept reel samples back into WebP stills so a
+ * compacted, raw-reclaimed segment can be rebuilt without the forgotten
+ * frames' pixels. Offsets are the compaction row's per-source reel offsets.
+ */
+export async function decodeReelMoments(
+  reel: Blob, sourceIds: readonly string[], offsetsSeconds: readonly number[], permit: IdlePermit,
+): Promise<RawMoment[]> {
+  if (sourceIds.length !== offsetsSeconds.length || !sourceIds.length) throw new Error('Invalid reel redaction request');
+  if (typeof VideoDecoder === 'undefined') throw new Error('WebCodecs unavailable');
+  const input = new Input({ source: new BlobSource(reel), formats: ALL_FORMATS });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track) throw new Error('No video track in reel');
+    const sink = new VideoSampleSink(track);
+    const moments: RawMoment[] = [];
+    for (const [index, id] of sourceIds.entries()) {
+      assertIdle(permit);
+      const at = offsetsSeconds[index]!;
+      if (!Number.isFinite(at) || at < 0) throw new Error('Invalid reel offset');
+      const frame = await sink.getSample(at);
+      if (!frame) throw new Error('Missing decoded reel sample');
+      try {
+        if (Math.abs(frame.timestamp - at) > 0.001) throw new Error('Reel sample timestamp mismatch');
+        const cvs = new OffscreenCanvas(Math.max(16, frame.displayWidth), Math.max(16, frame.displayHeight));
+        const ctx = cvs.getContext('2d');
+        if (!ctx) throw new Error('2D canvas unavailable');
+        frame.draw(ctx, 0, 0);
+        const webp = await cvs.convertToBlob({ type: 'image/webp', quality: 0.9 });
+        if (webp.type !== 'image/webp' || !webp.size || webp.size > 2_000_000) throw new Error('Redacted still exceeds bounds');
+        moments.push({ id, webp });
+      } finally { frame.close(); }
+    }
+    return moments;
+  } finally { input.dispose(); }
+}

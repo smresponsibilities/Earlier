@@ -7,10 +7,30 @@ import { fixture } from './webp-fixture.mjs';
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
-    if (url.pathname === '/') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>Fixture</title>'); return; }
-    const file = /^\/(index|vault|vault-worker|search-storage|search-sync|maintenance|compaction-vault|search|chaptering)\.ts$/.exec(url.pathname)?.[1];
+    if (url.pathname === '/') {
+      res.setHeader('Content-Type', 'text/html');
+      res.end('<!doctype html><title>Fixture</title><script type="importmap">{"imports":{"mediabunny":"/mediabunny.mjs"}}</script>');
+      return;
+    }
+    if (url.pathname === '/mediabunny.mjs') {
+      res.setHeader('Content-Type', 'text/javascript');
+      res.end(await readFile(new URL('../../node_modules/mediabunny/dist/bundles/mediabunny.mjs', import.meta.url), 'utf8'));
+      return;
+    }
+    if (url.pathname === '/core/src/dhash.ts' || url.pathname === '/media/src/compaction.ts') {
+      const source = url.pathname === '/core/src/dhash.ts'
+        ? await readFile(new URL('../../packages/core/src/dhash.ts', import.meta.url), 'utf8')
+        : (await readFile(new URL('../../packages/media/src/compaction.ts', import.meta.url), 'utf8')).replaceAll('../../core/src/', '/core/src/')
+          // Dedicated workers cannot use import maps: rewrite the bare specifier.
+          .replaceAll("'mediabunny'", "'/mediabunny.mjs'");
+      res.setHeader('Content-Type', 'text/javascript');
+      res.end(stripTypeScriptTypes(source, { mode: 'transform' }));
+      return;
+    }
+    const file = /^\/(index|vault|vault-worker|reel-redact|search-storage|search-sync|maintenance|compaction-vault|search|chaptering)\.ts$/.exec(url.pathname)?.[1];
     if (!file) { res.writeHead(404); res.end(); return; }
-    let code = await readFile(new URL('../../packages/' + (file === 'search' || file === 'chaptering' ? 'core' : 'storage') + '/src/' + file + '.ts', import.meta.url), 'utf8');
+    const base = file === 'search' || file === 'chaptering' ? 'core' : file === 'reel-redact' ? 'storage' : 'storage';
+    let code = await readFile(new URL('../../packages/' + base + '/src/' + file + '.ts', import.meta.url), 'utf8');
     code = code.replace('../../core/src/search.ts', './search.ts');
     if (file === 'vault-worker') code += `
       const realWrite = FileSystemSyncAccessHandle.prototype.write;

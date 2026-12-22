@@ -1,9 +1,10 @@
 import { DIRECTORY, openVault } from './vault.ts';
 import { captureReelSnapshot, inspectReel, publishReel } from './compaction-vault.ts';
+import { reclaimAfterPublish } from './reel-redact.ts';
 import type { ReelCandidate } from './compaction-vault.ts';
 export type ReelRequest =
   | {kind:'snapshot';segmentId:string}
-  | {kind:'publish';candidate:ReelCandidate}
+  | {kind:'publish';candidate:ReelCandidate;reclaim?:boolean}
   | {kind:'inspect';segmentId:string};
 const scope=self as unknown as DedicatedWorkerGlobalScope;
 const waiting=new Map<number,AbortController>();
@@ -22,7 +23,11 @@ scope.onmessage=({data}:MessageEvent<{id:number;request:ReelRequest}|{cancel:num
           if(data.request.kind==='snapshot')return await captureReelSnapshot(db,data.request.segmentId);
           const directory=await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY,{create:true});
           if(data.request.kind==='inspect')return await inspectReel(db,directory,data.request.segmentId);
-          if(data.request.kind==='publish')return await publishReel(db,directory,data.request.candidate,controller.signal);
+          if(data.request.kind==='publish'){
+            const row=await publishReel(db,directory,data.request.candidate,controller.signal);
+            // Raw reclamation (T-35) runs only when the caller explicitly opted in.
+            return data.request.reclaim===true ? await reclaimAfterPublish(db,directory,row) : row;
+          }
           throw new Error('Unrecognized compaction vault operation');
         } finally { db.close(); }
       });

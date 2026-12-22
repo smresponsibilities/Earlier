@@ -14,6 +14,7 @@ type Request =
   | { kind: 'deleteFrames'; ids: string[] }
   | { kind: 'search'; query: string; limit?: number }
   | { kind: 'maintenance'; retentionDays?: number }
+  | { kind: 'health' }
   | { kind: 'repair' | 'estimate' | 'persist' };
 export class VaultClient {
   private worker: Worker;

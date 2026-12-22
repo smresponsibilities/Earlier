@@ -1,5 +1,6 @@
 import { commit, DIRECTORY, readRequest, recentDayKeys, vaultConnectionCache } from './vault.ts';
 import { currentCompactionFiles, invalidateCompactions, reconcileCompactionFiles, unlinkCompactionFiles } from './compaction-vault.ts';
+import { redactReel } from './reel-redact.ts';
 import { compactBefore, loadMonth, prepareDeltaCompactions, saveBase, searchVault, SEARCH_STORES } from './search-storage.ts';
 import type { Change } from './search-storage.ts';
 import { RETENTION_BYTE_TARGET, RETENTION_INTERVAL_MS, selectRetentionBatch } from './maintenance.ts';
@@ -17,6 +18,7 @@ type Input =
   | { kind: 'deleteFrames'; ids: string[] }
   | { kind: 'search'; query: string; limit?: number }
   | { kind: 'repair' }
+  | { kind: 'health' }
   | { kind: 'maintenance'; retentionDays?: number }
   | { kind: 'estimate' }
   | { kind: 'persist' };
@@ -61,9 +63,27 @@ async function purge(db: IDBDatabase, dir: FileSystemDirectoryHandle, frames: Fr
   }
   const affected = new Set(frames.map(frame=>frame.segment));
   if(segment!==undefined)affected.add(segment);
+  // Read the current generation list before any redaction swaps rows.
   const derived=await currentCompactionFiles(db, affected);
+  // Safe redaction (T-35): frames whose pixels live only inside a reel must
+  // be rebuilt out of that reel before their metadata disappears. Every
+  // handle() call already runs inside the DIRECTORY Web Lock, so the swap is
+  // atomic without re-requesting it (Web Locks are not re-entrant). Rows
+  // written before reel backing existed have no reelOffsetMs at all — they
+  // are raw stills.
+  const isReelBacked = (frame: { reelOffsetMs?: number | null }) =>
+    frame.reelOffsetMs !== null && frame.reelOffsetMs !== undefined;
+  const reelBacked = frames.filter(isReelBacked);
+  const redacted = new Set<string>();
+  if (reelBacked.length) {
+    const permit = { signal: new AbortController().signal, stillIdle: () => true };
+    for (const id of new Set(reelBacked.map(frame => frame.segment))) {
+      const outcome = await redactReel(db, dir, id, reelBacked.filter(frame => frame.segment === id).map(frame => frame.id), permit);
+      if ('repacked' in outcome) redacted.add(id);
+    }
+  }
   await commit(db, [...STORE, ...SEARCH_STORES, 'settings'], tx => {
-    invalidateCompactions(tx,affected);
+    invalidateCompactions(tx,[...affected].filter(id => !redacted.has(id)));
     if (frames.length) staleMaintenanceReport(tx);
     if (segment !== undefined) tx.objectStore('segments').delete(segment);
     const frameStore = tx.objectStore('frames');
@@ -247,6 +267,20 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
   switch (input.kind) {
     case 'estimate': return navigator.storage.estimate?.() ?? {};
     case 'persist': return await navigator.storage.persist?.() ?? false;
+    case 'health': {
+      const [frames, rows] = await Promise.all([
+        readRequest<Frame[]>(db.transaction('frames').objectStore('frames').getAll()),
+        readRequest<unknown[]>(db.transaction('settings').objectStore('settings').getAll()),
+      ]);
+      const report = rows.find(row => (row as {id?:string} | null)?.id === reportId) as Report | undefined;
+      return {
+        rawFrames: frames.filter(frame => frame.reelOffsetMs === null).length,
+        reelFrames: frames.filter(frame => frame.reelOffsetMs !== null).length,
+        compactedSegments: rows.filter(row => typeof (row as {id?:string} | null)?.id === 'string' &&
+          (row as {id:string}).id.startsWith('compaction:')).length,
+        lastMaintenance: report ? { completedAt: report.completedAt, missingCount: report.missingCount, stale: report.stale === true } : undefined,
+      };
+    }
     case 'segment': {
       const s = input.segment;
       if (!s.id || !Number.isFinite(s.start) || !/^\d{4}-\d{2}-\d{2}$/.test(s.day) || typeof s.pinned !== 'boolean') throw new Error('Invalid segment');
@@ -369,6 +403,7 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
       for (let offset = 0; offset < rows.length; offset += 50) {
         const batch = rows.slice(offset, offset + 50);
         const absent = await Promise.all(batch.map(async row => {
+          if (row.reelOffsetMs !== null && row.reelOffsetMs !== undefined) return false; // Reel-backed: pixels live in the verified reel.
           try { return (await (await dir.getFileHandle(row.file)).getFile()).size !== row.bytes; }
           catch (error) { if (error instanceof DOMException && error.name === 'NotFoundError') return true; throw error; }
         }));

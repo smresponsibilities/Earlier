@@ -56,7 +56,7 @@ export async function load(requestedDay?: string) {
     const [capturedDates, saved, record, allowed] = await Promise.all([
       frameDates(db),
       loadOnboarding(),
-      readRequest<{ edits: Record<string, Edit>; groups?: Record<string,string>; hiddenDomains?: string[] } | undefined>(db.transaction('settings').objectStore('settings').get(id)),
+      readRequest<{ edits: Record<string, Edit>; groups?: Record<string,string>; hiddenDomains?: string[]; autoPrune?: boolean; reclaimRaw?: boolean } | undefined>(db.transaction('settings').objectStore('settings').get(id)),
       browser.permissions.contains({permissions: ['history']}),
     ]);
     const now = Date.now();
@@ -96,7 +96,7 @@ export async function load(requestedDay?: string) {
     }
     const segments = db.transaction('segments').objectStore('segments');
     const segmentRows = await Promise.all([...new Set(frames.map(f => f.segment))].map(key => readRequest<Segment | undefined>(segments.get(key))));
-    return { moments, days, day, edits: record?.edits ?? {}, hiddenDomains: Array.isArray(record?.hiddenDomains) ? record.hiddenDomains.filter((value): value is string => typeof value === 'string' && value.length > 0) : [], pins: Object.fromEntries(segmentRows.flatMap(row => row ? [[row.id,row.pinned]] : [])) as Record<string, boolean> };
+    return { moments, days, day, edits: record?.edits ?? {}, hiddenDomains: Array.isArray(record?.hiddenDomains) ? record.hiddenDomains.filter((value): value is string => typeof value === 'string' && value.length > 0) : [], storagePrefs: { autoPrune: record?.autoPrune === true, reclaimRaw: record?.reclaimRaw === true }, pins: Object.fromEntries(segmentRows.flatMap(row => row ? [[row.id,row.pinned]] : [])) as Record<string, boolean> };
   } finally { db.close(); }
 }
 export async function saveEdit(key: string, edit: Edit) {
@@ -130,6 +130,30 @@ export async function setHiddenDomains(list: string[]) {
         const request = store.get(id);
         request.onsuccess = () => {
           store.put({ ...request.result, id, hiddenDomains: [...new Set(list)] });
+        };
+      });
+    } finally { db.close(); }
+  });
+}
+
+export type StoragePrefs = { autoPrune: boolean; reclaimRaw: boolean };
+
+/** Maintenance preferences (T-35): autoPrune gates age/size pruning, reclaimRaw gates raw reclamation. */
+export async function setStoragePrefs(patch: Partial<StoragePrefs>) {
+  if (!navigator.locks) throw new Error('Exclusive storage writer lock unavailable');
+  await navigator.locks.request(DIRECTORY, async () => {
+    const db = await openVault();
+    try {
+      await commit(db, ['settings'], tx => {
+        const store = tx.objectStore('settings');
+        const request = store.get(id);
+        request.onsuccess = () => {
+          const prior = request.result as { autoPrune?: boolean; reclaimRaw?: boolean } | undefined;
+          store.put({ ...request.result, id,
+            ...(patch.autoPrune !== undefined ? { autoPrune: patch.autoPrune } : {}),
+            ...(patch.reclaimRaw !== undefined ? { reclaimRaw: patch.reclaimRaw } : {}),
+            ...(prior?.autoPrune !== undefined && patch.autoPrune === undefined ? { autoPrune: prior.autoPrune } : {}),
+            ...(prior?.reclaimRaw !== undefined && patch.reclaimRaw === undefined ? { reclaimRaw: prior.reclaimRaw } : {}) });
         };
       });
     } finally { db.close(); }

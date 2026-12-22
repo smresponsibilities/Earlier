@@ -13,7 +13,7 @@ const CLOSED_AFTER_MS = 600_000;
 // snapshot and publication always run in compaction-vault-worker.ts.
 const REEL_TIMEOUT_MS = 60_000;
 
-type ReelRequest = { kind: 'snapshot'; segmentId: string } | { kind: 'publish'; candidate: ReelCandidate };
+type ReelRequest = { kind: 'snapshot'; segmentId: string } | { kind: 'publish'; candidate: ReelCandidate; reclaim?: boolean };
 type ReelWorkerReply = { id: number; result?: unknown; error?: string };
 
 /**
@@ -103,6 +103,11 @@ export function startIdleCompaction(): IdleCompaction {
       const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY);
       try {
         const cutoff = Date.now() - CLOSED_AFTER_MS;
+        // Raw reclamation is opt-in (T-35): publish requests carry the flag
+        // only when "Compact closed segments and reclaim raw screenshots" is on.
+        const prefs = await readRequest<{ autoPrune?: boolean; reclaimRaw?: boolean } | undefined>(
+          db.transaction('settings').objectStore('settings').get('overview-edits-v1'));
+        const reclaim = prefs?.reclaimRaw === true;
         const segments = await readRequest<Segment[]>(db.transaction('segments').objectStore('segments').getAll());
         const candidates: { id: string; rows: Frame[] }[] = [];
         for (const segment of segments) {
@@ -135,7 +140,7 @@ export function startIdleCompaction(): IdleCompaction {
             offsets: compaction.offsets.map(seconds => seconds * 1000),
             spriteFrames: [...compaction.spriteFrames],
           };
-          await vault.request({ kind: 'publish', candidate }, [candidate.reel, candidate.strip]);
+          await vault.request({ kind: 'publish', candidate, reclaim }, [candidate.reel, candidate.strip]);
         }
       } finally { db.close(); }
     } catch { /* Aborted or transient: the keep-alive schedules a fresh pass. */ }

@@ -22,7 +22,10 @@ export default defineConfig({
         return 'earlier-' + hash(key + '\\0' + css);
       },
     },
-  })] }),
+  })],
+  // Module workers (the vault client spawns {type:'module'} workers) so the
+  // lazy mediabunny load inside reel-redact can code-split.
+  worker: { format: 'es' } }),
   manifest: ({ browser }) => ({
     name: '__MSG_extName__',
     description: '__MSG_extDesc__',

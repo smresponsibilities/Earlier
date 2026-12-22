@@ -13,8 +13,9 @@ const repo=new URL('../../',import.meta.url);
 const routes = new Map([
  ['/compaction.ts','packages/media/src/compaction.ts'],
  ['/core/src/dhash.ts','packages/core/src/dhash.ts'],
- ...['index','vault','vault-worker','search-storage','search-sync','maintenance','compaction-vault','compaction-vault-worker'].map(name=>['/storage/'+name+'.ts','packages/storage/src/'+name+'.ts']),
+ ...['index','vault','vault-worker','reel-redact','search-storage','search-sync','maintenance','compaction-vault','compaction-vault-worker'].map(name=>['/storage/'+name+'.ts','packages/storage/src/'+name+'.ts']),
  ...['search','chaptering'].map(name=>['/core/src/'+name+'.ts','packages/core/src/'+name+'.ts']),
+ ['/media/src/compaction.ts','packages/media/src/compaction.ts'],
  ['/mediabunny.mjs',recovery ? 'packages/media/node_modules/mediabunny/dist/bundles/mediabunny.mjs' : 'node_modules/mediabunny/dist/bundles/mediabunny.mjs'],
 ]);
 const server=createServer(async(req,res)=>{
@@ -27,7 +28,10 @@ const server=createServer(async(req,res)=>{
   let source=await readFile(new URL(name,repo),'utf8');
   if(recovery && url.searchParams.has('crash'))source=instrumentCrashFixture(path,url.searchParams.get('crash'),source);
   if(recovery && path==='/storage/vault-worker.ts' && url.searchParams.get('soak')==='1') source=instrumentSoakTiming(source);
-  if(path.endsWith('.ts'))source=stripTypeScriptTypes(source.replaceAll('../../core/src/','/core/src/'),{mode:'transform'});
+  if(path.endsWith('.ts'))source=stripTypeScriptTypes(source.replaceAll('../../core/src/','/core/src/')
+    // Dedicated workers cannot use import maps: rewrite the bare specifier
+    // for worker-reachable copies of the media compaction module.
+    .replaceAll("'mediabunny'","'/mediabunny.mjs'"),{mode:'transform'});
   res.setHeader('Content-Type','text/javascript');res.end(source);
  }catch(error){res.writeHead(500);res.end(String(error));}
 });

@@ -23,7 +23,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - run: npm install --no-save --no-package-lock playwright@1.58.2 typescript@5.9.3 vitest@4.0.18 @vitest/browser-playwright@4.0.18
+      - run: npm install --no-save --no-package-lock playwright@1.58.2 typescript@5.9.3 vitest@4.0.18 @vitest/browser-playwright@4.0.18 mediabunny@1.66.8
       - run: node node_modules/typescript/bin/tsc --noEmit --strict --skipLibCheck --noUncheckedIndexedAccess --target es2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --lib es2022,dom,dom.iterable,webworker packages/storage/src/index.ts packages/storage/src/vault-worker.ts
       - run: npx --no-install playwright install chromium
       - run: node scripts/storage-gate/test.mjs

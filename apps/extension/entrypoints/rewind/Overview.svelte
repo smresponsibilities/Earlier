@@ -10,7 +10,7 @@
   import '../../../../packages/ui/src/tokens.css';
   import BrandMark from '../../../../packages/ui/src/BrandMark.svelte';
   import { cluster, dayKey, safeOrigin, hostnameOf, type Moment, type Block } from './model';
-  import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, setHiddenDomains, pruneLocalCaptures, configuredRetention, checkVaultMaintenance, inspectCompaction, loadCompactionStrip, type Edit } from './data';
+  import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, setHiddenDomains, setStoragePrefs, pruneLocalCaptures, configuredRetention, checkVaultMaintenance, inspectCompaction, loadCompactionStrip, type Edit } from './data';
   import { startIdleCompaction, type IdleCompaction } from './compaction-queue';
 
   const { startupMaintenance }: { startupMaintenance: Promise<{missingCount:number;skipped:boolean} | undefined> } = $props();
@@ -313,6 +313,52 @@
       status = host + ' is visible in Overview again.';
     } catch { status = 'Could not update the hidden domains.'; }
   }
+  // Storage Health & Diagnostics (T-35).
+  type Health = { usage?: number; quota?: number; persisted?: boolean;
+    rawFrames?: number; reelFrames?: number; compactedSegments?: number;
+    lastMaintenance?: { completedAt: number; missingCount: number; stale?: boolean } };
+  let health = $state<Health>();
+  let autoPrune = $state(false), reclaimRaw = $state(false);
+  async function refreshHealth() {
+    try {
+      const [estimate, persisted, counts] = await Promise.all([
+        navigator.storage.estimate?.() ?? {} as StorageEstimate,
+        navigator.storage.persisted?.() ?? false,
+        (async () => {
+          const client = makeVaultClient();
+          try { return await client.request({ kind: 'health' }) as Health; } finally { client.close(); }
+        })(),
+      ]);
+      health = { usage: estimate.usage, quota: estimate.quota, persisted, ...counts };
+    } catch { status = 'Could not read storage health.'; }
+  }
+  async function verifyRepair() {
+    try {
+      const client = makeVaultClient();
+      try {
+        const result = await client.request({ kind: 'repair' }) as { pruned: number; missing: string[]; invalidByteAccounting: boolean };
+        status = 'Vault repair finished: ' + result.pruned + ' generation(s) pruned, ' + result.missing.length + ' missing payload(s).' +
+          (result.invalidByteAccounting ? ' Byte accounting is invalid.' : '');
+      } finally { client.close(); }
+      await refreshHealth();
+    } catch { status = 'Vault repair did not finish. Try again later.'; }
+  }
+  async function requestPersistence() {
+    try {
+      const granted = await (navigator.storage.persist?.() ?? false);
+      status = granted ? 'Storage persistence granted.' : 'The browser declined persistence for now.';
+      await refreshHealth();
+    } catch { status = 'Could not request storage persistence.'; }
+  }
+  async function toggleStoragePref(key: 'autoPrune' | 'reclaimRaw', value: boolean) {
+    try {
+      await setStoragePrefs({ [key]: value });
+      if (key === 'autoPrune') autoPrune = value; else reclaimRaw = value;
+      status = key === 'autoPrune'
+        ? (value ? 'Automatic pruning is on.' : 'Automatic pruning is off.')
+        : (value ? 'Raw screenshots will be reclaimed after verified compaction.' : 'Raw screenshots are kept.');
+    } catch { status = 'Could not update the storage preference.'; }
+  }
   const frame = $derived(active?.moments[step]?.frame);
   let imageState = $state('');
   let raf = 0;
@@ -471,6 +517,8 @@
   // Continuous day scrubbing: dragging anywhere on the ribbon walks blocks and
   // moments by wall-clock position, never leaving the viewer.
   function ribbonScrub(event: PointerEvent) {
+    // Drag only: hover moves must not walk the day.
+    if (event.type === 'pointermove' && !(event.buttons & 1)) return;
     if (playback !== undefined || !day) return;
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
     if (!box.width) return;
@@ -506,6 +554,8 @@
         edits = result.edits;
         pins = result.pins;
         hidden = result.hiddenDomains;
+        autoPrune = result.storagePrefs.autoPrune;
+        reclaimRaw = result.storagePrefs.reclaimRaw;
         day = result.day;
         ready = true;
       }).catch(() => {
@@ -659,6 +709,18 @@
           <button disabled={!ready || backingUp || pruning} onclick={downloadBackup}>Export metadata backup</button>
           <label>Import metadata backup <input type="file" accept=".json,application/json" disabled={!ready || backingUp || pruning} onchange={e => restoreBackup(e.currentTarget)}></label>
         </section>
+      </div>
+    </details>
+    <details class="storage">
+      <summary>Storage Health &amp; Diagnostics</summary>
+      <div class="storage-content">
+        <p>{health?.usage !== undefined ? Math.round((health.usage ?? 0) / 1048576) + ' MiB used of ' + Math.round((health.quota ?? 0) / 1048576) + ' MiB. ' : ''}{health?.reelFrames ?? 0} reel-backed and {health?.rawFrames ?? 0} raw screenshot frame(s) across {health?.compactedSegments ?? 0} compacted segment(s){health?.persisted === false ? '. Storage is best-effort' : ''}.</p>
+        <p>{health?.lastMaintenance ? 'Last vault maintenance ' + new Date(health.lastMaintenance.completedAt).toLocaleString() + (health.lastMaintenance.stale ? ' (stale)' : '') + ' — ' + health.lastMaintenance.missingCount + ' missing payload(s).' : 'Vault maintenance has not run yet.'}</p>
+        <label><input type="checkbox" checked={autoPrune} onchange={e => void toggleStoragePref('autoPrune', e.currentTarget.checked)}> Prune old screenshots automatically (uses the retention setting)</label>
+        <label><input type="checkbox" checked={reclaimRaw} onchange={e => void toggleStoragePref('reclaimRaw', e.currentTarget.checked)}> Compact closed segments and reclaim raw screenshots</label>
+        <button onclick={() => void refreshHealth()}>Refresh storage health</button>
+        <button onclick={() => void requestPersistence()}>Request persistent storage</button>
+        <button onclick={() => void verifyRepair()}>Verify &amp; repair vault</button>
       </div>
     </details>
   </div>

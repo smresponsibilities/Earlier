@@ -106,6 +106,57 @@ export default defineBackground(() => {
   });
   let tier2Alarm: string | undefined;
   const extractionCooldown = new Map<number, number>();
+  // Background vault maintenance (T-35): repair and orphan cleanup every six
+  // hours without opening Overview. The vault worker self-throttles to the
+  // same interval; the session key keeps service-worker wakes from repeating
+  // full prune passes.
+  const MAINTENANCE_ALARM = 'earlier-maintenance';
+  const MAINTENANCE_DEFER_ALARM = 'earlier-maintenance-defer';
+  const MAINTENANCE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+  const lastMaintenanceKey = 'earlier-maintenance-last';
+  const readLocal = async (key: string): Promise<Record<string, unknown> | undefined> =>
+    (await browser.storage.local.get(key))[key] as Record<string, unknown> | undefined;
+  const runVaultMaintenance = async () => {
+    const [privacy, edits] = await Promise.all([readLocal('earlier-privacy-v1'), readLocal('overview-edits-v1')]);
+    const retention = privacy?.retentionDays;
+    const retentionDays = edits?.autoPrune === true && (retention === 7 || retention === 14 || retention === 30) ? retention : undefined;
+    if (import.meta.env.FIREFOX) {
+      const client = makeVaultClient();
+      try { await client.request(retentionDays ? { kind: 'maintenance', retentionDays } : { kind: 'maintenance' }); }
+      finally { client.close(); }
+    } else {
+      if (!createDocument) throw new Error('Offscreen unavailable');
+      await createDocument();
+      await browser.runtime.sendMessage(retentionDays ? { route: 'vault-maintenance', retentionDays } : { route: 'vault-maintenance' });
+    }
+    await browser.storage.session.set({ [lastMaintenanceKey]: Date.now() }).catch(() => {});
+  };
+  const maintenanceDue = async () => {
+    const last = (await browser.storage.session.get(lastMaintenanceKey))[lastMaintenanceKey] as number | undefined;
+    return last === undefined || !Number.isFinite(last) || Date.now() - last >= MAINTENANCE_INTERVAL_MS;
+  };
+  const runMaintenanceIfDue = async () => { if (await maintenanceDue()) await runVaultMaintenance(); };
+  const runMaintenanceWhenIdle = async () => {
+    try {
+      const state = await browser.idle?.queryState(900).catch(() => 'active') ?? 'active';
+      if (state === 'active') {
+        // Defer to the next short alarm so pruning never competes with capture.
+        await browser.alarms?.create(MAINTENANCE_DEFER_ALARM, { delayInMinutes: 30 }).catch(() => {});
+        return;
+      }
+      await runMaintenanceIfDue();
+    } catch { /* Maintenance is best-effort. */ }
+  };
+  browser.alarms?.onAlarm.addListener(alarm => {
+    if (alarm.name === MAINTENANCE_ALARM || alarm.name === MAINTENANCE_DEFER_ALARM) void runMaintenanceWhenIdle();
+  });
+  void (async () => {
+    const existing = await browser.alarms?.get(MAINTENANCE_ALARM).catch(() => undefined);
+    if (!existing) await browser.alarms?.create(MAINTENANCE_ALARM, { periodInMinutes: 360, delayInMinutes: 360 }).catch(() => {});
+    // Startup runs defer to idle: maintenance must never open the vault as a
+    // side effect of a fresh browser session before the user acts.
+    await runMaintenanceWhenIdle();
+  })().catch(() => {});
   const stopTier2Alarm = async () => {
     if (tier2Alarm) { await browser.alarms?.clear(tier2Alarm).catch(() => {}); tier2Alarm = undefined; }
   };

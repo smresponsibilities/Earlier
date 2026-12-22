@@ -6,9 +6,13 @@ const visibleFocus = () => document.visibilityState === 'visible' && document.ha
 // getContexts can list another native popup with the same document URL, so its
 // context type/URL alone is not proof that this particular JS window is the popup.
 const isThisActionPopup = () => browser.extension?.getViews?.({type:'popup'})?.some(view => view === window) === true;
-type BrowserWindow = {id?: number; type?: string; state?: string; incognito: boolean; focused: boolean};
+type BrowserWindow = {id?: number; type?: string; state?: string; incognito: boolean; focused: boolean; width?: number; height?: number};
+// Browser window bounds, not page viewport or device pixels (T-16): skip tiny
+// or unknown-size windows alongside popups, private and minimized windows.
 const normal = (w: BrowserWindow) => w.type === 'normal' && w.incognito === false &&
-  w.id !== undefined && typeof w.state === 'string' && w.state !== 'minimized';
+  w.id !== undefined && typeof w.state === 'string' && w.state !== 'minimized' &&
+  typeof w.width === 'number' && Number.isFinite(w.width) && w.width >= 320 &&
+  typeof w.height === 'number' && Number.isFinite(w.height) && w.height >= 200;
 
 export async function resolveActiveTab(requirePopup = false): Promise<ActiveTab | null> {
   const popup = isThisActionPopup();

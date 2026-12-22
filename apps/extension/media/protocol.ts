@@ -86,6 +86,13 @@ export function projectImageMetadata(value: unknown): ImageMetadata {
   return { hash, duplicate, width, height, bytes, mime };
 }
 
+/** Tier 2 durable-write relay from the background to the offscreen vault client. */
+export function validTier2Put(value: unknown): value is { route: 'tier2-put'; frame: Record<string, unknown>; webp: string } {
+  if (!isExactRecord(value, ['route', 'frame', 'webp']) || value.route !== 'tier2-put') return false;
+  if (!value.frame || typeof value.frame !== 'object' || Array.isArray(value.frame)) return false;
+  return validWebpBase64(value.webp);
+}
+
 /**
  * The final receiver (the popup) decodes the base64 WebP back into a real
  * ArrayBuffer and checks it against the projected byte count.

@@ -1,4 +1,5 @@
 import { PolicyEngine, canonicalCaptureHost, parseCaptureUrl } from '@earlier/core';
+import './site-monogram.css';
 import { browser } from 'wxt/browser';
 import { flushSync, mount } from 'svelte';
 import '../../../../packages/ui/src/tokens.css';

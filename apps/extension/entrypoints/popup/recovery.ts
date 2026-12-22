@@ -1,6 +1,6 @@
 import { resolveActiveTab } from './active-tab';
 import { browser } from 'wxt/browser';
-import { IMPORT_LIMIT, parseImport, safeSite } from './import';
+import { IMPORT_LIMIT, parseImport, safeSite, siteMonogram } from './import';
 import { makeVaultClient } from "../../media/vault-client";
 import { DIRECTORY, openVault, readFrame, type Frame } from '../../../../packages/storage/src/index.ts';
 
@@ -83,7 +83,11 @@ export function mountRecovery(target: HTMLElement) {
     for (const site of saved.sites) {
       const li = document.createElement('li');
       const link = document.createElement('a'); link.href=site; link.textContent=site; link.target='_blank'; link.rel='noopener noreferrer';
-      li.append(link); shelf.append(li);
+      const mark = document.createElement('span');
+      mark.className = 'site-monogram';
+      mark.setAttribute('aria-hidden', 'true');
+      mark.textContent = siteMonogram(site);
+      li.append(mark, link); shelf.append(li);
     }
     if (!saved.sites.length) shelf.textContent='No pinned recovery sites.';
   }

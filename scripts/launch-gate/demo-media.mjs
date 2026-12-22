@@ -18,18 +18,23 @@ const {createServer} = await import('node:http');
 const {dirname, resolve, relative, isAbsolute} = await import('node:path');
 const {readFile} = await import('node:fs/promises');
 const root = dirname(dist);
+let externalRequests = 0;
 const http = createServer(async (req,res)=>{
   try {
     const name = new URL(req.url,start).pathname;
     const filename = resolve(root,'.'+(name === '/' ? '/index.html' : name));
     const rel = relative(root,filename);
-    if (isAbsolute(rel) || rel.startsWith('..') || !/^(index\.html|assets[/\\][\w.-]+\.(css|js))$/.test(rel)) {
+    if (isAbsolute(rel) || rel.startsWith('..') || !/^(?:(?:index|privacy|verify)\.html|assets[/\\][\w.-]+\.(?:css|js))$/.test(rel)) {
       res.writeHead(404).end(); return;
     }
     res.writeHead(200,{'content-type':filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':'text/html'});
     res.end(await readFile(filename));
   } catch { res.writeHead(404).end(); }
 });
+const localOnly = route => {
+  if (new URL(route.request().url()).origin !== url) { externalRequests++; return route.abort(); }
+  return route.continue();
+};
 await new Promise((ok,fail)=>{http.once('error',fail);http.listen(0,'127.0.0.1',ok);});
 const url = 'http://127.0.0.1:'+http.address().port;
 let browser;
@@ -37,10 +42,7 @@ try {
   browser = await chromium.launch();
   const context = await browser.newContext({ viewport:resolution, deviceScaleFactor:1, offline:false,
     recordVideo:{dir:tmp,size:resolution} });
-  await context.route('**/*',route=>{
-    if (new URL(route.request().url()).origin!==url) return route.abort();
-    return route.continue();
-  });
+  await context.route('**/*', localOnly);
   const page = await context.newPage();
   await page.goto(url);
   await page.getByRole('heading',{name:'Find the moment you saved.'}).waitFor();
@@ -69,7 +71,7 @@ try {
   assert.match(await page.getByRole('status').innerText(),/^Code review, frame 2 of 3\./);
   assert.equal(await step.getAttribute('aria-current'),'step');
   const reduced = await browser.newContext({reducedMotion:'reduce'});
-  await reduced.route('**/*',route=>new URL(route.request().url()).origin===url ? route.continue() : route.abort());
+  await reduced.route('**/*', localOnly);
   try {
     const quiet = await reduced.newPage();
     await quiet.goto(url);
@@ -86,7 +88,7 @@ try {
     await reduced.close();
   }
   const mobile = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-  await mobile.route('**/*',route=>new URL(route.request().url()).origin===url ? route.continue() : route.abort());
+  await mobile.route('**/*', localOnly);
   try{
     const phone = await mobile.newPage();
     await phone.goto(url);
@@ -116,6 +118,25 @@ try {
   assert.equal(media.streams[0].width,1280);
   assert.equal(media.streams[0].height,800);
   assert.ok(Math.abs(Number(media.format.duration)-15)<.15,'Expected 15s silent MP4');
+  // The Privacy Policy and Verify Locally pages must render from the same
+  // build with zero extension-of-site requests, including through the nav.
+  const docs = await browser.newContext({ viewport: resolution });
+  await docs.route('**/*', localOnly);
+  try {
+    const doc = await docs.newPage();
+    await doc.goto(url);
+    await doc.getByRole('link',{name:'Privacy Policy'}).click();
+    await doc.getByRole('heading',{name:'Privacy Policy',exact:true}).waitFor();
+    await doc.getByRole('heading',{name:'What is stored, and where'}).waitFor();
+    await doc.screenshot({path:join(out,'06-privacy.png'),animations:'disabled',fullPage:true});
+    await doc.getByRole('navigation',{name:'Pages'}).getByRole('link',{name:'Verify Locally'}).click();
+    await doc.getByRole('heading',{name:'Verify Earlier locally',exact:true}).waitFor();
+    await doc.getByText('node scripts/network-gate/packaged.mjs').waitFor();
+    await doc.screenshot({path:join(out,'07-verify-locally.png'),animations:'disabled',fullPage:true});
+    assert.equal(externalRequests,0,'Expected zero external requests from the demo site pages');
+  } finally {
+    await docs.close();
+  }
 } finally {
   await browser?.close();
   http.closeAllConnections();

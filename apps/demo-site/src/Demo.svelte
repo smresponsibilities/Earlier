@@ -3,6 +3,7 @@
   import { reels } from './scenes';
   import BrandMark from '../../../packages/ui/src/BrandMark.svelte';
   import '../../../packages/ui/src/tokens.css';
+  import './site.css';
   let reel = $state(0);
   let frame = $state(0);
   let query = $state('');
@@ -59,6 +60,11 @@
     <p class="eyebrow"><span class="mark"><BrandMark /></span><span>Earlier · interactive demo</span></p>
     <h1>Find the moment you saved.</h1>
     <p>Revisit the work that matters without recording every tab. This demo uses four fictional timelines. Nothing is captured or stored.</p>
+    <nav class="doc-nav" aria-label="Pages">
+      <a href="./index.html" aria-current="page">Demo</a>
+      <a href="./privacy.html">Privacy Policy</a>
+      <a href="./verify.html">Verify Locally</a>
+    </nav>
   </header>
   <div class="layout">
     <aside aria-label="Sample reels">
@@ -129,7 +135,7 @@
       <p class="sr-only" role="status">{announcement}</p>
     </section>
   </div>
-  <footer><a href="https://github.com/smresponsibilities/Earlier">Source and local build instructions</a></footer>
+  <footer><a href="./verify.html">Verify Earlier locally</a> · <a href="https://github.com/smresponsibilities/Earlier">Source and local build instructions</a></footer>
 </main>
 <style>
   :global(body){
@@ -157,7 +163,7 @@
   .mark{display:inline-flex;align-items:center;justify-content:center;width:2rem;height:2rem}
   .mark :global(svg){width:100%;height:100%}
   h1{font:700 clamp(2.5rem,7vw,5rem)/.95 Georgia,serif;margin:.25em 0}
-  header > p:last-child{color:var(--demo-paper-ink);max-width:36rem}
+  header > p:last-of-type{color:var(--demo-paper-ink);max-width:36rem}
   .layout{display:grid;grid-template-columns:minmax(0,15rem) minmax(0,1fr);gap:1rem}
   aside,section{
     min-width:0;

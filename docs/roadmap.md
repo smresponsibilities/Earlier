@@ -20,6 +20,14 @@ This roadmap describes full ticket scope, not a list of completed or released fe
 | T-18 | Local deterministic baseline; no summarization or desktop transport | Optional on-device summarization and a companion contract/transport have separate review gates |
 | T-19 | License/advisory gates, SBOM validation, build inventory and reproducible Firefox source tests | Official tagged artifacts and store review are not yet certified |
 
+**T-12 competitor comparison pages: explicitly deferred.** The evidence-backed
+comparison pages for Toby, OneTab/Session Buddy, Dayflow on Windows and
+Better History/TraceMind remain unwritten. Publishing comparisons would
+require reproducible observations of each competitor's current behavior,
+version, and privacy posture; none has been collected, and no claim about a
+competitor is made anywhere in this repository or on the demo site. The
+deferral is recorded here instead of shipping unverified comparisons.
+
 See the [physical browser acceptance receipt](v0.1-smoke-receipt.md). Keep draft backlog work separate from the v0.1 candidate. Do not interpret the roadmap or this table as authorization to tag, deploy, publish, or silently widen extension permissions.
 
 ## Cross-cutting requirements

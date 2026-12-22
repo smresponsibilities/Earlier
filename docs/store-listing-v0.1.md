@@ -2,6 +2,16 @@
 
 Status: text prepared, not uploaded, signed, approved, or listed. Recheck each form against the exact candidate and approved public privacy URL before submitting. Do not publish the Pages or store links until verified. Public source: https://github.com/smresponsibilities/Earlier.
 
+## Public privacy and verification routes
+
+The demo Pages deployment (`.github/workflows/demo-pages.yml`, manual dispatch from `main`, artifact `apps/demo-site/dist`) serves these routes from the same source tree:
+
+- Privacy Policy: `https://smresponsibilities.github.io/Earlier/privacy.html`
+- Verify Locally guide: `https://smresponsibilities.github.io/Earlier/verify.html`
+- Interactive demo: `https://smresponsibilities.github.io/Earlier/`
+
+Run the Demo Pages workflow and verify the live routes against the exact candidate before pasting them into any store form. The build is under the 1.2 MB asset budget and the launch gate (`scripts/launch-gate/demo-media.mjs`) asserts all three pages render with zero external requests.
+
 ## Shared store copy
 
 **Name:** Earlier

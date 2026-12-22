@@ -137,6 +137,24 @@ review head, not that run, and never infer physical hardware or store sign-off.
 | T-24 · Merge and cleanup | Consolidate this draft after owner review; only then review superseded drafts #31–#33. | Reviewed exact head, main CI, and independent confirmation before closing superseded work. |
 | T-25 · Release readiness | Owner's physical Windows run; reproducible store packages and release artifacts. | Exact-SHA manual receipt and separate authorization before tag, Pages, or store changes. |
 
+## Epic 8 — v0.1 cleanup, core wiring, and Rewind auto-capture
+
+Full execution specifications, file boundaries, and acceptance gates live in [next engineering tickets](tickets-next.md). Work one ticket at a time against `main` and prove user-facing browser flows, not only isolated harnesses.
+
+| Ticket | Scope | Exit evidence |
+| --- | --- | --- |
+| T-26 · Branch cleanup, drop `tabGroups`, toolchain alignment | Land or close unmerged fix branches, remove unused `tabGroups`, fix lint warnings, align Node version, refresh `T-25` receipt. | Clean `origin/main` branch list, zero warnings on `pnpm check:all`, exact-SHA `release:packages -- --compare` receipt. |
+| T-27 · Privacy disclosure, demo completion, physical Windows sign-off | Add public Privacy Policy and Verify Locally pages to `apps/demo-site` and complete physical Windows Chrome/Edge/Firefox smoke. | Sub-1.2 MB demo build with privacy route; signed physical receipt with no `NOT RUN` rows. |
+| T-28 · Cross-day BM25 search and shard sync | Read `search_shards`/`search_deltas` across months in Overview and sync edits, pins, groups, and backup restores. | Cross-day and `pinned:true` search work across restarts and after metadata backup import. |
+| T-29 · Unified dHash capture pipeline and safe page metadata | Unify `manual-capture.ts` and `ImageProcessor` (`dHash` in `session` storage), decouple `foreground-offscreen.ts` from `manualBurst`, store `title`/`dpr`/`zoomFactor`. | Popup reopens still deduplicate via dHash (`<= 4`); bounded sessions survive segment renames; real titles saved. |
+| T-30 · Wire `SegmentClusterer`, `TopicOrganizer`, sprites, and idle compaction | Drive Overview from `packages/core/src/chaptering.ts`, add 28-entry bitmap cache + sprite slicing, enable idle `compactMoments`. | Zero per-frame OPFS reads while hovering compacted segments; topic lanes, detours, and Standup Markdown work. |
+| T-31 · Two-tier permission model for continuous auto-capture | Add opt-in Tier 2 (`optional_host_permissions`, `alarms`, `idle`), consent/allowlist UI, and revocation shutdown; keep Tier 1 zero-host at install. | Fresh install grants zero hosts; Tier 2 requires trusted gesture and stops immediately on permission removal. |
+| T-32 · Continuous multi-tab auto-capture coordinator | Background scheduler across tab switches/navigations/idle with pre/post `PolicyEngine` verification, `dHash` dedup, and `dwellMs`/`openerTabId`. | Multi-tab auto-capture pauses on idle/lock, skips unchanged views, rejects restricted/racing tabs, and emits zero outbound HTTP(S). |
+| T-33 · Opt-in scoped page context extraction and jump-back | Separate opt-in `< 4 KiB` viewport text/`H1–H3`/scroll extractor excluding forms/passwords, plus `±5%` jump-back restore. | Zero execution when off; in-viewport text searchable when on; one-click jump-back restores scroll within `±5%`. |
+| T-34 · Continuous day scrubber, Theater mode, and full-day Rewind UI | Full 24h drag scrubber, sequential full-day Theater playback across idle gaps, `SegmentEditor` domain hiding, side-panel layout. | Smooth full-day scrub and `2x/4x/8x/16x` playback with context bar and accessible keyboard controls. |
+| T-35 · Automated 6h maintenance, compaction, and safe per-frame redaction | Alarm-driven maintenance, safe decode/re-encode redaction when deleting from compacted reels, optional raw reclamation, Storage Health drawer. | Zero deleted-frame pixels remain in compacted reels/sprites after forget/wipe; crash and 500-frame soak gates pass. |
+| T-36 · Popup Svelte 5 rewrite, Tab Restore, Local AI, Accessibility | Svelte 5 popup refactor, confirmed window restore/sweep (`T-10`), opt-in local summary (`T-18`), i18n keys and `axe-core` audit (`T-17`). | `< 25 KiB` Svelte popup, safe restore/sweep, text-only optional AI summary, zero critical/serious `axe-core` issues. |
+
 ## CI, scripts and sequencing
 
 | Gate | Evidence | Commands |

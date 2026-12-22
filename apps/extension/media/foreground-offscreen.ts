@@ -9,7 +9,8 @@ import {SESSION_LIMITS} from '../../../packages/core/src/bounded-capture-session
 
 type Media={id:string;origin:string;expiresAt:number;lastWall:number;deadline:number;lease:number;video:HTMLVideoElement;
   port?:ReturnType<typeof browser.runtime.connect>;stream?:MediaStream;opening?:Promise<boolean>;task?:Promise<void>;stopped:boolean;lastHash?:bigint;
-  lastAttempt:number;watch?:ReturnType<typeof setInterval>;tick?:ReturnType<typeof setInterval>;leasePending:boolean};
+  lastAttempt:number;watch?:ReturnType<typeof setInterval>;tick?:ReturnType<typeof setInterval>;leasePending:boolean;
+  segmentId:string;zoomFactor:number;title?:string};
 const MAX_PIXELS=32*1024*1024;
 const MAX_WEBP=12*1024*1024;
 
@@ -71,9 +72,13 @@ export function registerForegroundOffscreen() {
         if(!usable(s)||await tell(s,'prepare',{number})!==true||!usable(s))return;
         const ts=Date.now(),id=crypto.randomUUID(),url=new URL(s.origin);
         client=makeVaultClient();
-        await client.guardedPut({id,segment:id,ts,day:dayKey(ts),url:s.origin+'/',domain:canonicalCaptureHost(url),manualBurst:true},bytes,
+        // Session frames join the session's own segment; the first frame
+        // creates it atomically (ensureSegment). No manual-burst piggyback.
+        await client.guardedPut({id,segment:s.segmentId,ts,day:dayKey(ts),url:s.origin+'/',domain:canonicalCaptureHost(url),
+          dpr:window.devicePixelRatio,zoomFactor:s.zoomFactor,...(s.title?{title:s.title}:{})},bytes,
           async()=>usable(s)&&await tell(s,'commit',{number}).catch(()=>false)===true&&usable(s),
-          {beforeStage:async()=>usable(s)&&await tell(s,'prepare',{number}).catch(()=>false)===true&&usable(s)});
+          {beforeStage:async()=>usable(s)&&await tell(s,'prepare',{number}).catch(()=>false)===true&&usable(s),
+            ensureSegment:{id:s.segmentId,day:dayKey(ts),start:ts}});
         stored=true;s.lastHash=hash;
       } finally {if(bytes.byteLength) new Uint8Array(bytes).fill(0);}
     } catch {
@@ -132,7 +137,9 @@ export function registerForegroundOffscreen() {
       return true;
     }
     if(m.kind!=='foreground-offscreen/begin'||typeof m.streamId!=='string'||m.streamId.length>2048||
-        typeof m.origin!=='string'||typeof m.expiresAt!=='number'||current||canceled.has(m.id))return;
+        typeof m.origin!=='string'||typeof m.expiresAt!=='number'||typeof m.segmentId!=='string'||
+        !/^[0-9a-f-]{36}$/.test(m.segmentId)||typeof m.zoomFactor!=='number'||!Number.isFinite(m.zoomFactor)||m.zoomFactor<=0||
+        current||canceled.has(m.id))return;
     try {
       const parsed=new URL(m.origin);
       if(!['http:','https:'].includes(parsed.protocol)||parsed.origin!==m.origin)return;
@@ -141,7 +148,8 @@ export function registerForegroundOffscreen() {
     if(!Number.isFinite(remaining)||remaining<=0||remaining>SESSION_LIMITS.durationMs)return;
     const video=document.createElement('video');video.muted=true;video.playsInline=true;video.hidden=true;document.body.append(video);
     const s:Media={id:m.id,origin:m.origin,expiresAt:m.expiresAt,lastWall:wall,deadline:mono+remaining,
-      lease:mono+FOREGROUND_LEASE_MS,video,stopped:false,lastAttempt:mono,leasePending:false};
+      lease:mono+FOREGROUND_LEASE_MS,video,stopped:false,lastAttempt:mono,leasePending:false,
+      segmentId:m.segmentId,zoomFactor:m.zoomFactor,...(typeof m.title==='string'&&m.title?{title:m.title.slice(0,512)}:{})};
     current=s;
     const port=browser.runtime.connect({name:'foreground-lease/'+s.id});
     s.port=port;

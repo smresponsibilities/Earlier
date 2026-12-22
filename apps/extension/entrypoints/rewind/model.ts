@@ -1,4 +1,4 @@
-export interface Moment { id: string; ts: number; origin: string; frame?: string; segment?: string; group?: string }
+export interface Moment { id: string; ts: number; origin: string; frame?: string; segment?: string; group?: string; title?: string }
 export interface Block { id: string; moments: Moment[]; origin: string; start: number; end: number; segment?: string }
 export function safeOrigin(raw: string): string | undefined {
   try {

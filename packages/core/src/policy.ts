@@ -52,6 +52,14 @@ function hasSensitiveLocation(u: URL): boolean {
 }
 const CHROME_LEGACY_STORE = /^\/webstore(?:\/|$)/i;
 type Rules = { exact: Set<string>; suffix: Set<string> };
+/** True when the URL points at a location whose title must not be persisted. */
+export function sensitiveLocation(url: URL): boolean {
+  const host = canonicalCaptureHost(url);
+  const path = decodedPath(url.pathname);
+  if (path === null) return true;
+  return SENSITIVE_HOSTS.has(host) || subdomainIn(host, SENSITIVE_HOSTS) ||
+    SECRET_PATH.test(path.replace(/[;\\]/g, '/')) || hasSensitiveLocation(url);
+}
 
 // Control characters, space, DEL and backslash never appear in a canonical URL
 // string; match them by code point instead of a control-character regex class.

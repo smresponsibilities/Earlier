@@ -42,6 +42,11 @@ export async function runImage(request: ImageRequest): Promise<ImageMetadata> {
   return { hash, duplicate, width, height, bytes, mime };
 }
 
+/** Manual saves need the encoded WebP bytes, not only their size. */
+export async function runImageWithBuffer(request: ImageRequest): Promise<TransferImage> {
+  return process(request);
+}
+
 /** Trusted local call only; no public runtime route, and no JPEG storage. */
 export async function stageUniqueImage(
   request: ImageRequest, frame: Draft,

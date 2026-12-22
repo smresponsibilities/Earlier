@@ -1,5 +1,5 @@
 // Gate 4 runs this dependency-free seam in native Node before workspace install.
-import { parseCaptureUrl } from '../../../packages/core/src/policy.ts';
+import { parseCaptureUrl, sensitiveLocation } from '../../../packages/core/src/policy.ts';
 import { isExactRecord } from './sender.ts';
 const MAX_RECORDS = 64;
 const SESSION_KEY = 'earlier-image-cache-v1';
@@ -40,4 +40,20 @@ export async function readImageSession(storage: SessionStorage, nav: NavigationI
       await storage.set({ [SESSION_KEY]: [...entries.filter(pair => pair[0] !== key), [key, hash]].slice(-MAX_RECORDS) });
     },
   };
+}
+
+/**
+ * The tab title is only persisted when a capture grant is already held and the
+ * URL passes policy: control characters are stripped and sensitive locations
+ * keep no title at all.
+ */
+export function safeTitle(raw: unknown, url: string): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const parsed = parseCaptureUrl(url);
+  if (!parsed || sensitiveLocation(parsed)) return undefined;
+  const cleaned = [...raw].filter(ch => {
+    const code = ch.codePointAt(0);
+    return code !== undefined && code > 0x1f && code !== 0x7f;
+  }).join('').trim().slice(0, 512);
+  return cleaned || undefined;
 }

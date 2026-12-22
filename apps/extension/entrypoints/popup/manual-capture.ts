@@ -1,9 +1,10 @@
 import { browser } from 'wxt/browser';
 import { PolicyEngine, canonicalCaptureHost } from '@earlier/core';
-import { decodeJpeg, imageDimensions } from '../../../../packages/media/src/image.ts';
 import { dayKey } from '../rewind/model';
+import { safeTitle } from '../../media/session';
 import { makeVaultClient } from '../../media/vault-client';
 import { CaptureCoordinator, type CaptureSnapshot } from '../../media/capture-coordinator';
+import { projectManualImageReply } from '../../media/protocol';
 import { manualCaptureThrottle } from './throttle';
 import { resolveActiveTab, type ActiveTab } from './active-tab';
 
@@ -19,8 +20,12 @@ const failureMessage: Record<Phase,string> = {
 };
 type Settings = { pauseUntil?: number; excludedDomains?: string[] };
 type Frame = { image: Blob; digest: string };
-type Fingerprint = ActiveTab & { digest: string };
-const same = (a: ActiveTab, b: ActiveTab) => a.tabId === b.tabId && a.windowId === b.windowId && a.url === b.url;
+const base64Bytes = (bytes: Uint8Array) => {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+};
 
 export function mountManualCapture(target: HTMLElement) {
   const section = document.createElement('section');
@@ -36,6 +41,10 @@ export function mountManualCapture(target: HTMLElement) {
   privacy.textContent = 'Manual Save takes one screenshot of the visible tab and stores it on this device.';
   const status = document.createElement('p');
   status.setAttribute('role','status');
+  const saveAnyway = document.createElement('button');
+  saveAnyway.type = 'button';
+  saveAnyway.textContent = 'Save anyway';
+  saveAnyway.hidden = true;
   const openSaved = document.createElement('a');
   openSaved.className = 'open-saved';
   openSaved.href = '../rewind.html';
@@ -46,19 +55,20 @@ export function mountManualCapture(target: HTMLElement) {
   const preview = document.createElement('canvas');
   preview.width = 304; preview.height = 114; preview.hidden = true;
   preview.setAttribute('aria-label','Screenshot just saved locally');
-  section.append(code,button,privacy,status,preview);
+  section.append(code,button,privacy,status,saveAnyway,preview);
   target.append(section);
 
   let running = false, alive = true, epoch = 0, previewGeneration = 0;
-  let targetScope: ActiveTab | null = null, lastSaved: Fingerprint | null = null;
+  let targetScope: ActiveTab | null = null;
   let pendingTabs: Set<number> | null = null, pendingWindows: Set<number> | null = null;
   const clearPreview = () => {
     previewGeneration++;
     preview.hidden = true;
     openSaved.hidden = true;
+    saveAnyway.hidden = true;
     preview.getContext('2d')?.clearRect(0,0,preview.width,preview.height);
   };
-  const changed = () => { epoch++; lastSaved = null; clearPreview(); };
+  const changed = () => { epoch++; clearPreview(); };
   const rememberEvent = (values: Set<number> | null, id: number) => {
     if (!values) return;
     if (values.size >= 64 && !values.has(id)) { changed(); return; }
@@ -113,9 +123,10 @@ export function mountManualCapture(target: HTMLElement) {
     } finally { bitmap.close(); }
   };
 
-  button.addEventListener('click', event => {
-    if (!event.isTrusted || !navigator.userActivation?.isActive || running || !alive) return;
+  async function runCapture(force: boolean) {
+    if (running || !alive) return;
     running = true;
+    saveAnyway.hidden = true;
     button.disabled = true;
     status.textContent = 'Checking the visible tab…';
     targetScope = null;
@@ -131,7 +142,6 @@ export function mountManualCapture(target: HTMLElement) {
       if (!alive || epoch !== clickedEpoch || pendingTabs?.has(pinned.tabId) || pendingWindows?.has(pinned.windowId)) return 'invalidated';
       targetScope = pinned;
       pendingTabs = null; pendingWindows = null;
-      if (lastSaved && !same(lastSaved,pinned)) { lastSaved = null; clearPreview(); }
       return navigator.locks.request(LOCK,{ifAvailable:true},async lock => {
         if (!lock) return 'busy';
         if (!alive || epoch !== clickedEpoch) return 'invalidated';
@@ -143,7 +153,8 @@ export function mountManualCapture(target: HTMLElement) {
           const raw = (await browser.storage.local.get(KEY))[KEY];
           options = raw && typeof raw === 'object' ? raw as Settings : {};
           const tab = await resolveActiveTab(true);
-          if (!tab || !same(tab,pinned) || !alive || epoch !== clickedEpoch) return null;
+          if (!tab || tab.tabId !== pinned.tabId || tab.windowId !== pinned.windowId || tab.url !== pinned.url ||
+              !alive || epoch !== clickedEpoch) return null;
           phase = priorPhase;
           eligibleSnapshot = true;
           return {...tab,captureEnabled:true,foregroundGesture:true,focused:true,incognito:false,idleState:'active',
@@ -173,35 +184,41 @@ export function mountManualCapture(target: HTMLElement) {
                 .shouldCapture(latest)) throw new Error('Tab changed');
               const input = await browser.tabs.captureVisibleTab(windowId,format);
               phase = 'encode';
-              return new Uint8Array(await decodeJpeg(input).arrayBuffer());
+              const marker = 'data:image/jpeg;base64,';
+              if (typeof input !== 'string' || !input.startsWith(marker)) throw new Error('Unexpected capture encoding');
+              return Uint8Array.from(atob(input.slice(marker.length)), c => c.charCodeAt(0));
             },
             prepare: async input => {
               phase = 'encode';
-              const owned = new Uint8Array(input);
-              let digest: string;
-              try {
-                digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',owned)),
-                  b => b.toString(16).padStart(2,'0')).join('');
-                if (lastSaved && same(lastSaved,pinned) && lastSaved.digest === digest) return null;
-                const bitmap = await createImageBitmap(new Blob([owned],{type:'image/jpeg'}));
-                try {
-                  const {width,height} = imageDimensions(bitmap.width,bitmap.height);
-                  const canvas = new OffscreenCanvas(width,height);
-                  const ctx = canvas.getContext('2d');
-                  if (!ctx) throw new Error('No canvas');
-                  ctx.drawImage(bitmap,0,0,width,height);
-                  const image = await canvas.convertToBlob({type:'image/webp',quality:0.72});
-                  if (image.type !== 'image/webp' || !image.size) throw new Error('Unsupported screenshot format');
-                  return {image,digest};
-                } finally { bitmap.close(); }
-              } finally { owned.fill(0); }
+              // No popup-side encoder or digest: the shared background pipeline
+              // dedups by dHash keyed to this navigation identity in session
+              // storage and returns the encoded WebP.
+              const reply = await browser.runtime.sendMessage({
+                route: 'manual-image',
+                jpeg: 'data:image/jpeg;base64,' + base64Bytes(input),
+                navigation: {tabId: pinned.tabId, openerTabId: null,
+                  navigationId: 'w' + String(pinned.windowId), url: pinned.url},
+                dedup: !force,
+              });
+              const projected = projectManualImageReply(reply);
+              if (projected.metadata.duplicate) return null;
+              if (!projected.buffer) throw new Error('Unsupported screenshot format');
+              return {image: new Blob([projected.buffer],{type:'image/webp'}), digest: projected.metadata.hash};
             },
             commit: async (frame, authorize) => {
               phase = 'storage';
               const ts = Date.now(), id = crypto.randomUUID();
               const origin = new URL(pinned.url);
+              const [tab, zoom] = await Promise.all([
+                browser.tabs.get(pinned.tabId).catch(() => undefined),
+                browser.tabs.getZoom(pinned.tabId).catch(() => undefined),
+              ]);
+              const title = safeTitle(tab?.title, pinned.url);
               await client.guardedPut({id,segment:id,day:dayKey(ts),ts,manualBurst:true,
-                domain:canonicalCaptureHost(origin),url:origin.origin+'/'},await frame.image.arrayBuffer(),authorize);
+                domain:canonicalCaptureHost(origin),url:origin.origin+'/',
+                dpr: window.devicePixelRatio,
+                zoomFactor: typeof zoom === 'number' && Number.isFinite(zoom) && zoom > 0 ? zoom : 1,
+                ...(title ? {title} : {})},await frame.image.arrayBuffer(),authorize);
               committed = {scope:pinned,frame};
               return true;
             },
@@ -214,7 +231,6 @@ export function mountManualCapture(target: HTMLElement) {
         status.after(openSaved);
         openSaved.hidden = false;
         if (committed && alive && clickedEpoch === epoch) {
-          lastSaved = {...committed.scope,digest:committed.frame.digest};
           void showPreview(committed.frame.image,previewGeneration).catch(() => {});
         }
       } else if (rateLimited || result === 'rate-limited') status.textContent = 'Wait a moment before saving another screenshot.';
@@ -224,11 +240,23 @@ export function mountManualCapture(target: HTMLElement) {
       } else if (result === 'blocked') status.textContent = 'Screenshot was not saved. Reopen on a permitted tab and try again.';
       else if (result === 'invalidated') status.textContent = 'The tab or capture permission changed. Reopen Earlier and try again.';
       else if (result === 'busy') status.textContent = 'Earlier could not start this save. Reopen it and try again.';
-      else if (result === 'duplicate') status.textContent = 'Already saved. This view hasn’t changed.';
+      else if (result === 'duplicate') {
+        status.textContent = 'Already saved. This view hasn’t changed.';
+        // An explicit second action may store the duplicate frame on purpose.
+        saveAnyway.hidden = false;
+      }
       else status.textContent = failureMessage[phase];
     }, () => { status.textContent = failureMessage[phase]; }).finally(() => {
       committed = null; pendingTabs = null; pendingWindows = null;
       running = false; button.disabled = false;
     });
+  }
+  button.addEventListener('click', event => {
+    if (!event.isTrusted || !navigator.userActivation?.isActive) return;
+    void runCapture(false);
+  });
+  saveAnyway.addEventListener('click', event => {
+    if (!event.isTrusted || !navigator.userActivation?.isActive) return;
+    void runCapture(true);
   });
 }

@@ -2,6 +2,7 @@ export interface Frame {
   id: string; day: string; ts: number; segment: string; domain: string; url: string;
   file: string; bytes: number;
   reelOffsetMs: number | null; stripIndex: number | null; dpr: number; zoomFactor: number; source: 'browser' | 'desktop';
+  title?: string;
 }
 export interface Segment { id: string; day: string; start: number; status: string; pinned: boolean;
   reelPath?: string | null; reelCodec?: string | null; stripPath?: string | null; aiSummary?: string | null;

@@ -24,6 +24,21 @@ export function validSyntheticRequest(value: unknown): value is {route: 'synthet
     value.route === 'synthetic-image' && validJpeg(value.jpeg) && isNavigationIdentity(value.navigation);
 }
 
+/** Real manual saves follow the same image pipeline as synthetic checks. */
+export function validManualImageRequest(value: unknown): value is {route: 'manual-image'; jpeg: string; navigation: NavigationIdentity; dedup: boolean} {
+  return isExactRecord(value, ['route', 'jpeg', 'navigation', 'dedup']) &&
+    value.route === 'manual-image' && validJpeg(value.jpeg) &&
+    isNavigationIdentity(value.navigation) && (value.dedup === true || value.dedup === false);
+}
+
+type ManualImageReply = { metadata: ImageMetadata; buffer?: ArrayBuffer };
+
+export function projectManualImageReply(value: unknown): ManualImageReply {
+  if (!isExactRecord(value, ['metadata'], ['buffer'])) throw new Error('Invalid image reply');
+  if (value.buffer !== undefined && !(value.buffer instanceof ArrayBuffer)) throw new Error('Invalid image reply');
+  return { metadata: projectImageMetadata(value.metadata), buffer: value.buffer as ArrayBuffer | undefined };
+}
+
 export function projectImageMetadata(value: unknown): ImageMetadata {
   if (!value || typeof value !== 'object') throw new Error('Image processing unavailable');
   const v = value as Record<string, unknown>;

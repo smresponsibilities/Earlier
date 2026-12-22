@@ -1,6 +1,7 @@
 import {browser} from 'wxt/browser';
 import {BoundedCaptureSession,SESSION_LIMITS,type SessionObservation,type SessionToken,type SampleTicket} from '../../../packages/core/src/bounded-capture-session.ts';
 import {isExactRecord} from './sender';
+import {safeTitle} from './session';
 import {verifyPopupDocument,type PopupSender as Sender} from './foreground-popup-proof';
 import {FOREGROUND_OFFSCREEN,FOREGROUND_PERMISSION,FOREGROUND_POPUP,PRIVACY_KEY,type ForegroundReason,type ForegroundStartStage,type ForegroundStatus} from './foreground-protocol';
 
@@ -162,7 +163,19 @@ export function registerForegroundCapture(ensureDocument:()=>Promise<void>,close
       if(active!==s){await browser.action.setBadgeText({text:''});throw new Error('ended');}
       startStage='media';
       s.initiated=true;
-      if(await send('begin',s,{streamId,origin:new URL(before.binding.url).origin,expiresAt:s.expiresAt})!==true||active!==s)
+      // A bounded session owns one segment for its whole life. The vault
+      // creates it atomically with the first frame; renaming the live segment
+      // in Overview cannot fracture the session afterwards.
+      const segmentId=crypto.randomUUID();
+      const [zoom,tabRow]=await Promise.all([
+        browser.tabs.getZoom(s.tabId).catch(()=>undefined),
+        browser.tabs.get(s.tabId).catch(()=>undefined),
+      ]);
+      if(active!==s)throw new Error('ended');
+      const title=safeTitle(tabRow?.title,before.binding.url);
+      if(await send('begin',s,{streamId,origin:new URL(before.binding.url).origin,expiresAt:s.expiresAt,
+          segmentId,zoomFactor:typeof zoom==='number'&&Number.isFinite(zoom)&&zoom>0?zoom:1,
+          ...(title?{title}:{})})!==true||active!==s)
         throw new Error('media');
       startStage='ready';
       s.ready=true;

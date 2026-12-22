@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { parseCaptureUrl } from '@earlier/core';
-import { validImageRequest, validSyntheticRequest } from '../media/protocol';
+import { validImageRequest, validManualImageRequest, validSyntheticRequest } from '../media/protocol';
 import { isHistoryCleared, isPackageSender } from '../media/sender';
-import { sessionImageKey } from '../media/session';
+import { safeTitle, sessionImageKey } from '../media/session';
 
 const jpeg = 'data:image/jpeg;base64,AA==';
 const navigation = { tabId: 1, openerTabId: null, navigationId: 'fixture', url: 'https://example.test/path' };
@@ -41,5 +41,31 @@ describe('local runtime message acceptance', () => {
     expect(parseCaptureUrl('https://example.test/' + 'x'.repeat(8192))).toBeNull();
     expect(await sessionImageKey(navigation)).not.toBe(await sessionImageKey({...navigation,url:navigation.url + '?page=2'}));
     await expect(sessionImageKey({...navigation,url:'file:///example'})).rejects.toThrow('Invalid navigation identity');
+  });
+});
+
+describe('manual image pipeline guards', () => {
+  it('accepts only dedup-flagged manual requests on the shared image pipeline', () => {
+    expect(validManualImageRequest({route:'manual-image', jpeg, navigation, dedup:true})).toBe(true);
+    expect(validManualImageRequest({route:'manual-image', jpeg, navigation, dedup:false})).toBe(true);
+    expect(validManualImageRequest({route:'manual-image', jpeg, navigation})).toBe(false);
+    expect(validManualImageRequest({route:'manual-image', jpeg, navigation, dedup:'yes'})).toBe(false);
+    expect(validManualImageRequest({route:'synthetic-image', jpeg, navigation, dedup:true})).toBe(false);
+    expect(validSyntheticRequest({route:'manual-image', jpeg, navigation, dedup:true})).toBe(false);
+  });
+  it('keys session dedup per window and navigation, so separate popup opens share one entry', async () => {
+    const manual = {...navigation, navigationId:'w1'};
+    expect(await sessionImageKey(manual)).toBe(await sessionImageKey({...manual}));
+    expect(await sessionImageKey(manual)).not.toBe(await sessionImageKey({...manual, navigationId:'w2'}));
+    expect(await sessionImageKey(manual)).not.toBe(await sessionImageKey({...manual, url:navigation.url + '?page=2'}));
+  });
+  it('sanitizes titles and drops sensitive locations entirely', () => {
+    expect(safeTitle('  Report\tq  ', 'https://example.test/doc')).toBe('Reportq');
+    expect(safeTitle('x'.repeat(600), 'https://example.test/doc')).toHaveLength(512);
+    expect(safeTitle('Login page', 'https://example.test/login')).toBeUndefined();
+    expect(safeTitle(undefined, 'https://example.test/')).toBeUndefined();
+    expect(safeTitle('\u0000\u0007hidden', 'https://example.test/')).toBe('hidden');
+    expect(safeTitle('   ', 'https://example.test/')).toBeUndefined();
+    expect(safeTitle('Bank', 'file:///etc')).toBeUndefined();
   });
 });

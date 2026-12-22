@@ -32,7 +32,7 @@ export function computeShardFrames(rows: readonly Frame[], segments: readonly Se
   const edits = state.edits ?? {};
   const pinned = new Map<string, boolean>(segments.map(segment => [segment.id, Boolean(segment.pinned)]));
   if (overrides?.pinnedSegments) for (const id of overrides.pinnedSegments) pinned.set(id, true);
-  const blocks = new Map<string, BlockInfo>();
+  const blocks = new Map<string, BlockInfo & { captured?: string }>();
   for (const frame of rows) {
     const key = blockKeyOf(frame, groups);
     if (!key) continue;
@@ -40,7 +40,8 @@ export function computeShardFrames(rows: readonly Frame[], segments: readonly Se
     if (block) {
       block.start = Math.min(block.start, frame.ts);
       block.end = Math.max(block.end, frame.ts);
-    } else blocks.set(key, { day: dayKey(frame.ts), start: frame.ts, end: frame.ts });
+      if (!block.captured && frame.title) block.captured = frame.title;
+    } else blocks.set(key, { day: dayKey(frame.ts), start: frame.ts, end: frame.ts, ...(frame.title ? {captured:frame.title} : {}) });
   }
   const out: { key?: string; frame: SearchFrame }[] = [];
   for (const frame of rows) {
@@ -48,7 +49,7 @@ export function computeShardFrames(rows: readonly Frame[], segments: readonly Se
     const key = blockKeyOf(frame, groups);
     const block = key ? blocks.get(key) : undefined;
     if (!origin || !key || !block) continue;
-    const title = overrides?.titles?.get(frame.id) ?? edits[key]?.title ?? new URL(origin).hostname;
+    const title = overrides?.titles?.get(frame.id) ?? edits[key]?.title ?? block.captured ?? new URL(origin).hostname;
     out.push({
       key,
       frame: {

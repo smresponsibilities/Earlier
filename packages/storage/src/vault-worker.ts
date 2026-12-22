@@ -6,9 +6,9 @@ import { RETENTION_BYTE_TARGET, RETENTION_INTERVAL_MS, selectRetentionBatch } fr
 import type { Draft, Frame, Segment } from './vault.ts';
 
 type Input =
-  | { kind: 'put'; frame: Draft; buffer: ArrayBuffer }
-  | { kind: 'guardedPut'; frame: Draft; buffer: ArrayBuffer; authorization: MessagePort; guardStage?: true }
-  | { kind: 'putBatch'; frames: { frame: Draft; buffer: ArrayBuffer }[]; durability?: 'strict' | 'relaxed' }
+  | { kind: 'put'; frame: Draft; buffer: ArrayBuffer; ensureSegment?: SessionSegment }
+  | { kind: 'guardedPut'; frame: Draft; buffer: ArrayBuffer; authorization: MessagePort; guardStage?: true; ensureSegment?: SessionSegment }
+  | { kind: 'putBatch'; frames: { frame: Draft; buffer: ArrayBuffer }[]; durability?: 'strict' | 'relaxed'; ensureSegment?: SessionSegment }
   | { kind: 'forget'; day: string; after: number; before: number }
   | { kind: 'forgetRecent'; after: number; before: number }
   | { kind: 'wipeDomain'; domain: string }
@@ -20,6 +20,7 @@ type Input =
   | { kind: 'maintenance'; retentionDays?: number }
   | { kind: 'estimate' }
   | { kind: 'persist' };
+type SessionSegment = { id: string; day: string; start: number };
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const STORE = ['frames', 'segments'];
 const generation = /^frame-[0-9a-f-]+$/;
@@ -41,7 +42,8 @@ async function writeFrame(dir: FileSystemDirectoryHandle, frame: Draft, bytes: A
     if ((await handle.getFile()).size !== bytes.byteLength) throw new Error('Generation size mismatch');
     return { id:frame.id, ts:frame.ts, day:frame.day, segment:frame.segment, domain:frame.domain, url:frame.url,
       file, bytes:bytes.byteLength, reelOffsetMs:frame.reelOffsetMs ?? null, stripIndex:frame.stripIndex ?? null,
-      dpr:frame.dpr ?? 1, zoomFactor:frame.zoomFactor ?? 1, source:frame.source ?? 'browser' };
+      dpr:frame.dpr ?? 1, zoomFactor:frame.zoomFactor ?? 1, source:frame.source ?? 'browser',
+      ...(safeText(frame.title, 512) ? {title:safeText(frame.title, 512)} : {}) };
   } catch (error) {
     await remove(dir, file).catch(() => {});
     throw error;
@@ -117,7 +119,7 @@ function eligibleManual(input: Draft): boolean {
   } catch { return false; }
 }
 async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: {frame:Draft;buffer:ArrayBuffer}[], durability: 'strict' | 'relaxed', authorize?: () => Promise<boolean>,
-  beforeStage?: () => Promise<boolean>) {
+  beforeStage?: () => Promise<boolean>, ensureSegment?: SessionSegment) {
   if (!Array.isArray(items) || !items.length || items.length > 25 ||
       new Set(items.map(item => item.frame.id)).size !== items.length) throw new Error('Expected 1–25 distinct frames');
   const changes: Change[] = [];
@@ -133,6 +135,14 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
     if (!parent && authorize && eligibleManual(f)) {
       parent = await extendManualSegment(db, f);
       acceptedManualFrame = f.id;
+    }
+    // A bounded session owns one segment for its whole life: the first frame
+    // creates it atomically, so renaming the live segment in Overview or
+    // crossing any frame count never fractures or orphans the session.
+    if (!parent && authorize && ensureSegment && f.segment === ensureSegment.id &&
+        DAY.test(ensureSegment.day) && Number.isFinite(ensureSegment.start)) {
+      freshSegment ??= {id:ensureSegment.id, day:ensureSegment.day, start:ensureSegment.start, status:'ready', pinned:false};
+      parent = freshSegment;
     }
     if (!parent && authorize && f.id === f.segment) {
       freshSegment = {id:f.segment,day:f.day,start:f.ts,status:'ready',pinned:false};
@@ -293,11 +303,11 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
       });
       try {
         return (await putBatch(db, dir, [input], 'strict', () => challenge('authorize'),
-          input.guardStage === true ? () => challenge('authorize-stage') : undefined))[0];
+          input.guardStage === true ? () => challenge('authorize-stage') : undefined, input.ensureSegment))[0];
       } finally { port.close(); }
     }
-    case 'put': return (await putBatch(db, dir, [input], 'strict'))[0];
-    case 'putBatch': return putBatch(db, dir, input.frames, input.durability === 'relaxed' ? 'relaxed' : 'strict');
+    case 'put': return (await putBatch(db, dir, [input], 'strict', undefined, undefined, input.ensureSegment))[0];
+    case 'putBatch': return putBatch(db, dir, input.frames, input.durability === 'relaxed' ? 'relaxed' : 'strict', undefined, undefined, input.ensureSegment);
     case 'maintenance': {
       const retentionDays = input.retentionDays;
       if (retentionDays !== undefined && ![7,14,30].includes(retentionDays)) throw new Error('Invalid retention period');

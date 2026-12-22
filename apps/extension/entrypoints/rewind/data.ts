@@ -83,7 +83,7 @@ export async function load(requestedDay?: string) {
     const moments: Moment[] = [];
     for (const f of frames) {
       const origin = safeOrigin(f.url);
-      if (origin && Number.isFinite(f.ts)) moments.push({ id: 'frame:' + f.id, ts: f.ts, origin, frame: f.id, segment: f.segment, ...(record?.groups?.[f.id] ? {group:record.groups[f.id]} : {}) });
+      if (origin && Number.isFinite(f.ts)) moments.push({ id: 'frame:' + f.id, ts: f.ts, origin, frame: f.id, segment: f.segment, ...(f.title ? {title:f.title} : {}), ...(record?.groups?.[f.id] ? {group:record.groups[f.id]} : {}) });
     }
     const seen = new Set(moments.map(m => m.origin + ':' + m.ts));
     for (const v of visits) {

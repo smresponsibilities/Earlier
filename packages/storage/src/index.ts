@@ -3,9 +3,9 @@ export * from './vault.ts';
 export { searchMonth, searchVault, vaultMonths, type VaultSearchHit } from './search-storage.ts';
 export { applyShardPatches, buildShardChanges, writeShardChanges, type ShardPatch } from './search-sync.ts';
 type Request =
-  | { kind: 'put'; frame: Draft; buffer: ArrayBuffer }
-  | { kind: 'guardedPut'; frame: Draft; buffer: ArrayBuffer; authorization: MessagePort; guardStage?: true }
-  | { kind: 'putBatch'; frames: {frame: Draft;buffer: ArrayBuffer}[]; durability?: 'strict' | 'relaxed' }
+  | { kind: 'put'; frame: Draft; buffer: ArrayBuffer; ensureSegment?: { id: string; day: string; start: number } }
+  | { kind: 'guardedPut'; frame: Draft; buffer: ArrayBuffer; authorization: MessagePort; guardStage?: true; ensureSegment?: { id: string; day: string; start: number } }
+  | { kind: 'putBatch'; frames: {frame: Draft;buffer: ArrayBuffer}[]; durability?: 'strict' | 'relaxed'; ensureSegment?: { id: string; day: string; start: number } }
   | { kind: 'forget'; day: string; after: number; before: number }
   | { kind: 'forgetRecent'; after: number; before: number }
   | { kind: 'wipeDomain'; domain: string }
@@ -33,7 +33,7 @@ export class VaultClient {
     this.worker.onmessageerror = () => this.close();
   }
   async guardedPut(frame: Draft, buffer: ArrayBuffer, authorize: () => Promise<boolean>,
-    options?: {beforeStage: () => Promise<boolean>}): Promise<unknown> {
+    options?: {beforeStage: () => Promise<boolean>; ensureSegment?: { id: string; day: string; start: number }}): Promise<unknown> {
     const channel = new MessageChannel();
     const beforeStage = options?.beforeStage;
     let stage: 'initial' | 'checking' | 'allowed' | 'denied' = 'initial';
@@ -54,7 +54,8 @@ export class VaultClient {
       channel.port1.postMessage(beforeStage ? {phase:'authorize',allowed} : allowed);
     };
     try { return await this.request({kind:'guardedPut',frame,buffer,authorization:channel.port2,
-      ...(beforeStage ? {guardStage:true as const} : {})}); }
+      ...(beforeStage ? {guardStage:true as const} : {}),
+      ...(options?.ensureSegment ? {ensureSegment:options.ensureSegment} : {})}); }
     finally { channel.port1.close(); channel.port2.close(); }
   }
 

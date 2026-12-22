@@ -135,7 +135,7 @@
     }
   }
   const blocks = $derived(cluster(moments.filter(m => dayKey(m.ts) === day)));
-  const title = (b: Block) => edits[b.id]?.title || new URL(b.origin).hostname;
+  const title = (b: Block) => edits[b.id]?.title || b.moments.find(m => m.title)?.title || new URL(b.origin).hostname;
   const bucket = (b: Block) => classify({id: b.id, at: b.start, day, dwellMs:b.end-b.start, tabId:0, url:b.origin, title:title(b)});
   const matchingBlocks = $derived(blocks.filter(b => !pinnedOnly || isPinned(b)));
   const shown = $derived(matchingBlocks.slice(0, count));

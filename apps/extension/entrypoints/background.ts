@@ -2,10 +2,11 @@ import { defineBackground } from 'wxt/utils/define-background';
 import { browser } from 'wxt/browser';
 import { registerOnboarding } from './welcome/install';
 import { singleFlightOffscreen } from '../media/chromium-offscreen';
-import { projectImageMetadata, validSyntheticRequest } from '../media/protocol';
+import { projectImageMetadata, validManualImageRequest, validSyntheticRequest } from '../media/protocol';
 import { readImageSession } from '../media/session';
 import { isPackageSender } from '../media/sender';
-import { ImageWorkerUnavailable, runImage } from '../media/worker-client';
+import { ImageWorkerUnavailable, runImageWithBuffer } from '../media/worker-client';
+import type { TransferImage } from '../media/storage-seam';
 import { registerForegroundCapture } from '../media/foreground-background';
 
 export default defineBackground(() => {
@@ -31,18 +32,24 @@ export default defineBackground(() => {
     ()=>transition(true), ()=>transition(false),
   );
   browser.runtime.onMessage.addListener((message, sender, respond) => {
-    if (!isPackageSender(sender, browser.runtime.id, browser.runtime.getURL(''), 'page') ||
-        !validSyntheticRequest(message)) return;
+    const packagePage = isPackageSender(sender, browser.runtime.id, browser.runtime.getURL(''), 'page');
+    const synthetic = packagePage && validSyntheticRequest(message);
+    const manual = packagePage && validManualImageRequest(message);
+    if (!synthetic && !manual) return;
     if (working || changing) { respond({ error: 'Image bridge busy' }); return; }
     const navigation = message.navigation;
+    const dedup = !manual || message.dedup !== false;
     working = true;
     completed = (async () => {
       if (!browser.storage.session) throw new Error('Session storage unavailable');
+      // One pipeline for synthetic checks and real manual saves: the last
+      // dHash is keyed in session storage by navigation identity, so closing
+      // and reopening the popup still skips visually identical screens.
       const session = await readImageSession(browser.storage.session, navigation);
-      const request = { route: 'synthetic-image' as const, jpeg: message.jpeg, previousHash: session.hash };
-      let reply;
+      const request = { route: 'synthetic-image' as const, jpeg: message.jpeg, previousHash: dedup ? session.hash : undefined };
+      let reply: TransferImage;
       if (import.meta.env.FIREFOX) {
-        try { reply = await runImage(request); }
+        try { reply = await runImageWithBuffer(request); }
         catch (error) {
           if (!(error instanceof ImageWorkerUnavailable)) throw error;
           const { firefoxEventPageImageFallback } = await import('../media/firefox-fallback');
@@ -52,11 +59,15 @@ export default defineBackground(() => {
       else {
         if (!createDocument) throw new Error('Offscreen unavailable');
         await createDocument();
-        reply = await browser.runtime.sendMessage({ ...request, route: 'offscreen-image' });
+        reply = await browser.runtime.sendMessage({ ...request, route: 'offscreen-image' }) as TransferImage;
       }
       const metadata = projectImageMetadata(reply);
       if (!metadata.duplicate) await session.save(metadata.hash);
-      return metadata;
+      if (!manual) return metadata;
+      if (metadata.duplicate) return { metadata };
+      const buffer = 'buffer' in reply ? reply.buffer : undefined;
+      if (!(buffer instanceof ArrayBuffer) || buffer.byteLength !== metadata.bytes) throw new Error('Image processing unavailable');
+      return { metadata, buffer };
     })().then(respond, () => respond({ error: 'Image processing unavailable' })).finally(() => { working = false; completed=undefined; });
     return true;
   });

@@ -210,6 +210,7 @@ test('versionchange invalidates a cached vault connection and the next request r
 import { applyShardPatches, buildShardChanges, searchVault, vaultMonths, writeShardChanges } from '../../packages/storage/src/index.ts';
 import { loadMonth, saveBase, SEARCH_STORES } from '../../packages/storage/src/search-storage.ts';
 import { commit } from '../../packages/storage/src/vault.ts';
+import type { Frame, Segment } from '../../packages/storage/src/vault.ts';
 
 const webpBuffer = () => Uint8Array.from(atob(fixture), value => value.charCodeAt(0)).buffer;
 
@@ -315,6 +316,39 @@ test('a patch for a frame without stored shard content becomes its full searchab
     month.index.remove(fresh.id);
     await commit(db, SEARCH_STORES, tx => saveBase(tx, '2026-11', month));
     expect(await searchVault(db, fresh.title)).toEqual([]);
+    db.close(); client.close();
+  }
+});
+
+test('a bounded session owns one segment created atomically and survives a live rename', async () => {
+  const client = new VaultClient();
+  const db = await openVault();
+  const session = crypto.randomUUID();
+  const marker = 'sessionseg' + crypto.randomUUID().slice(0, 8);
+  const frames = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  const webp = webpBuffer();
+  const editKey = 'segment:' + session + ':2026-12-18:https://example.org';
+  try {
+    // The first frame creates the session segment atomically (ensureSegment).
+    await client.guardedPut({id:frames[0]!,segment:session,day:'2026-12-18',ts:1,domain:'example.org',url:'https://example.org/',title:marker},
+      webp.slice(0), async () => true, {beforeStage: async () => true, ensureSegment:{id:session,day:'2026-12-18',start:1}});
+    expect(await readRequest<Segment|undefined>(db.transaction('segments').objectStore('segments').get(session)))
+      .toMatchObject({id:session,pinned:false,status:'ready'});
+    // Later frames keep joining the same session segment.
+    await client.guardedPut({id:frames[1]!,segment:session,day:'2026-12-18',ts:2,domain:'example.org',url:'https://example.org/',title:marker},
+      webp.slice(0), async () => true, {beforeStage: async () => true});
+    // A live rename in Overview stores an edit for the block; the session
+    // still appends new frames into that same segment instead of fracturing.
+    await commit(db, ['settings'], tx => tx.objectStore('settings').put({id:'overview-edits-v1', edits:{[editKey]:{title:'Renamed live'}}}));
+    await client.guardedPut({id:frames[2]!,segment:session,day:'2026-12-18',ts:3,domain:'example.org',url:'https://example.org/',title:marker},
+      webp.slice(0), async () => true, {beforeStage: async () => true});
+    expect((await readRequest<Frame[]>(db.transaction('frames').objectStore('frames').index('by_segment').getAll(session)))
+      .map(row => row.id).sort()).toEqual([...frames].sort());
+    const row = await readRequest<Frame|undefined>(db.transaction('frames').objectStore('frames').get(frames[0]!));
+    expect(row).toMatchObject({title:marker,dpr:1,zoomFactor:1,source:'browser'});
+  } finally {
+    await commit(db, ['settings'], tx => tx.objectStore('settings').delete('overview-edits-v1'));
+    await client.request({kind:'delete',segment:session});
     db.close(); client.close();
   }
 });

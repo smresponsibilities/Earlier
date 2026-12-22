@@ -10,7 +10,9 @@
   import '../../../../packages/ui/src/tokens.css';
   import BrandMark from '../../../../packages/ui/src/BrandMark.svelte';
   import { cluster, dayKey, safeOrigin, hostnameOf, type Moment, type Block } from './model';
-  import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, setHiddenDomains, setStoragePrefs, pruneLocalCaptures, configuredRetention, checkVaultMaintenance, inspectCompaction, loadCompactionStrip, type Edit } from './data';
+  import { t } from '../../../../packages/ui/src/i18n';
+  import { summarizerAvailability, buildSummaryInput, summarizeOnDevice, type SummarizerAvailability } from '../../media/summarizer';
+  import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, setHiddenDomains, setStoragePrefs, pruneLocalCaptures, configuredRetention, checkVaultMaintenance, inspectCompaction, loadCompactionStrip, loadSegmentForSummary, loadSegmentText, saveSegmentSummary, type Edit } from './data';
   import { startIdleCompaction, type IdleCompaction } from './compaction-queue';
 
   const { startupMaintenance }: { startupMaintenance: Promise<{missingCount:number;skipped:boolean} | undefined> } = $props();
@@ -355,9 +357,36 @@
       await setStoragePrefs({ [key]: value });
       if (key === 'autoPrune') autoPrune = value; else reclaimRaw = value;
       status = key === 'autoPrune'
-        ? (value ? 'Automatic pruning is on.' : 'Automatic pruning is off.')
-        : (value ? 'Raw screenshots will be reclaimed after verified compaction.' : 'Raw screenshots are kept.');
-    } catch { status = 'Could not update the storage preference.'; }
+        ? (value ? t('overview_status_autoprune_on') : t('overview_status_autoprune_off'))
+        : (value ? t('overview_status_reclaim_on') : t('overview_status_reclaim_off'));
+    } catch { status = t('overview_status_pref_failed'); }
+  }
+  // Optional on-device summaries (T-18/T-36): text metadata only, strictly
+  // behind the popup opt-in, and the model runs locally via feature detection.
+  let summaries = $state<Record<string, string>>({});
+  let summariesOptIn = $state(false);
+  let summarizing = $state(false);
+  let summarizerState = $state<SummarizerAvailability | 'checking'>('checking');
+  const summarizerReady = $derived(summariesOptIn && summarizerState === 'available');
+  async function summarizeBlock(block: Block) {
+    if (!summarizerReady || summarizing || !block.segment) return;
+    summarizing = true;
+    status = t('overview_status_summarizing');
+    try {
+      const [segment, textItems] = await Promise.all([loadSegmentForSummary(block.segment), loadSegmentText(block.segment)]);
+      if (!segment) { status = t('overview_status_summarize_failed'); return; }
+      const result = await summarizeOnDevice(buildSummaryInput(textItems));
+      if (!result.ok) {
+        status = result.reason === 'unavailable' || result.reason === 'downloadable' || result.reason === 'downloading' || result.reason === 'unsupported'
+          ? t('overview_summarizer_unavailable') : t('overview_status_summarize_failed');
+        if (result.reason === 'downloadable' || result.reason === 'downloading') summarizerState = result.reason;
+        return;
+      }
+      await saveSegmentSummary(segment, result.text);
+      summaries = {...summaries, [block.segment]: result.text};
+      status = t('overview_status_summarized');
+    } catch { status = t('overview_status_summarize_failed'); }
+    finally { summarizing = false; }
   }
   const frame = $derived(active?.moments[step]?.frame);
   let imageState = $state('');
@@ -539,6 +568,7 @@
   onMount(() => {
     let alive = true;
     const initialDiagnosisEpoch = diagnosisEpoch;
+    void summarizerAvailability().then(state => { if (alive) summarizerState = state; });
     void startupMaintenance.then(report => {
       if (!alive) return;
       startupState = !report ? 'unavailable' : report.skipped ? 'throttled' : 'completed';
@@ -556,6 +586,8 @@
         hidden = result.hiddenDomains;
         autoPrune = result.storagePrefs.autoPrune;
         reclaimRaw = result.storagePrefs.reclaimRaw;
+        summaries = result.summaries;
+        summariesOptIn = result.summariesOptIn;
         day = result.day;
         ready = true;
       }).catch(() => {
@@ -850,7 +882,17 @@
           {#if active?.moments[step]?.scrollRatio !== undefined}
             <button onclick={() => { const m = active?.moments[step]; if (m) void jumpBack(m); }}>Jump back to moment</button>
           {/if}
-          <button onclick={() => void restoreSites(block)}>Restore saved sites in a new window</button>
+          <button onclick={() => void restoreSites(block)}>{t('overview_restore')}</button>
+          {#if summariesOptIn && block.segment}
+            {#if summarizerReady}
+              <button disabled={summarizing} onclick={() => void summarizeBlock(block)}>{t('overview_summarize_btn')}</button>
+            {:else if summarizerState !== 'checking'}
+              <p>{t('overview_summarizer_unavailable')}</p>
+            {/if}
+            {#if summaries[block.segment]}
+              <p class="ai-summary"><b>{t('overview_summary_label')}:</b> {summaries[block.segment]}</p>
+            {/if}
+          {/if}
           </div>
         {:else}
           <div class="empty-stage"><p class="kicker">LOCAL VIEWER</p><p>Select a segment to inspect its saved moments.</p></div>
@@ -940,6 +982,7 @@
   .transport input[type=range]{width:100%;accent-color:var(--accent)}
   .segment-actions p,.segment-actions form{flex-basis:100%;margin:0}
   .segment-actions p{font-size:.82rem}
+  .segment-actions .ai-summary{font-size:.82rem;border-inline-start:2px solid var(--accent);padding-inline-start:.5rem;overflow-wrap:anywhere}
   .segment-actions .danger{border-color:var(--danger);color:var(--danger)}
   :focus-visible{outline:3px solid var(--focus);outline-offset:3px}
   @media(max-width:760px){.overview-tools,.grid{grid-template-columns:1fr}.detail{position:static}.overview-tools{gap:.5rem}}

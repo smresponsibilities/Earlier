@@ -1,11 +1,56 @@
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
 const output = new URL('../apps/extension/.output/', import.meta.url);
 const csp = "script-src 'self'; object-src 'self'; worker-src 'self'; connect-src 'none'";
 const blocked = ['content_scripts', 'externally_connectable', 'web_accessible_resources', 'host_permissions'];
 const maxBackgroundBytes = 40 * 1024;
+// Popup budget (T-10/T-36): the action popup must stay under 25 KiB gzipped.
+// Mirroring the background gate (which counts its scripts only), the budget
+// covers popup.html plus every JS file the popup loads synchronously on open —
+// including the shared Svelte runtime chunk. The stylesheet bytes (design
+// tokens shared with Welcome/Overview) are measured, logged, and watched by
+// the total-load guard, but budgeted like CSS elsewhere in the workspace.
+// Lazily import()-ed chunks (capture pipeline, recovery drawer, workers) load
+// on user action and are excluded on purpose.
+const maxPopupBytes = 25 * 1024;
+const maxPopupTotalBytes = 32 * 1024;
+async function popupPayload(folder) {
+  // WXT HTML references web-root-absolute assets ('/chunks/...'), while
+  // bundled JS uses import specifiers relative to the importing file.
+  const resolveTarget = (specifier, file) =>
+    specifier.startsWith('/') ? new URL('.' + specifier, folder) : new URL(specifier, file);
+  const files = new Map([[new URL('popup.html', folder).href, new URL('popup.html', folder)]]);
+  const pending = [...files.values()];
+  let css = 0;
+  while (pending.length) {
+    const file = pending.pop();
+    const refs = [];
+    if (file.href.endsWith('.html')) {
+      const html = await readFile(file, 'utf8');
+      for (const match of html.matchAll(/(?:src|href)="([^"]+)"/g)) refs.push(resolveTarget(match[1], file));
+    } else if (file.href.endsWith('.js')) {
+      const source = await readFile(file, 'utf8');
+      for (const match of source.matchAll(/(?:^|[;\s}])(?:import|from)\s*\.?"([^"]+)"/g)) refs.push(resolveTarget(match[1], file));
+    }
+    for (const target of refs) {
+      if (!/\.(?:js|css)$/.test(target.href) || files.has(target.href)) continue;
+      files.set(target.href, target);
+      if (target.href.endsWith('.css')) css += gzipSync(await readFile(target)).length;
+      else pending.push(target);
+    }
+  }
+  let total = 0;
+  let js = 0;
+  for (const file of files.values()) {
+    const gz = gzipSync(await readFile(file)).length;
+    total += gz;
+    if (file.href.endsWith('.js') || file.href.endsWith('.html')) js += gz;
+  }
+  return {files: [...files.values()].map(file => fileURLToPath(file).slice(fileURLToPath(folder).length)).sort(), js, css, total};
+}
 const locale = JSON.parse(await readFile(new URL('../apps/extension/public/_locales/en/messages.json', import.meta.url), 'utf8'));
 
 for (const browser of ['chrome', 'edge', 'firefox']) {
@@ -77,6 +122,9 @@ for (const browser of ['chrome', 'edge', 'firefox']) {
   assert(tabUpdates <= (firefox ? 1 : 2), browser + ': unexpected tab-update listeners');
   assert(gzip <= maxBackgroundBytes);
   assert(await stat(new URL(manifest.action.default_popup, folder)));
+  const popup = await popupPayload(folder);
+  assert(popup.js <= maxPopupBytes, browser + ': popup HTML+JS payload is ' + popup.js + ' gzip bytes, over the ' + maxPopupBytes + ' budget: ' + popup.files.join(', '));
+  assert(popup.total <= maxPopupTotalBytes, browser + ': popup total load-at-open is ' + popup.total + ' gzip bytes, over the ' + maxPopupTotalBytes + ' guard: ' + popup.files.join(', '));
   const dirs = await readdir(folder);
   assert.equal(dirs.includes('image-offscreen.html'), !firefox);
   assert((await readdir(new URL('assets/', folder))).some(file => /^image-worker-.*[.]js$/.test(file)));
@@ -95,5 +143,6 @@ for (const browser of ['chrome', 'edge', 'firefox']) {
     assert.match(body, /\/assets\/image-worker-[^"']+[.]js/);
     assert.doesNotMatch(body, /image-worker[.]ts/);
   }
-  console.log(browser + ': MV3, exact permissions, strict CSP; background ' + gzip + ' bytes gzip; ' + dirs.length + ' output entries');
+  console.log(browser + ': MV3, exact permissions, strict CSP; background ' + gzip + ' bytes gzip; popup HTML+JS ' +
+    popup.js + ' bytes gzip (+' + popup.css + ' css) across ' + popup.files.length + ' file(s); ' + dirs.length + ' output entries');
 }

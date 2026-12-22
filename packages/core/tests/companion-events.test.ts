@@ -47,7 +47,7 @@ test('rejects unexpected fields including navigation and sensitive content witho
 test('only parses bounded UTF-8 JSON records with all fields', () => {
   const base = JSON.stringify(start);
   assert.deepEqual(decodeCompanionEvent(base.padEnd(256), 'browser'), { ok: false, error: 'noncanonical' });
-  assert.deepEqual(decodeCompanionEvent(base.replace('"version":1', '"version":"synthetic",\"version\":1'), 'browser'), {
+  assert.deepEqual(decodeCompanionEvent(base.replace('"version":1', '"version":"synthetic","version":1'), 'browser'), {
     ok: false,
     error: 'noncanonical',
   });

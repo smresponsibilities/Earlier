@@ -2,7 +2,11 @@
   "name": "@earlier/ui",
   "private": true,
   "type": "module",
-  "exports": "./src/Foundation.svelte",
+  "exports": {
+    "./src/Foundation.svelte": "./src/Foundation.svelte",
+    "./src/BrandMark.svelte": "./src/BrandMark.svelte",
+    "./src/i18n.ts": "./src/i18n.ts"
+  },
   "dependencies": { "@earlier/core": "workspace:*" },
   "peerDependencies": { "svelte": "^5.0.0" }
 }

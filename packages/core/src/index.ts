@@ -13,6 +13,8 @@ export { clusterVisits, SegmentClusterer, SegmentEditor, TopicOrganizer, tokeniz
 export type { Bucket, Segment, TopicLane, Visit } from './chaptering';
 export { SearchIndex } from './search';
 export type { SearchFrame, SearchHit } from './search';
+export { UI_STRINGS, formatString } from './ui-strings';
+export type { UIKey, UIStrings } from './ui-strings';
 
 export { decodeCompanionEvent } from './companion-events';
 export type { CompanionDecodeResult, CompanionEventKind, CompanionEventV1, CompanionSource } from './companion-events';

@@ -1,4 +1,7 @@
 import { clusterVisits } from '../../../../packages/core/src/chaptering';
+import { dayKey } from '../../media/day-key';
+
+export { dayKey };
 
 export interface Moment { id: string; ts: number; origin: string; frame?: string; segment?: string; group?: string; title?: string; scrollRatio?: number; snippet?: string }
 export interface Block { id: string; moments: Moment[]; detours: Moment[]; origin: string; start: number; end: number; segment?: string }
@@ -9,10 +12,6 @@ export function safeOrigin(raw: string): string | undefined {
         u.pathname === '/' && !u.search && !u.hash) return u.origin;
   } catch { return undefined; }
   return undefined;
-}
-export function dayKey(ts: number): string {
-  const d = new Date(ts);
-  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
 }
 export function hostnameOf(origin: string): string {
   try { return new URL(origin).hostname.replace(/^www\./u, ''); } catch { return origin; }

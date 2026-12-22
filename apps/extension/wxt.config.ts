@@ -23,6 +23,9 @@ export default defineConfig({
       },
     },
   })],
+  // Extension pages run on evergreen browsers with native modulepreload, so
+  // the Vite preload polyfill chunk is dead weight in the popup budget.
+  build: { modulePreload: false },
   // Module workers (the vault client spawns {type:'module'} workers) so the
   // lazy mediabunny load inside reel-redact can code-split.
   worker: { format: 'es' } }),

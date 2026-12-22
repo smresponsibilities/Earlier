@@ -1,4 +1,1109 @@
 {
-  "extName": { "message": "Earlier" },
-  "extDesc": { "message": "A local visual timeline for screenshots you choose to save." }
+  "extName": {
+    "message": "Earlier"
+  },
+  "extDesc": {
+    "message": "A local visual timeline for screenshots you choose to save."
+  },
+  "popup_eyebrow": {
+    "message": "LOCAL CONTACT SHEET"
+  },
+  "popup_title": {
+    "message": "Earlier"
+  },
+  "popup_open_overview": {
+    "message": "Overview"
+  },
+  "popup_open_overview_aria": {
+    "message": "Open Earlier overview"
+  },
+  "popup_checking_tab": {
+    "message": "Checking the active tab…"
+  },
+  "popup_checking_settings": {
+    "message": "Checking capture settings…"
+  },
+  "popup_controls_aria": {
+    "message": "Capture controls"
+  },
+  "popup_recovery_summary": {
+    "message": "Recovery shelf & imports"
+  },
+  "popup_session_section_aria": {
+    "message": "Optional tab session"
+  },
+  "popup_switch_to_web": {
+    "message": "Switch to a web tab to save"
+  },
+  "popup_error_settings": {
+    "message": "Could not update local capture settings."
+  },
+  "popup_paused_until": {
+    "message": "Screenshot saving paused until $1"
+  },
+  "popup_status_excluded": {
+    "message": "Excluded site"
+  },
+  "popup_status_ready": {
+    "message": "Ready for manual saves"
+  },
+  "popup_status_restricted": {
+    "message": "Protected page (cannot save)"
+  },
+  "popup_status_unavailable": {
+    "message": "No eligible web tab"
+  },
+  "popup_pause_15": {
+    "message": "Pause 15 min"
+  },
+  "popup_pause_60": {
+    "message": "Pause 1 hour"
+  },
+  "popup_pause_today": {
+    "message": "Pause today"
+  },
+  "popup_resume": {
+    "message": "Resume manual saving"
+  },
+  "popup_exclude_site": {
+    "message": "Exclude this site"
+  },
+  "popup_indexing_label": {
+    "message": "Index visible page text & scroll position"
+  },
+  "popup_summaries_label": {
+    "message": "Summarize saved segments on this device"
+  },
+  "popup_forget_15": {
+    "message": "Forget 15m"
+  },
+  "popup_error_read": {
+    "message": "Could not read local capture settings."
+  },
+  "popup_manual_aria": {
+    "message": "Manual screenshot"
+  },
+  "popup_capture_kicker": {
+    "message": "01 / CAPTURE"
+  },
+  "popup_save_current": {
+    "message": "Save current tab"
+  },
+  "popup_manual_desc": {
+    "message": "Manual Save takes one screenshot of the visible tab and stores it on this device."
+  },
+  "popup_save_anyway": {
+    "message": "Save anyway"
+  },
+  "popup_open_saved": {
+    "message": "Open in Overview →"
+  },
+  "popup_preview_aria": {
+    "message": "Screenshot just saved locally"
+  },
+  "popup_checking_visible": {
+    "message": "Checking the visible tab…"
+  },
+  "popup_fail_tab": {
+    "message": "Could not check whether this tab can be saved. Reopen Earlier on the tab and try again."
+  },
+  "popup_fail_capture": {
+    "message": "The browser did not return a screenshot. Reopen Earlier from the toolbar and try again."
+  },
+  "popup_fail_encode": {
+    "message": "Earlier could not prepare the screenshot. Nothing was saved."
+  },
+  "popup_fail_storage": {
+    "message": "Earlier could not save the screenshot to local storage."
+  },
+  "popup_saved": {
+    "message": "Screenshot saved in this browser."
+  },
+  "popup_rate_limited": {
+    "message": "Wait a moment before saving another screenshot."
+  },
+  "popup_unsupported": {
+    "message": "This browser does not support the controls required for manual screenshots."
+  },
+  "popup_no_tab": {
+    "message": "No eligible tab was found. Keep a normal web page focused and reopen Earlier from the toolbar."
+  },
+  "popup_blocked": {
+    "message": "Screenshot was not saved. Reopen on a permitted tab and try again."
+  },
+  "popup_invalidated": {
+    "message": "The tab or capture permission changed. Reopen Earlier and try again."
+  },
+  "popup_busy": {
+    "message": "Earlier could not start this save. Reopen it and try again."
+  },
+  "popup_duplicate": {
+    "message": "Already saved. This view hasn’t changed."
+  },
+  "popup_session_title": {
+    "message": "Bounded tab session"
+  },
+  "popup_session_desc": {
+    "message": "This tab only · up to 30 frames, at least 5 seconds apart · stops on switch, navigation or blur · local only, no audio."
+  },
+  "popup_session_start": {
+    "message": "Start 10-minute tab session"
+  },
+  "popup_session_grant": {
+    "message": "Allow tab capture"
+  },
+  "popup_session_stop": {
+    "message": "Stop session now"
+  },
+  "popup_session_revoke": {
+    "message": "Revoke tab capture permission"
+  },
+  "popup_session_no_tab": {
+    "message": "No eligible active tab."
+  },
+  "popup_session_stopping": {
+    "message": "Stopping session…"
+  },
+  "popup_session_recording": {
+    "message": "Recording this tab · $1 / 30 frames · $2 left"
+  },
+  "popup_session_starting": {
+    "message": "Starting session…"
+  },
+  "popup_session_unverified": {
+    "message": "Could not verify session status."
+  },
+  "popup_session_grant_hint": {
+    "message": "Allow tab capture, then open the page in a new tab and choose Start in Earlier. Nothing records until you start."
+  },
+  "popup_session_off": {
+    "message": "Session off"
+  },
+  "popup_session_fresh_grant": {
+    "message": "The browser needs a fresh tab grant. Open the page in a new tab, then reopen Earlier and choose Start."
+  },
+  "popup_session_recording_a11y": {
+    "message": "Recording this tab."
+  },
+  "popup_session_granted": {
+    "message": "Permission granted. Open the page in a new tab, reopen Earlier, then choose Start."
+  },
+  "popup_session_denied": {
+    "message": "Permission not granted. Session remains off."
+  },
+  "popup_session_tab_changed": {
+    "message": "Tab changed. Reopen Earlier on that tab to start."
+  },
+  "popup_session_no_proof": {
+    "message": "Could not verify the action popup. Reopen Earlier to retry."
+  },
+  "popup_session_failed": {
+    "message": "Could not verify the session. Use Stop session now."
+  },
+  "popup_recovery_aria": {
+    "message": "Local recovery and deletion"
+  },
+  "popup_recovery_title": {
+    "message": "Saved sites and screenshots"
+  },
+  "popup_recovery_note": {
+    "message": "Recovery saves site origins only. Screenshot deletion does not erase imported visits or saved sites."
+  },
+  "popup_strip_label": {
+    "message": "Saved screenshot"
+  },
+  "popup_strip_canvas_aria": {
+    "message": "Locally saved screenshot"
+  },
+  "popup_strip_gone": {
+    "message": "Screenshot is no longer available."
+  },
+  "popup_strip_showing": {
+    "message": "Showing $1 of $2 recent saves."
+  },
+  "popup_strip_error": {
+    "message": "Screenshot preview unavailable."
+  },
+  "popup_import_aria": {
+    "message": "Choose site export"
+  },
+  "popup_format_aria": {
+    "message": "Export format"
+  },
+  "popup_import_onetab": {
+    "message": "OneTab text"
+  },
+  "popup_import_session_json": {
+    "message": "Session Buddy JSON"
+  },
+  "popup_import_session_csv": {
+    "message": "Session Buddy CSV"
+  },
+  "popup_import_toby": {
+    "message": "Toby JSON"
+  },
+  "popup_shelf_empty": {
+    "message": "No pinned recovery sites."
+  },
+  "popup_err_no_site": {
+    "message": "Open a normal web tab and click the extension toolbar button first"
+  },
+  "popup_err_site_removed": {
+    "message": "Active site changed; nothing removed."
+  },
+  "popup_err_site_preview": {
+    "message": "Active site changed; preview again."
+  },
+  "popup_err_file_size": {
+    "message": "Choose a file of at most 256 KiB."
+  },
+  "popup_err_no_sites": {
+    "message": "No supported sites found."
+  },
+  "popup_err_shelf_full": {
+    "message": "Recovery shelf is full (100 sites). Clear it before importing more."
+  },
+  "popup_confirm": {
+    "message": "Confirm previewed action"
+  },
+  "popup_cancel_preview": {
+    "message": "Cancel preview"
+  },
+  "popup_preview_clear": {
+    "message": "Preview recovery shelf clear"
+  },
+  "popup_confirm_clear": {
+    "message": "Clear all pinned recovery sites? Screenshots are not affected."
+  },
+  "popup_show_saves": {
+    "message": "Show active site screenshots"
+  },
+  "popup_strip_opening": {
+    "message": "Opening local screenshot…"
+  },
+  "popup_strip_none": {
+    "message": "No saves for this site among the latest 500."
+  },
+  "popup_preview_pin": {
+    "message": "Preview active site backup"
+  },
+  "popup_confirm_pin": {
+    "message": "Pin $1 to local recovery? No tabs will close."
+  },
+  "popup_preview_forget": {
+    "message": "Preview screenshot forget"
+  },
+  "popup_confirm_forget": {
+    "message": "Remove screenshots saved in the last 15 minutes? This cannot be undone."
+  },
+  "popup_preview_wipe": {
+    "message": "Preview active domain wipe"
+  },
+  "popup_confirm_wipe": {
+    "message": "Remove all saved screenshots for $1? This cannot be undone."
+  },
+  "popup_preview_import": {
+    "message": "Preview selected export"
+  },
+  "popup_confirm_import": {
+    "message": "Pin $1 site origins? $2 malformed, repeated or excess entries skipped. No tabs will open."
+  },
+  "popup_done_pin": {
+    "message": "Pinned recovery sites were saved and verified. No tabs were closed."
+  },
+  "popup_done_clear": {
+    "message": "Pinned recovery sites cleared."
+  },
+  "popup_done_delete": {
+    "message": "$1 screenshots removed from Earlier."
+  },
+  "popup_err_generic": {
+    "message": "Could not complete local action."
+  },
+  "popup_err_read": {
+    "message": "Could not read local recovery sites."
+  },
+  "popup_err_lock": {
+    "message": "Exclusive local settings lock unavailable"
+  },
+  "popup_err_readback": {
+    "message": "Recovery readback did not match"
+  },
+  "popup_err_clear_verify": {
+    "message": "Recovery shelf clear did not verify"
+  },
+  "popup_restore_sites": {
+    "message": "Restore saved sites in a new window"
+  },
+  "popup_confirm_restore": {
+    "message": "Open $1 saved site origins in a new window?"
+  },
+  "popup_done_restore": {
+    "message": "Opened $1 saved sites in a new window."
+  },
+  "popup_status_restore_failed": {
+    "message": "Could not restore the saved sites."
+  },
+  "popup_sweep_preview": {
+    "message": "Preview tab sweep"
+  },
+  "popup_sweep_list_aria": {
+    "message": "Tabs in this window"
+  },
+  "popup_sweep_tab_unknown": {
+    "message": "Unidentified tab (no readable site origin)"
+  },
+  "popup_sweep_tab_pinned": {
+    "message": "pinned — kept open"
+  },
+  "popup_confirm_sweep": {
+    "message": "Save $1 site origins to the recovery shelf, then close $2 tab(s)? Pinned, unidentified and active tabs stay open. This cannot be undone."
+  },
+  "popup_done_sweep": {
+    "message": "Saved $1 site origins and closed $2 tab(s); $3 could not be closed."
+  },
+  "popup_err_sweep_verify": {
+    "message": "Sweep stopped: the recovery record did not verify. No tabs were closed."
+  },
+  "popup_err_sweep": {
+    "message": "Could not sweep this window. No tabs were closed."
+  },
+  "welcome_eyebrow": {
+    "message": "FIELD GUIDE / VOL. 01"
+  },
+  "welcome_your_timeline": {
+    "message": "Your timeline"
+  },
+  "welcome_open_overview": {
+    "message": "Open full overview"
+  },
+  "welcome_record_note": {
+    "message": "Screenshots are off. Only the history metadata you chose to import appears here."
+  },
+  "welcome_page_one": {
+    "message": "page"
+  },
+  "welcome_page_other": {
+    "message": "pages"
+  },
+  "welcome_no_history": {
+    "message": "No imported history."
+  },
+  "welcome_delete_history": {
+    "message": "Delete imported history"
+  },
+  "welcome_opening": {
+    "message": "Opening Earlier…"
+  },
+  "welcome_nav_aria": {
+    "message": "Getting started"
+  },
+  "welcome_step_1": {
+    "message": "Preview"
+  },
+  "welcome_step_2": {
+    "message": "History"
+  },
+  "welcome_step_3": {
+    "message": "Privacy"
+  },
+  "welcome_step_4": {
+    "message": "Launch"
+  },
+  "welcome_step_of": {
+    "message": "Step $1 of 4"
+  },
+  "welcome_h1_preview": {
+    "message": "Find the moment you remember."
+  },
+  "welcome_preview_desc": {
+    "message": "Try the sample timeline. These twelve frames are illustrations, not your browser history."
+  },
+  "welcome_sample_aria": {
+    "message": "Illustrated sample timeline frame $1 of 12"
+  },
+  "welcome_ribbon_aria": {
+    "message": "Sample work blocks"
+  },
+  "welcome_sample_frame": {
+    "message": "Sample frame $1 of 12"
+  },
+  "welcome_next": {
+    "message": "Next"
+  },
+  "welcome_h1_history": {
+    "message": "Bring in recent pages (optional)."
+  },
+  "welcome_history_desc": {
+    "message": "Preview the last seven days. Earlier keeps eligible site origins and times on this device, not page contents or screenshots."
+  },
+  "welcome_on_device": {
+    "message": "On this device"
+  },
+  "welcome_device_desc": {
+    "message": "Site origins and visit times, up to seven days."
+  },
+  "welcome_never": {
+    "message": "Never imported"
+  },
+  "welcome_never_desc": {
+    "message": "Full URLs, queries, screenshots, page titles and contents."
+  },
+  "welcome_allow_history": {
+    "message": "Allow history and preview"
+  },
+  "welcome_preview_aria": {
+    "message": "Seven-day preview"
+  },
+  "welcome_no_recent": {
+    "message": "No eligible recent pages."
+  },
+  "welcome_use_import": {
+    "message": "Use this import"
+  },
+  "welcome_skip_import": {
+    "message": "Skip import"
+  },
+  "welcome_continue_without": {
+    "message": "Continue without importing"
+  },
+  "welcome_back": {
+    "message": "Back"
+  },
+  "welcome_h1_privacy": {
+    "message": "Choose what stays out."
+  },
+  "welcome_local_only": {
+    "message": "Local only"
+  },
+  "welcome_local_desc": {
+    "message": "Tab → local storage. No upload or remote processing."
+  },
+  "welcome_protected": {
+    "message": "Protected contexts"
+  },
+  "welcome_chip_incognito": {
+    "message": "Incognito"
+  },
+  "welcome_chip_routes": {
+    "message": "Known login & checkout routes"
+  },
+  "welcome_control": {
+    "message": "You’re in control"
+  },
+  "welcome_control_desc": {
+    "message": "Keep or prune by age. Screenshots are off by default."
+  },
+  "welcome_exclude_label": {
+    "message": "Exclude a site"
+  },
+  "welcome_placeholder_domain": {
+    "message": "example.org"
+  },
+  "welcome_add": {
+    "message": "Add"
+  },
+  "welcome_remove": {
+    "message": "Remove $1"
+  },
+  "welcome_retention_title": {
+    "message": "Retention for imported visits and screenshot pruning"
+  },
+  "welcome_retention_desc": {
+    "message": "Imported visits are shown within this period. Screenshots are only pruned when you confirm in Overview."
+  },
+  "welcome_days": {
+    "message": "$1 days"
+  },
+  "welcome_tier2_title": {
+    "message": "Continuous auto-capture (Tier 2) — stays off unless you turn it on"
+  },
+  "welcome_tier2_desc_a": {
+    "message": "When enabled, Tier 2 records the"
+  },
+  "welcome_tier2_desc_b": {
+    "message": "while you browse. It pauses when you go idle or the device locks, and never captures incognito or private windows, browser stores, known login, checkout or banking routes, or the sites you excluded above."
+  },
+  "welcome_cadence_aria": {
+    "message": "Auto-capture sampling cadence"
+  },
+  "welcome_cadence_5": {
+    "message": "5 seconds"
+  },
+  "welcome_cadence_10": {
+    "message": "10 seconds"
+  },
+  "welcome_cadence_30": {
+    "message": "30 seconds"
+  },
+  "welcome_allowlist_only": {
+    "message": "Allowlist-only: capture only sites you add below (an empty allowlist captures nothing)"
+  },
+  "welcome_allow_site": {
+    "message": "Allow a site"
+  },
+  "welcome_placeholder_work": {
+    "message": "work.example.org"
+  },
+  "welcome_add_site": {
+    "message": "Add site"
+  },
+  "welcome_pause_intro": {
+    "message": "Pausing stops every automatic capture; Manual Save keeps working:"
+  },
+  "welcome_pause_aria": {
+    "message": "Auto-capture pause"
+  },
+  "welcome_pause_15": {
+    "message": "Pause 15 min"
+  },
+  "welcome_pause_60": {
+    "message": "Pause 1 hour"
+  },
+  "welcome_pause_today": {
+    "message": "Pause today"
+  },
+  "welcome_resume": {
+    "message": "Resume"
+  },
+  "welcome_revoke_note": {
+    "message": "To revoke site access permanently, remove it on this browser’s extension permissions page. Earlier turns Tier 2 off the moment access disappears, clears its schedules and resets its badge."
+  },
+  "welcome_disable": {
+    "message": "Turn off auto-capture"
+  },
+  "welcome_enable": {
+    "message": "Enable auto-capture and grant site access…"
+  },
+  "welcome_enable_note": {
+    "message": "This opens the browser’s site-access prompt for all websites. Declining keeps everything off."
+  },
+  "welcome_wipe": {
+    "message": "Delete all saved screenshots"
+  },
+  "welcome_wipe_note": {
+    "message": "Removes every capture from this device, including pinned ones, together with their searchable text. Imported visits and settings stay."
+  },
+  "welcome_h1_launch": {
+    "message": "Pin Earlier so it’s easy to find."
+  },
+  "welcome_pin_firefox": {
+    "message": "Open the Extensions menu and pin Earlier to your toolbar."
+  },
+  "welcome_pin_chromium": {
+    "message": "Open the puzzle-piece menu and click the pin beside Earlier."
+  },
+  "welcome_start_note": {
+    "message": "Start opens your timeline and saves these settings. It does not start taking screenshots."
+  },
+  "welcome_start": {
+    "message": "Start Visual Timeline"
+  },
+  "welcome_chapter_1": {
+    "message": "Code review"
+  },
+  "welcome_chapter_2": {
+    "message": "System map"
+  },
+  "welcome_chapter_3": {
+    "message": "Editorial notes"
+  },
+  "welcome_chapter_4": {
+    "message": "Route plan"
+  },
+  "welcome_err_load": {
+    "message": "Saved setup could not be loaded."
+  },
+  "welcome_checking": {
+    "message": "Checking permission…"
+  },
+  "welcome_denied": {
+    "message": "History access was declined. You can continue without it."
+  },
+  "welcome_preview_ready": {
+    "message": "Preview ready. Nothing has been saved."
+  },
+  "welcome_err_preview": {
+    "message": "History preview is unavailable. You can continue without it."
+  },
+  "welcome_err_domain": {
+    "message": "Enter a domain such as example.org or *.example.org."
+  },
+  "welcome_err_work_domain": {
+    "message": "Enter a domain such as work.example.org or *.work.example.org."
+  },
+  "welcome_opening_prompt": {
+    "message": "Opening the browser site-access prompt…"
+  },
+  "welcome_tier2_on": {
+    "message": "Tier 2 auto-capture is on for this browser. It records only eligible, focused, non-private tabs."
+  },
+  "welcome_tier2_declined": {
+    "message": "Site access was declined. Auto-capture stays off."
+  },
+  "welcome_err_request": {
+    "message": "Could not finish the request. Reopen this panel and try again."
+  },
+  "welcome_tier2_off": {
+    "message": "Tier 2 is off. Nothing records until you enable it again."
+  },
+  "welcome_err_disable": {
+    "message": "Could not turn Tier 2 off. Reopen this panel and try again."
+  },
+  "welcome_resumed": {
+    "message": "Auto-capture resumed."
+  },
+  "welcome_paused": {
+    "message": "Auto-capture paused. Manual Save still works while paused."
+  },
+  "welcome_err_pause": {
+    "message": "Could not update the pause setting."
+  },
+  "welcome_wipe_confirm": {
+    "message": "Delete every saved screenshot from this device, including pinned ones? This cannot be undone. Imported visits and settings stay."
+  },
+  "welcome_wiped": {
+    "message": "All saved screenshots and their searchable text were deleted from this device."
+  },
+  "welcome_err_wipe": {
+    "message": "Could not finish the wipe. Reopen this panel and try again."
+  },
+  "welcome_err_save": {
+    "message": "Setup was not saved. Try again."
+  },
+  "welcome_err_clear": {
+    "message": "Could not clear saved history. Try again."
+  },
+  "overview_kicker": {
+    "message": "EARLIER / LOCAL BROWSER HISTORY"
+  },
+  "overview_title": {
+    "message": "Overview"
+  },
+  "overview_on_device": {
+    "message": "On this device"
+  },
+  "overview_intro": {
+    "message": "Review saved captures and imported visits. Earlier keeps the site origin, not the exact page."
+  },
+  "overview_backup_summary": {
+    "message": "Storage & Backup"
+  },
+  "overview_btn_prune": {
+    "message": "Prune local screenshots"
+  },
+  "overview_backup_title": {
+    "message": "Metadata backup"
+  },
+  "overview_backup_desc": {
+    "message": "Export site exclusions, your screenshot labels and pins. The file may contain private labels or excluded site names, but no screenshots or browsing history. Labels and pins only restore when the corresponding captures already exist."
+  },
+  "overview_btn_export_backup": {
+    "message": "Export metadata backup"
+  },
+  "overview_import_label": {
+    "message": "Import metadata backup"
+  },
+  "overview_health_summary": {
+    "message": "Storage Health & Diagnostics"
+  },
+  "overview_health_usage": {
+    "message": "$1 MiB used of $2 MiB."
+  },
+  "overview_health_counts": {
+    "message": "$1 reel-backed and $2 raw screenshot frame(s) across $3 compacted segment(s)"
+  },
+  "overview_health_best_effort": {
+    "message": ". Storage is best-effort"
+  },
+  "overview_health_maint": {
+    "message": "Last vault maintenance $1 — $2 missing payload(s)."
+  },
+  "overview_health_maint_stale": {
+    "message": " (stale)"
+  },
+  "overview_health_no_maint": {
+    "message": "Vault maintenance has not run yet."
+  },
+  "overview_pref_autoprune": {
+    "message": "Prune old screenshots automatically (uses the retention setting)"
+  },
+  "overview_pref_reclaim": {
+    "message": "Compact closed segments and reclaim raw screenshots"
+  },
+  "overview_btn_refresh_health": {
+    "message": "Refresh storage health"
+  },
+  "overview_btn_persist": {
+    "message": "Request persistent storage"
+  },
+  "overview_btn_repair": {
+    "message": "Verify & repair vault"
+  },
+  "overview_alert_missing": {
+    "message": "Some saved screenshot files are missing. Earlier has not removed any saved segments."
+  },
+  "overview_opening": {
+    "message": "Opening local storage…"
+  },
+  "overview_empty": {
+    "message": "No saved moments yet."
+  },
+  "overview_open_setup": {
+    "message": "Open setup"
+  },
+  "overview_day": {
+    "message": "Day"
+  },
+  "overview_timeline": {
+    "message": "Timeline"
+  },
+  "overview_organized": {
+    "message": "Organized"
+  },
+  "overview_filter_label": {
+    "message": "Filter by site or label"
+  },
+  "overview_pinned": {
+    "message": "Pinned"
+  },
+  "overview_theater": {
+    "message": "Theater"
+  },
+  "overview_btn_standup": {
+    "message": "Copy Standup Markdown"
+  },
+  "overview_hidden_count": {
+    "message": "Hidden domains ($1)"
+  },
+  "overview_show_domain": {
+    "message": "Show $1"
+  },
+  "overview_ribbon_aria": {
+    "message": "Day ribbon"
+  },
+  "overview_ribbon_item": {
+    "message": "$1 · $2"
+  },
+  "overview_keyboard_guide": {
+    "message": "← / → Step · Home / End Jump · Space Play · Alt + / Search · Alt + P Pin (in segment details)"
+  },
+  "overview_clock_0": {
+    "message": "00:00"
+  },
+  "overview_clock_12": {
+    "message": "12:00"
+  },
+  "overview_clock_24": {
+    "message": "24:00"
+  },
+  "overview_search_title": {
+    "message": "Search results"
+  },
+  "overview_searching": {
+    "message": "Searching saved moments…"
+  },
+  "overview_no_matches": {
+    "message": "No matching moments."
+  },
+  "overview_imported_visit_suffix": {
+    "message": " · Imported visit"
+  },
+  "overview_show_more": {
+    "message": "Show more"
+  },
+  "overview_no_segments": {
+    "message": "No matching segments."
+  },
+  "overview_pinned_suffix": {
+    "message": " · Pinned"
+  },
+  "overview_moment_count_one": {
+    "message": "$1 moment"
+  },
+  "overview_moment_count_other": {
+    "message": "$1 moments"
+  },
+  "overview_detours_one": {
+    "message": "+$1 detour: $2"
+  },
+  "overview_detours_other": {
+    "message": "+$1 detours: $2"
+  },
+  "overview_kicker_segment": {
+    "message": "SAVED SEGMENT"
+  },
+  "overview_idle_gap_label": {
+    "message": "Idle gap"
+  },
+  "overview_speed": {
+    "message": "Speed"
+  },
+  "overview_speed_x": {
+    "message": "$1x"
+  },
+  "overview_jump_back": {
+    "message": "Jump back"
+  },
+  "overview_exit_theater": {
+    "message": "Exit theater"
+  },
+  "overview_moment": {
+    "message": "Moment"
+  },
+  "overview_play": {
+    "message": "Play saved moments"
+  },
+  "overview_pause": {
+    "message": "Pause playback"
+  },
+  "overview_mps": {
+    "message": "Moments per second"
+  },
+  "overview_label": {
+    "message": "Label"
+  },
+  "overview_rename": {
+    "message": "Rename"
+  },
+  "overview_unpin": {
+    "message": "Unpin segment"
+  },
+  "overview_pin": {
+    "message": "Pin segment"
+  },
+  "overview_split": {
+    "message": "Split at selected moment"
+  },
+  "overview_merge": {
+    "message": "Merge with next"
+  },
+  "overview_delete_selected": {
+    "message": "Delete selected screenshot"
+  },
+  "overview_export_reel": {
+    "message": "Export segment reel (.webm)"
+  },
+  "overview_cancel_reel": {
+    "message": "Cancel reel export"
+  },
+  "overview_reel_note": {
+    "message": "Exported video is a separate copy on disk. Deleting captures in Earlier does not delete that copy."
+  },
+  "overview_open_site": {
+    "message": "Open saved site"
+  },
+  "overview_hide": {
+    "message": "Hide $1"
+  },
+  "overview_jump_back_moment": {
+    "message": "Jump back to moment"
+  },
+  "overview_restore": {
+    "message": "Restore saved sites in a new window"
+  },
+  "overview_kicker_empty": {
+    "message": "LOCAL VIEWER"
+  },
+  "overview_select_hint": {
+    "message": "Select a segment to inspect its saved moments."
+  },
+  "overview_canvas_aria": {
+    "message": "Local screenshot"
+  },
+  "overview_details_aria": {
+    "message": "Segment details"
+  },
+  "overview_status_reel_preparing": {
+    "message": "Preparing WebM locally…"
+  },
+  "overview_status_reel_done": {
+    "message": "WebM handed to the browser to save."
+  },
+  "overview_status_reel_canceled": {
+    "message": "Export canceled."
+  },
+  "overview_status_reel_failed": {
+    "message": "Could not export this segment as verified WebM. Saved screenshots were not changed."
+  },
+  "overview_status_backup_done": {
+    "message": "Metadata backup prepared."
+  },
+  "overview_status_backup_failed": {
+    "message": "Could not export metadata. Only exact site exclusions are supported, and backups are limited to 10 MiB."
+  },
+  "overview_confirm_import": {
+    "message": "Add site exclusions, apply labels that match saved screenshots, and pin matches? Existing screenshots and history are not imported."
+  },
+  "overview_status_import_partial": {
+    "message": "Added $1 exclusions. Capture labels and pins were not applied; you can retry safely."
+  },
+  "overview_status_import_done": {
+    "message": "Imported metadata: $1 exclusions added, $2 labels and $3 pins matched, $4 unmatched."
+  },
+  "overview_status_import_failed": {
+    "message": "Could not import metadata. Check that the file is an Earlier v1 JSON backup no larger than 10 MiB."
+  },
+  "overview_status_no_retention": {
+    "message": "Choose a retention period in setup before pruning screenshots."
+  },
+  "overview_confirm_prune": {
+    "message": "Permanently remove up to five oldest unpinned screenshot segments? This removes captures older than $1 days or trims unpinned captures when screenshot storage exceeds 512 MiB. Imported visits are not changed."
+  },
+  "overview_status_prune_invalid": {
+    "message": "Screenshot storage metadata is invalid. No saved segments were pruned."
+  },
+  "overview_status_prune_missing": {
+    "message": "Some capture files are missing. No saved segments were pruned."
+  },
+  "overview_status_pruned": {
+    "message": "Screenshot segments pruned: $1."
+  },
+  "overview_status_prune_failed": {
+    "message": "Storage maintenance did not finish. Refresh before checking what remains."
+  },
+  "overview_status_standup_copied": {
+    "message": "Standup Markdown copied."
+  },
+  "overview_status_clipboard": {
+    "message": "Could not access the clipboard. Copy is unavailable in this context."
+  },
+  "overview_status_hidden": {
+    "message": "$1 hidden from Overview. Captures stay stored."
+  },
+  "overview_status_hidden_failed": {
+    "message": "Could not update the hidden domains."
+  },
+  "overview_status_unhidden": {
+    "message": "$1 is visible in Overview again."
+  },
+  "overview_status_health_failed": {
+    "message": "Could not read storage health."
+  },
+  "overview_status_repaired": {
+    "message": "Vault repair finished: $1 generation(s) pruned, $2 missing payload(s)."
+  },
+  "overview_status_bytes_invalid": {
+    "message": " Byte accounting is invalid."
+  },
+  "overview_status_repair_failed": {
+    "message": "Vault repair did not finish. Try again later."
+  },
+  "overview_status_persist_granted": {
+    "message": "Storage persistence granted."
+  },
+  "overview_status_persist_declined": {
+    "message": "The browser declined persistence for now."
+  },
+  "overview_status_persist_failed": {
+    "message": "Could not request storage persistence."
+  },
+  "overview_status_autoprune_on": {
+    "message": "Automatic pruning is on."
+  },
+  "overview_status_autoprune_off": {
+    "message": "Automatic pruning is off."
+  },
+  "overview_status_reclaim_on": {
+    "message": "Raw screenshots will be reclaimed after verified compaction."
+  },
+  "overview_status_reclaim_off": {
+    "message": "Raw screenshots are kept."
+  },
+  "overview_status_pref_failed": {
+    "message": "Could not update the storage preference."
+  },
+  "overview_loading_image": {
+    "message": "Loading saved image…"
+  },
+  "overview_no_screenshot": {
+    "message": "No screenshot for this moment."
+  },
+  "overview_image_unavailable": {
+    "message": "Saved image unavailable."
+  },
+  "overview_status_split": {
+    "message": "Split the overview segment."
+  },
+  "overview_status_merged": {
+    "message": "Merged the overview segments."
+  },
+  "overview_status_regroup_failed": {
+    "message": "Could not update the overview segments."
+  },
+  "overview_confirm_delete": {
+    "message": "Permanently delete this saved screenshot? This does not change your browser history."
+  },
+  "overview_status_deleted": {
+    "message": "Saved screenshot deleted."
+  },
+  "overview_status_deleted_no_check": {
+    "message": "Saved screenshot deleted. Could not refresh the storage warning."
+  },
+  "overview_status_delete_failed": {
+    "message": "Could not delete the saved screenshot."
+  },
+  "overview_confirm_restore": {
+    "message": "Open $1 saved site origins in a new window?"
+  },
+  "overview_status_restored": {
+    "message": "Opened saved sites in a new window."
+  },
+  "overview_status_restore_failed": {
+    "message": "Could not restore the saved sites."
+  },
+  "overview_idle_gap": {
+    "message": "Idle $1m"
+  },
+  "overview_status_open_failed": {
+    "message": "Could not open local storage."
+  },
+  "overview_status_day_outside": {
+    "message": "That day is outside the kept days."
+  },
+  "overview_status_visit": {
+    "message": "Imported visit: no saved screenshot for this moment."
+  },
+  "overview_status_open_day": {
+    "message": "Open this day to inspect the moment."
+  },
+  "overview_status_jumped": {
+    "message": "Jumped back. Scroll restored within ±5%."
+  },
+  "overview_status_jump_failed": {
+    "message": "Could not jump back to this moment. Site access is required to restore scroll."
+  },
+  "overview_status_scroll_pending": {
+    "message": "The page did not finish loading, so scroll was not restored."
+  },
+  "overview_status_open_site_failed": {
+    "message": "Could not open the saved site."
+  },
+  "overview_status_saved": {
+    "message": "Overview saved."
+  },
+  "overview_status_edit_failed": {
+    "message": "Could not save the edit."
+  },
+  "overview_status_pin_failed": {
+    "message": "Could not save the vault pin."
+  },
+  "overview_summarize_btn": {
+    "message": "Summarize segment on this device"
+  },
+  "overview_summary_label": {
+    "message": "On-device summary"
+  },
+  "overview_status_summarizing": {
+    "message": "Summarizing on this device…"
+  },
+  "overview_status_summarized": {
+    "message": "On-device summary saved to the segment."
+  },
+  "overview_status_summarize_failed": {
+    "message": "Could not summarize on this device. The model may be unavailable."
+  },
+  "overview_summarizer_unavailable": {
+    "message": "On-device summarization is not available in this browser yet. The model may need to download first."
+  }
 }

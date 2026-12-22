@@ -1,5 +1,6 @@
 import { makeVaultClient } from '../../media/vault-client';
 import { DIRECTORY, openVault, readFrame, readRequest, commit, type Frame, type Segment } from '../../../../packages/storage/src/vault';
+import type { SummaryInputItem } from '../../media/summarizer';
 import { inspectReel } from '../../../../packages/storage/src/compaction-vault';
 import { browser } from 'wxt/browser';
 import { dayMs, type Retention } from '../welcome/history';
@@ -96,7 +97,10 @@ export async function load(requestedDay?: string) {
     }
     const segments = db.transaction('segments').objectStore('segments');
     const segmentRows = await Promise.all([...new Set(frames.map(f => f.segment))].map(key => readRequest<Segment | undefined>(segments.get(key))));
-    return { moments, days, day, edits: record?.edits ?? {}, hiddenDomains: Array.isArray(record?.hiddenDomains) ? record.hiddenDomains.filter((value): value is string => typeof value === 'string' && value.length > 0) : [], storagePrefs: { autoPrune: record?.autoPrune === true, reclaimRaw: record?.reclaimRaw === true }, pins: Object.fromEntries(segmentRows.flatMap(row => row ? [[row.id,row.pinned]] : [])) as Record<string, boolean> };
+    const privacy = (await browser.storage.local.get('earlier-privacy-v1'))['earlier-privacy-v1'] as { segmentSummaries?: boolean } | undefined;
+    return { moments, days, day, edits: record?.edits ?? {}, hiddenDomains: Array.isArray(record?.hiddenDomains) ? record.hiddenDomains.filter((value): value is string => typeof value === 'string' && value.length > 0) : [], storagePrefs: { autoPrune: record?.autoPrune === true, reclaimRaw: record?.reclaimRaw === true }, pins: Object.fromEntries(segmentRows.flatMap(row => row ? [[row.id,row.pinned]] : [])) as Record<string, boolean>,
+      summaries: Object.fromEntries(segmentRows.flatMap(row => row?.aiSummary ? [[row.id, row.aiSummary]] : [])) as Record<string, string>,
+      summariesOptIn: privacy?.segmentSummaries === true };
   } finally { db.close(); }
 }
 export async function saveEdit(key: string, edit: Edit) {
@@ -226,5 +230,32 @@ export async function pruneLocalCaptures(retentionDays: Retention) {
 export async function checkVaultMaintenance() {
   const vault = makeVaultClient();
   try { return await vault.request({kind:'maintenance'}) as {missingCount:number;skipped:boolean}; }
+  finally { vault.close(); }
+}
+
+// Optional on-device summaries (T-18/T-36). Reads and writes touch text
+// metadata only; the pixels stay in OPFS and the model runs in this page.
+export async function loadSegmentForSummary(segment: string): Promise<Segment | undefined> {
+  const db = await openVault();
+  try {
+    return await readRequest<Segment | undefined>(db.transaction('segments').objectStore('segments').get(segment));
+  } finally { db.close(); }
+}
+
+export async function loadSegmentText(segment: string): Promise<SummaryInputItem[]> {
+  const db = await openVault();
+  try {
+    const rows = await readRequest<Frame[]>(db.transaction('frames').objectStore('frames').index('by_segment').getAll(segment));
+    // Bounded, ordered text metadata only — never pixels or binary payloads.
+    return rows.slice(0, 20).map(row => ({
+      ...(row.title ? {title: row.title} : {}),
+      ...(row.visibleText ? {visibleText: row.visibleText} : {}),
+    }));
+  } finally { db.close(); }
+}
+
+export async function saveSegmentSummary(segment: Segment, summary: string): Promise<void> {
+  const vault = makeVaultClient();
+  try { await vault.request({kind: 'segment', segment: {...segment, aiSummary: summary}}); }
   finally { vault.close(); }
 }

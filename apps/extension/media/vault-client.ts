@@ -1,4 +1,4 @@
-import { VaultClient } from '../../../packages/storage/src/index.ts';
+import { VaultClient } from '../../../packages/storage/src/client.ts';
 import VaultWorker from '../../../packages/storage/src/vault-worker.ts?worker';
 
 export function makeVaultClient() {

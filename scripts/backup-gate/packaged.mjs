@@ -171,7 +171,18 @@ async function checkBackup(context,origin,version,executablePath){
   await p.getByText('Imported metadata: 1 exclusions added, 1 labels and 1 pins matched, 0 unmatched.',{exact:true}).waitFor();
   await p.getByRole('button',{name:/Restored label.*Pinned/}).waitFor();
   assert.equal((await storageState()).frameCount,1);
+  const card = p.getByRole('button',{name:/Restored label.*Pinned/});
+  await card.focus();
+  await p.keyboard.press('Enter');
+  const details = p.getByRole('region',{name:'Segment details'});
+  await p.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Segment details');
+  const remove = details.getByRole('button',{name:'Delete selected screenshot'});
+  await remove.focus();
+  await p.keyboard.press('Enter');
+  await p.getByRole('status').filter({hasText:'Saved screenshot deleted.'}).waitFor();
+  await p.getByText('No saved moments yet.').waitFor();
+  await p.waitForFunction(() => document.activeElement === document.querySelector('h1'));
   const receipt={status:'PASS',mode,version,build,negativePolicy:true,cancelUnchanged:true,
-    keyboardExport:true,backupRoundtrip:true,delayedMs,nativeSaveAs:false,physicalWindows:false};
+    keyboardExport:true,keyboardDeleteFocus:true,backupRoundtrip:true,delayedMs,nativeSaveAs:false,physicalWindows:false};
   console.log(JSON.stringify(receipt));
 }

@@ -88,7 +88,11 @@ async function prepare(){
   const manifest=JSON.parse(await readFile(path,'utf8'));
   assert.deepEqual((manifest.permissions??[]).sort(),['activeTab','offscreen','storage']);
   assert(manifest.optional_permissions?.includes('tabCapture')&&!(manifest.permissions??[]).includes('tabCapture'));
-  for(const name of ['host_permissions','optional_host_permissions','content_scripts','externally_connectable'])
+  // Tier 2 (T-31) declares optional host origins; they are only ever held
+  // behind an explicit runtime request, so the declaration is pinned here
+  // while mandatory scope-wide access stays banned.
+  assert.deepEqual((manifest.optional_host_permissions??[]).sort(),['http://*/*','https://*/*']);
+  for(const name of ['host_permissions','content_scripts','externally_connectable'])
     assert(!(manifest[name]?.length??Boolean(manifest[name])),'scope-not-local-'+name);
   assert.match(manifest.content_security_policy?.extension_pages??'',/connect-src 'none'/);
   assert.equal(manifest.action.default_popup,'popup.html');assert(!manifest.commands?._execute_action);

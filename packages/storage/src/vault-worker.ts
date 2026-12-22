@@ -1,6 +1,6 @@
 import { commit, DIRECTORY, readRequest, recentDayKeys, vaultConnectionCache } from './vault.ts';
 import { currentCompactionFiles, invalidateCompactions, reconcileCompactionFiles, unlinkCompactionFiles } from './compaction-vault.ts';
-import { compactBefore, loadMonth, prepareDeltaCompactions, saveBase, SEARCH_STORES } from './search-storage.ts';
+import { compactBefore, loadMonth, prepareDeltaCompactions, saveBase, searchVault, SEARCH_STORES } from './search-storage.ts';
 import type { Change } from './search-storage.ts';
 import { RETENTION_BYTE_TARGET, RETENTION_INTERVAL_MS, selectRetentionBatch } from './maintenance.ts';
 import type { Draft, Frame, Segment } from './vault.ts';
@@ -15,6 +15,7 @@ type Input =
   | { kind: 'segment'; segment: Segment }
   | { kind: 'delete'; segment: string }
   | { kind: 'deleteFrames'; ids: string[] }
+  | { kind: 'search'; query: string; limit?: number }
   | { kind: 'repair' }
   | { kind: 'maintenance'; retentionDays?: number }
   | { kind: 'estimate' }
@@ -253,6 +254,18 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
       const rows = await Promise.all(ids.map(id => readRequest<Frame | undefined>(store.get(id))));
       const frames = rows.filter((row): row is Frame => row !== undefined);
       return purge(db, dir, frames);
+    }
+    case 'search': {
+      if (typeof input.query !== 'string' || input.query.length > 512) throw new Error('Invalid search query');
+      const hits = await searchVault(db, input.query, input.limit);
+      const store = db.transaction('frames').objectStore('frames');
+      const rows = await Promise.all(hits.map(hit => readRequest<Frame | undefined>(store.get(hit.id))));
+      // The frames store is the authority on what still exists; join it so
+      // results carry the timestamp and origin of a durable capture.
+      return hits.flatMap((hit, index) => {
+        const row = rows[index];
+        return row ? [{ id: hit.id, day: hit.day, ts: row.ts, score: hit.score, snippet: hit.snippet, url: row.url, title: hit.title }] : [];
+      });
     }
     case 'forget': {
       if (!DAY.test(input.day) || !Number.isFinite(input.after) || !Number.isFinite(input.before) || input.after > input.before) throw new Error('Invalid forget range');

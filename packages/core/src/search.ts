@@ -10,7 +10,7 @@ export interface SearchFrame {
   pinned?: boolean;
   bucket?: string;
 }
-export interface SearchHit { id: string; score: number; snippet: string }
+export interface SearchHit { id: string; day: string; score: number; snippet: string; title: string }
 type Posting = Map<string, number>;
 interface StoredFrame { value: SearchFrame; length: number; terms: Posting }
 const compare = (a: string, b: string): number => a < b ? -1 : a === b ? 0 : 1;
@@ -18,6 +18,12 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH = /^\d{4}-\d{2}$/;
 
 interface Filters { domain?: string; after?: string; before?: string; pinned?: boolean; bucket?: string }
+export function queryMonthRange(query: string): { after?: string; before?: string } {
+  const { filters } = parse(query);
+  return filters.after !== undefined || filters.before !== undefined
+    ? { ...(filters.after === undefined ? {} : { after: filters.after }), ...(filters.before === undefined ? {} : { before: filters.before }) }
+    : {};
+}
 function parse(query: string): { terms: string[]; filters: Filters } {
   const filters: Filters = {};
   const text = query.replace(/(^|\s)(domain|after|before|pinned|bucket):(?:"([^"]+)"|([^\s"]+))/gi,
@@ -181,6 +187,6 @@ export class SearchIndex {
     }
     return [...scores].filter(([doc]) => matches(doc.value, filters))
       .sort(([a, sa], [b, sb]) => sb - sa || compare(b.value.day, a.value.day) || compare(a.value.id, b.value.id))
-      .slice(0, limit).map(([doc, score]) => ({ id: doc.value.id, score, snippet: snippet(doc.value, terms) }));
+      .slice(0, limit).map(([doc, score]) => ({ id: doc.value.id, day: doc.value.day, score, snippet: snippet(doc.value, terms), title: doc.value.title }));
   }
 }

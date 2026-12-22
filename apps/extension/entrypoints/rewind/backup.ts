@@ -1,8 +1,10 @@
 import { browser } from 'wxt/browser';
 import { DIRECTORY, openVault, readRequest, commit, type Frame, type Segment } from '../../../../packages/storage/src/vault';
+import { compactBefore } from '../../../../packages/storage/src/search-storage';
 import { dayKey, safeOrigin } from './model';
 import { backupId, parseBackup, readBackup, MAX_BACKUP_BYTES, type Backup } from './backup-format';
 import { exclusionHost } from '../popup/exclusion';
+import { buildSyncChanges } from './shard-sync';
 
 const privacy = 'earlier-privacy-v1';
 const overview = 'overview-edits-v1';
@@ -66,7 +68,21 @@ export async function importMetadata(file: File) {
     await navigator.locks.request(DIRECTORY, async () => {
       const db = await openVault();
       try {
-        await commit(db, ['frames','segments','settings'], tx => {
+        // Pre-read the vault under the lock: the searchable-copy deltas are
+        // computed against the same state the restore transaction applies to,
+        // then committed inside that same transaction.
+        const [rows, segmentRows, saved] = await Promise.all([
+          readRequest<Frame[]>(db.transaction('frames').objectStore('frames').getAll()),
+          readRequest<Segment[]>(db.transaction('segments').objectStore('segments').getAll()),
+          readRequest<Overview | undefined>(db.transaction('settings').objectStore('settings').get(overview)),
+        ]);
+        const titles = new Map<string, string>();
+        for (const edit of backup.labels) if (rows.some(row => row.id === edit.frameId)) titles.set(edit.frameId, edit.title);
+        const pinnedSegments = new Set(backup.pins.filter(pin => segmentRows.some(row => row.id === pin)));
+        const changes = await buildSyncChanges(db, { ids: [...titles.keys()], segments: [...pinnedSegments] },
+          { rows, segments: segmentRows, state: saved ?? {} }, { titles, pinnedSegments });
+        await compactBefore(db, changes);
+        await commit(db, ['frames','segments','settings','search_deltas'], tx => {
           const settingsStore = tx.objectStore('settings');
           const current = settingsStore.get(overview);
           const edits: Record<string,{title?: string; pinned?: boolean}> = {};
@@ -93,6 +109,7 @@ export async function importMetadata(file: File) {
           barrier.onsuccess = () => {
             if (labels) settingsStore.put({...current.result, id:overview, edits:{...current.result?.edits,...edits}});
           };
+          for (const change of changes) tx.objectStore('search_deltas').add(change);
         });
       } finally { db.close(); }
     });

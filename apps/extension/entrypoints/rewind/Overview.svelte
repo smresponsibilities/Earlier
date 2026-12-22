@@ -2,7 +2,9 @@
   import { isHistoryCleared, isPackageSender } from '../../media/sender';
   import { onMount, onDestroy, tick } from 'svelte';
   import { exportMetadata, importMetadata } from './backup';
-  import { SearchIndex } from '../../../../packages/core/src/search';
+  import { makeVaultClient } from '../../media/vault-client';
+  import { loadOnboarding } from '../welcome/state';
+  import { dayMs } from '../welcome/history';
   import { classify } from '../../../../packages/core/src/chaptering';
   import { browser } from 'wxt/browser';
   import '../../../../packages/ui/src/tokens.css';
@@ -28,7 +30,7 @@
   let selected = $state('');
   let step = $state(0);
   let ready = $state(false);
-  let requestDay: (value?: string) => void = () => {};
+  let requestDay: (value?: string) => Promise<void> = async () => {};
   let status = $state('');
   let pruning = $state(false);
   let packing = $state(false);
@@ -136,20 +138,52 @@
   const title = (b: Block) => edits[b.id]?.title || new URL(b.origin).hostname;
   const bucket = (b: Block) => classify({id: b.id, at: b.start, day, dwellMs:b.end-b.start, tabId:0, url:b.origin, title:title(b)});
   const matchingBlocks = $derived(blocks.filter(b => !pinnedOnly || isPinned(b)));
-  const search = $derived.by(() => {
-    const index = new SearchIndex();
-    for (const b of matchingBlocks) index.upsert({id:b.id, day, title:title(b), url:b.origin, pinned:isPinned(b), bucket:bucket(b)});
-    return index;
+  const shown = $derived(matchingBlocks.slice(0, count));
+  type SearchHitRow = { id: string; day: string; ts?: number; score: number; snippet: string; url: string; title: string };
+  let crossDay = $state<SearchHitRow[]>([]);
+  let searching = $state(false);
+  let searchEpoch = 0;
+  const hostnameOf = (url: string) => { try { return new URL(url).hostname; } catch { return url; } };
+  // Search runs against the persistent cross-day index in the vault worker and
+  // merges imported history visits in memory only; visits never enter shards.
+  $effect(() => {
+    const trimmed = query.trim();
+    const terms = trimmed + (pinnedOnly && trimmed ? ' pinned:true' : '');
+    if (!terms) { crossDay = []; searching = false; return; }
+    const epoch = ++searchEpoch;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        searching = true;
+        try {
+          const client = makeVaultClient();
+          let rows: SearchHitRow[];
+          try { rows = await client.request({ kind:'search', query: terms, limit: 40 }) as SearchHitRow[]; }
+          finally { client.close(); }
+          if (epoch !== searchEpoch) return;
+          try {
+            if (await browser.permissions.contains({ permissions: ['history'] })) {
+              const saved = await loadOnboarding();
+              const retention = (saved?.retentionDays ?? 14) * dayMs;
+              const now = Date.now();
+              const words = terms.toLowerCase().split(/\s+/).filter(word => word && !word.includes(':'));
+              const captured = new Set(rows.map(row => row.day + ':' + safeOrigin(row.url)));
+              for (const visit of saved?.history ?? []) {
+                if (rows.length >= 60 || !Number.isFinite(visit.ts) || visit.ts < now - retention || visit.ts > now) continue;
+                const origin = safeOrigin(visit.origin);
+                if (!origin || captured.has(dayKey(visit.ts) + ':' + origin)) continue;
+                if (!words.some(word => origin.toLowerCase().includes(word))) continue;
+                rows = [...rows, { id: 'visit:' + visit.origin + ':' + visit.ts, day: dayKey(visit.ts), ts: visit.ts,
+                  score: 0, snippet: origin, url: origin, title: hostnameOf(origin) }];
+              }
+            }
+          } catch { /* History merging is best-effort; capture results stand. */ }
+          if (epoch === searchEpoch) crossDay = rows;
+        } catch { if (epoch === searchEpoch) { crossDay = []; } }
+        finally { if (epoch === searchEpoch) searching = false; }
+      })();
+    }, 180);
+    return () => { window.clearTimeout(timer); };
   });
-  const matches = $derived.by(() => {
-    if (!query.trim()) return matchingBlocks;
-    const byId = new Map(matchingBlocks.map(b => [b.id,b]));
-    return search.search(query.trim(), {limit: matchingBlocks.length}).flatMap(h => {
-      const block = byId.get(h.id);
-      return block ? [block] : [];
-    });
-  });
-  const shown = $derived(matches.slice(0, count));
   const lanes = $derived(organized ? [...new Set(shown.map(bucket))] : ['Timeline']);
   // Keep thumbnail work bounded, even when Show more reveals the rest of the day.
   const thumbnailFrames = $derived.by(() => {
@@ -299,7 +333,7 @@
     let epoch = 0;
     requestDay = value => {
       const generation = ++epoch;
-      void load(value).then(result => {
+      const done = load(value).then(result => {
         if (!alive || generation !== epoch) return;
         moments = result.moments;
         days = result.days;
@@ -310,6 +344,7 @@
       }).catch(() => {
         if (alive && generation === epoch) { status = 'Could not open local storage.'; ready = true; }
       });
+      return done;
     };
     requestDay();
     const clearImports = () => {
@@ -360,7 +395,15 @@
     selected = b.id; step = 0;
     if (focus) void tick().then(() => detail?.focus());
   }
-  function selectDay(value: string) { stopPlayback(); cancelAnimationFrame(raf); day = value; count = 24; selected = ''; step = 0; requestDay(value); }
+  function selectDay(value: string) { stopPlayback(); cancelAnimationFrame(raf); day = value; count = 24; selected = ''; step = 0; return requestDay(value); }
+  async function jumpToResult(row: SearchHitRow) {
+    if (!days.includes(row.day)) { status = 'That day is outside the kept days.'; return; }
+    if (row.day !== day) await selectDay(row.day);
+    if (row.id.startsWith('visit:')) { status = 'Imported visit: no saved screenshot for this moment.'; return; }
+    const block = blocks.find(b => b.moments.some(m => m.frame === row.id));
+    if (block) select(block, true);
+    else status = 'Open this day to inspect the moment.';
+  }
   function scrub(event: PointerEvent, block: Block) {
     if (playback !== undefined || event.pointerType !== 'mouse' || !block.moments.some(m => m.frame)) return;
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
@@ -426,34 +469,51 @@
       <label>Filter by site or label <input type="search" bind:this={searchInput} bind:value={query} oninput={() => {count = 24;}}></label>
       <label><input type="checkbox" bind:checked={pinnedOnly}> Pinned</label>
     </div>
-    <div class="ribbon" role="group" aria-label="Day ribbon">
-      {#each blocks as b (b.id)}<button aria-label={time(b.start) + ' · ' + title(b)} aria-current={selected === b.id ? 'true' : undefined} style:left={Math.min(position(b.start), 99.6) + '%'} style:width={Math.min(width(b), 100-position(b.start)) + '%'} onclick={() => select(b, true)}></button>{/each}
-    </div>
-    <p class="keyboard-guide">← / → Step · Space Play · Alt + / Search · Alt + P Pin (in segment details)</p>
-    <p class="clock"><span>00:00</span><span>12:00</span><span>24:00</span></p>
+    {#if !query.trim()}
+      <div class="ribbon" role="group" aria-label="Day ribbon">
+        {#each blocks as b (b.id)}<button aria-label={time(b.start) + ' · ' + title(b)} aria-current={selected === b.id ? 'true' : undefined} style:left={Math.min(position(b.start), 99.6) + '%'} style:width={Math.min(width(b), 100-position(b.start)) + '%'} onclick={() => select(b, true)}></button>{/each}
+      </div>
+      <p class="keyboard-guide">← / → Step · Space Play · Alt + / Search · Alt + P Pin (in segment details)</p>
+      <p class="clock"><span>00:00</span><span>12:00</span><span>24:00</span></p>
+    {/if}
     <div class="grid">
       <div>
-        {#if !shown.length}<p>No matching segments.</p>{/if}
-        {#each lanes as lane (lane)}
-          <section><h2>{lane}</h2>
-            {#each shown.filter(b => !organized || bucket(b) === lane) as b (b.id)}
-              {@const thumbnail = thumbnailFrames.get(b.id)}
-              <button class="card" aria-pressed={selected === b.id} onclick={() => select(b, true)} onpointermove={e => scrub(e, b)}>
-                <span class="thumbnail" aria-hidden="true">
-                  <span>{monogram(b)}</span>
-                  {#if thumbnail}
-                    <canvas use:previewThumbnail={thumbnail} width="112" height="72" hidden></canvas>
-                  {/if}
-                </span>
-                <span class="card-copy">
-                  <strong>{title(b)}{isPinned(b) ? ' · Pinned' : ''}</strong>
-                  <span>{time(b.start)} · {b.moments.length} {b.moments.length === 1 ? 'moment' : 'moments'}</span>
-                </span>
+        {#if query.trim()}
+          <section aria-label="Search results">
+            <h2>Search results</h2>
+            {#if !crossDay.length}<p>{searching ? 'Searching saved moments…' : 'No matching moments.'}</p>{/if}
+            {#each crossDay.slice(0, count) as row (row.id)}
+              <button class="result" onclick={() => void jumpToResult(row)}>
+                <strong>{row.title || hostnameOf(row.url)}{row.score ? '' : ' · Imported visit'}</strong>
+                <span>{row.day}{row.ts ? ' · ' + time(row.ts) : ''} · {safeOrigin(row.url)}</span>
+                <span class="snippet">{row.snippet}</span>
               </button>
             {/each}
+            {#if crossDay.length > count}<button onclick={() => {count += 24;}}>Show more</button>{/if}
           </section>
-        {/each}
-        {#if shown.length < matches.length}<button onclick={() => {count += 24;}}>Show more</button>{/if}
+        {:else}
+          {#if !shown.length}<p>No matching segments.</p>{/if}
+          {#each lanes as lane (lane)}
+            <section><h2>{lane}</h2>
+              {#each shown.filter(b => !organized || bucket(b) === lane) as b (b.id)}
+                {@const thumbnail = thumbnailFrames.get(b.id)}
+                <button class="card" aria-pressed={selected === b.id} onclick={() => select(b, true)} onpointermove={e => scrub(e, b)}>
+                  <span class="thumbnail" aria-hidden="true">
+                    <span>{monogram(b)}</span>
+                    {#if thumbnail}
+                      <canvas use:previewThumbnail={thumbnail} width="112" height="72" hidden></canvas>
+                    {/if}
+                  </span>
+                  <span class="card-copy">
+                    <strong>{title(b)}{isPinned(b) ? ' · Pinned' : ''}</strong>
+                    <span>{time(b.start)} · {b.moments.length} {b.moments.length === 1 ? 'moment' : 'moments'}</span>
+                  </span>
+                </button>
+              {/each}
+            </section>
+          {/each}
+          {#if shown.length < matchingBlocks.length}<button onclick={() => {count += 24;}}>Show more</button>{/if}
+        {/if}
       </div>
       <section class="detail" bind:this={detail} tabindex="-1" aria-label="Segment details">
         {#if active}
@@ -531,6 +591,9 @@
   .detail-heading h2{margin:.26rem 0 0}
   .timecode{margin:0;flex-shrink:0;font:small ui-monospace,monospace}
   .card{display:grid;grid-template-columns:3.5rem minmax(0,1fr);align-items:center;gap:.62rem;text-align:start;width:100%;margin:.35rem 0}
+  .result{display:grid;gap:.15rem;text-align:start;width:100%;margin:.35rem 0}
+  .result>span{font-size:.78rem;color:var(--ink-muted);overflow-wrap:anywhere}
+  .result .snippet{color:var(--ink)}
   .card-copy{display:grid;gap:.22rem;overflow-wrap:anywhere}
   .card-copy>span{font-size:.78rem}
   .thumbnail{position:relative;width:3.5rem;height:2.25rem;display:grid;place-items:center;border-radius:.3rem;overflow:hidden;background:var(--dark);color:var(--dark-ink);font:700 .95rem ui-monospace,monospace}

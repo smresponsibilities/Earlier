@@ -206,3 +206,115 @@ test('versionchange invalidates a cached vault connection and the next request r
       .toEqual({ id:'schemaVersion', schemaVersion:1 });
   } finally { fresh?.close(); stale.close(); await readRequest(indexedDB.deleteDatabase(name)); }
 });
+
+import { applyShardPatches, buildShardChanges, searchVault, vaultMonths, writeShardChanges } from '../../packages/storage/src/index.ts';
+import { loadMonth, saveBase, SEARCH_STORES } from '../../packages/storage/src/search-storage.ts';
+import { commit } from '../../packages/storage/src/vault.ts';
+
+const webpBuffer = () => Uint8Array.from(atob(fixture), value => value.charCodeAt(0)).buffer;
+
+test('cross-month search reads every shard and delta and prunes with after:/before:', async () => {
+  const client = new VaultClient();
+  const db = await openVault();
+  const markerA = 'crossmontha' + crypto.randomUUID().slice(0, 8);
+  const markerB = 'crossmonthb' + crypto.randomUUID().slice(0, 8);
+  const ids: string[] = [];
+  try {
+    for (const [day, ts, marker] of [
+      ['2026-11-20', Date.UTC(2026, 10, 20, 10), markerA],
+      ['2026-12-18', Date.UTC(2026, 11, 18, 10), markerB],
+    ] as const) {
+      const id = crypto.randomUUID();
+      ids.push(id);
+      await client.request({kind:'segment',segment:{id,day,start:ts,status:'ready',pinned:false}});
+      await client.request({kind:'put',frame:{id,day,ts,segment:id,domain:'example.org',url:'https://example.org/',title:marker},buffer:webpBuffer()});
+    }
+    const both = await searchVault(db, 'crossmonth');
+    expect(both.map(hit => hit.id).sort()).toEqual([...ids].sort());
+    expect(both.map(hit => hit.day).sort()).toEqual(['2026-11-20','2026-12-18']);
+    expect(await searchVault(db, markerA + ' after:2026-12-01')).toEqual([]);
+    expect((await searchVault(db, 'crossmonth before:2026-12-01')).map(hit => hit.id)).toEqual([ids[0]]);
+    const joined = await client.request({kind:'search',query:markerA,limit:5}) as {id:string;day:string;ts:number;url:string;title:string;snippet:string}[];
+    expect(joined).toHaveLength(1);
+    expect(joined[0]).toMatchObject({id:ids[0],day:'2026-11-20',ts:Date.UTC(2026,10,20,10),url:'https://example.org/'});
+    expect(joined[0].title).toBe(markerA);
+    expect(joined[0].snippet.length).toBeGreaterThan(0);
+    expect(await vaultMonths(db)).toEqual(expect.arrayContaining(['2026-11','2026-12']));
+  } finally {
+    for (const id of ids) await client.request({kind:'delete',segment:id});
+    db.close(); client.close();
+  }
+});
+
+test('search sync patches merge onto stored shard content without dropping fields', async () => {
+  const client = new VaultClient();
+  const db = await openVault();
+  const id = crypto.randomUUID();
+  const day = '2026-12-18';
+  const marker = 'renamesync' + crypto.randomUUID().slice(0, 8);
+  try {
+    await client.request({kind:'segment',segment:{id,day,start:1,status:'ready',pinned:false}});
+    await client.request({kind:'put',frame:{id,day,ts:1,segment:id,domain:'example.org',url:'https://example.org/',title:marker,visibleText:'synthetic browsing fixture'},buffer:webpBuffer()});
+    const label = 'renamed' + crypto.randomUUID().slice(0, 8);
+    await applyShardPatches(db, [{frame:{id,day,url:'https://example.org/',title:label}}]);
+    expect((await searchVault(db, label)).map(hit => hit.id)).toContain(id);
+    expect(await searchVault(db, marker)).toEqual([]);
+    const stored = (await loadMonth(db, '2026-12')).index.exportMonth('2026-12').find(frame => frame.id === id);
+    expect(stored).toMatchObject({title:label,visibleText:'synthetic browsing fixture',pinned:false});
+  } finally {
+    await client.request({kind:'delete',segment:id});
+    db.close(); client.close();
+  }
+});
+
+test('pin sync marks every frame across months and import reconciliation merges overrides', async () => {
+  const client = new VaultClient();
+  const db = await openVault();
+  const segment = crypto.randomUUID();
+  const markerA = 'pinsynca' + crypto.randomUUID().slice(0, 8);
+  const markerB = 'pinsyncb' + crypto.randomUUID().slice(0, 8);
+  const rows = [
+    {id:crypto.randomUUID(), day:'2026-11-20', ts:Date.UTC(2026,10,20,9), marker:markerA},
+    {id:crypto.randomUUID(), day:'2026-12-18', ts:Date.UTC(2026,11,18,9), marker:markerB},
+  ];
+  try {
+    await client.request({kind:'segment',segment:{id:segment,day:'2026-11-20',start:rows[0]!.ts,status:'ready',pinned:false}});
+    for (const row of rows)
+      await client.request({kind:'put',frame:{id:row.id,day:row.day,ts:row.ts,segment,domain:'example.org',url:'https://example.org/',title:row.marker},buffer:webpBuffer()});
+    expect(await searchVault(db, 'pinned:true ' + markerA)).toEqual([]);
+    // The backup-import reconciliation path: overrides describe the state the
+    // restore transaction is about to commit, merged onto stored content.
+    const changes = await buildShardChanges(db, rows.map(row => ({
+      frame: {id:row.id, day:row.day, url:'https://example.org/', title:row.marker, pinned:true},
+    })));
+    expect(changes).toHaveLength(2);
+    await writeShardChanges(db, changes);
+    expect((await searchVault(db, 'pinned:true ' + markerA)).map(hit => hit.id)).toEqual([rows[0]!.id]);
+    expect((await searchVault(db, 'pinned:true ' + markerB)).map(hit => hit.id)).toEqual([rows[1]!.id]);
+    const stored = (await loadMonth(db, '2026-11')).index.exportMonth('2026-11').find(frame => frame.id === rows[0]!.id);
+    expect(stored).toMatchObject({pinned:true, title:markerA});
+  } finally {
+    await client.request({kind:'delete',segment});
+    db.close(); client.close();
+  }
+});
+
+test('a patch for a frame without stored shard content becomes its full searchable content', async () => {
+  const client = new VaultClient();
+  const db = await openVault();
+  const fresh = {id:crypto.randomUUID(), day:'2026-11-05', url:'https://example.org/', title:'freshpatch' + crypto.randomUUID().slice(0, 8), pinned:false};
+  try {
+    const changes = await buildShardChanges(db, [{frame:fresh}]);
+    expect(changes).toEqual([{version:1,monthKey:'2026-11',op:'upsert',payload:expect.objectContaining({id:fresh.id,title:fresh.title,pinned:false})}]);
+    await writeShardChanges(db, changes);
+    expect((await searchVault(db, fresh.title)).map(hit => hit.id)).toContain(fresh.id);
+  } finally {
+    // The synthetic frame has no frames-store row, so purge cannot clean it;
+    // remove the shard content directly the way saveBase does.
+    const month = await loadMonth(db, '2026-11');
+    month.index.remove(fresh.id);
+    await commit(db, SEARCH_STORES, tx => saveBase(tx, '2026-11', month));
+    expect(await searchVault(db, fresh.title)).toEqual([]);
+    db.close(); client.close();
+  }
+});

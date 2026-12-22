@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { clusterVisits, SegmentClusterer, SegmentEditor, TopicOrganizer, tokenize } from '../src/chaptering.ts';
-import { SearchIndex } from '../src/search.ts';
+import { SearchIndex, queryMonthRange } from '../src/search.ts';
 import { sampleTrace, visit } from '../fixtures/segment-trace.ts';
 
 test('500-event ping-pong trace absorbs detours and splits sustained unrelated search', context => {
@@ -119,4 +119,15 @@ test('matches NFKC text in the visible snippet as well as the index', () => {
   const [result] = idx.search('fullwidth flag domain:www.example.org.');
   assert.equal(result?.id,'nfkc');
   assert.match(result?.snippet ?? '',/Fullwidth text and a flag/);
+});
+
+test('hits carry their day and title, and month ranges parse from after:/before:', () => {
+  const idx = new SearchIndex();
+  idx.upsert({id:'dayhit', day:'2026-11-20', url:'https://example.org', title:'November label'});
+  const [hit] = idx.search('november');
+  assert.deepEqual(hit, {id:'dayhit', day:'2026-11-20', score:hit?.score, snippet:hit?.snippet, title:'November label'});
+  assert.deepEqual(queryMonthRange('label after:2026-12-01 before:2026-12-31 pinned:true'),
+    {after:'2026-12-01', before:'2026-12-31'});
+  assert.deepEqual(queryMonthRange('plain terms domain:example.org'), {});
+  assert.deepEqual(queryMonthRange('after:not-a-date'), {});
 });

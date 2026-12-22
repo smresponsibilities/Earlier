@@ -1,6 +1,7 @@
 import type { Draft, Segment } from './vault.ts';
 export * from './vault.ts';
-export { searchMonth } from './search-storage.ts';
+export { searchMonth, searchVault, vaultMonths, type VaultSearchHit } from './search-storage.ts';
+export { applyShardPatches, buildShardChanges, writeShardChanges, type ShardPatch } from './search-sync.ts';
 type Request =
   | { kind: 'put'; frame: Draft; buffer: ArrayBuffer }
   | { kind: 'guardedPut'; frame: Draft; buffer: ArrayBuffer; authorization: MessagePort; guardStage?: true }
@@ -11,6 +12,7 @@ type Request =
   | { kind: 'segment'; segment: Segment }
   | { kind: 'delete'; segment: string }
   | { kind: 'deleteFrames'; ids: string[] }
+  | { kind: 'search'; query: string; limit?: number }
   | { kind: 'maintenance'; retentionDays?: number }
   | { kind: 'repair' | 'estimate' | 'persist' };
 export class VaultClient {

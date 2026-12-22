@@ -1,4 +1,4 @@
-import { SearchIndex } from '../../core/src/search.ts';
+import { SearchIndex, queryMonthRange } from '../../core/src/search.ts';
 import type { SearchFrame, SearchHit } from '../../core/src/search.ts';
 import { commit, readRequest } from './vault.ts';
 export interface Base { id: string; version: 1; frames: SearchFrame[] }
@@ -8,6 +8,7 @@ export type Change = { version: 1; monthKey: string } & (
 type Delta = Change & { id: number };
 export const SEARCH_STORES = ['search_shards', 'search_deltas'];
 export const MAX_DELTAS = 50;
+const MONTH_KEY = /^\d{4}-(?:0[1-9]|1[0-2])$/;
 export async function loadMonth(db: IDBDatabase, month: string) {
   if (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(month)) throw new Error('Invalid search month');
   const tx = db.transaction(SEARCH_STORES);
@@ -31,6 +32,35 @@ export function saveBase(tx: IDBTransaction, month: string, monthData: Awaited<R
 }
 export async function searchMonth(db: IDBDatabase, month: string, query: string): Promise<SearchHit[]> {
   return (await loadMonth(db, month)).index.search(query, { month });
+}
+export interface VaultSearchHit { id: string; day: string; ts?: number; score: number; snippet: string; url: string; title: string }
+/** Every calendar month that currently holds shard or delta content, within the query's after:/before: range. */
+export async function vaultMonths(db: IDBDatabase, range: { after?: string; before?: string } = {}): Promise<string[]> {
+  const months = new Set<string>();
+  for (const key of await readRequest<IDBValidKey[]>(db.transaction('search_shards').objectStore('search_shards').getAllKeys()))
+    if (typeof key === 'string' && MONTH_KEY.test(key)) months.add(key);
+  await new Promise<void>((resolve, reject) => {
+    const request = db.transaction('search_deltas').objectStore('search_deltas').index('by_month').openKeyCursor();
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) { resolve(); return; }
+      if (typeof cursor.key === 'string' && MONTH_KEY.test(cursor.key)) months.add(cursor.key);
+      cursor.continue();
+    };
+  });
+  return [...months].filter(month =>
+    (range.after === undefined || month >= range.after.slice(0, 7)) &&
+    (range.before === undefined || month <= range.before.slice(0, 7))).sort();
+}
+/** Cross-month BM25 over every stored shard and delta, pruned by the query's after:/before: filters. */
+export async function searchVault(db: IDBDatabase, query: string, limit?: number): Promise<SearchHit[]> {
+  const index = new SearchIndex();
+  for (const month of await vaultMonths(db, queryMonthRange(query))) {
+    const loaded = await loadMonth(db, month);
+    index.importMonth(month, loaded.index.exportMonth(month));
+  }
+  return index.search(query, { limit });
 }
 export async function prepareDeltaCompactions(db: IDBDatabase, changes: readonly Change[]) {
   const prepared: [string, Awaited<ReturnType<typeof loadMonth>>][] = [];

@@ -4,6 +4,7 @@ import { browser } from 'wxt/browser';
 import { dayMs, type Retention } from '../welcome/history';
 import { loadOnboarding } from '../welcome/state';
 import { dayKey, safeOrigin, type Moment } from './model';
+import { syncShardFrames } from './shard-sync';
 export type Edit = { title?: string; pinned?: boolean };
 const id = 'overview-edits-v1';
 export async function groupFrames(ids: readonly string[], group: string) {
@@ -27,6 +28,9 @@ export async function groupFrames(ids: readonly string[], group: string) {
           settings.put({ ...previous, id, groups: { ...previous.groups, ...Object.fromEntries(ids.map(frame => [frame, group])) } });
         };
       });
+      // Split/merge changes which block each frame belongs to, so labels and
+      // buckets move with it in the persistent search index.
+      await syncShardFrames(db, { ids });
     } finally { db.close(); }
   });
 }
@@ -107,6 +111,9 @@ export async function saveEdit(key: string, edit: Edit) {
           store.put({ ...request.result, id, edits: { ...edits, [key]: { ...edits[key], ...edit } } });
         };
       });
+      // Custom names must stay searchable across days, so the frames under
+      // this block key get their label and bucket synced into the index.
+      await syncShardFrames(db, { keys: [key] });
     } finally { db.close(); }
   });
 }
@@ -123,6 +130,9 @@ export async function setSegmentPin(segment: string, pinned: boolean): Promise<v
           store.put({ ...request.result, pinned, pinKey: Number(pinned) });
         };
       });
+      // Pin state is searchable across days: every frame of the segment
+      // carries the flag in the persistent index.
+      await syncShardFrames(db, { segments: [segment] });
     } finally { db.close(); }
   });
 }

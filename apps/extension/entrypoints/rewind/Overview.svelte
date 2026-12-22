@@ -10,7 +10,7 @@
   import '../../../../packages/ui/src/tokens.css';
   import BrandMark from '../../../../packages/ui/src/BrandMark.svelte';
   import { cluster, dayKey, safeOrigin, hostnameOf, type Moment, type Block } from './model';
-  import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, pruneLocalCaptures, configuredRetention, checkVaultMaintenance, inspectCompaction, loadCompactionStrip, type Edit } from './data';
+  import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, setHiddenDomains, pruneLocalCaptures, configuredRetention, checkVaultMaintenance, inspectCompaction, loadCompactionStrip, type Edit } from './data';
   import { startIdleCompaction, type IdleCompaction } from './compaction-queue';
 
   const { startupMaintenance }: { startupMaintenance: Promise<{missingCount:number;skipped:boolean} | undefined> } = $props();
@@ -138,15 +138,20 @@
     }
   }
   const blocks = $derived(cluster(moments.filter(m => dayKey(m.ts) === day)));
+  let hidden = $state<string[]>([]);
   const title = (b: Block) => edits[b.id]?.title || b.moments.find(m => m.title)?.title || new URL(b.origin).hostname;
   const toCoreSegment = (b: Block) => ({
     id: b.id, title: title(b), pinned: isPinned(b),
     frames: b.moments.map(m => ({id:m.id, at:m.ts, day:dayKey(m.ts), dwellMs:0, tabId:0, url:m.origin, title:m.title ?? title(b)})),
     detours: [],
   });
-  const matchingBlocks = $derived(blocks.filter(b => !pinnedOnly || isPinned(b)));
+  const matchingBlocks = $derived(blocks.filter(b => !pinnedOnly || isPinned(b)).filter(b => !hidden.includes(hostnameOf(b.origin))));
   const blockById = $derived(new Map(matchingBlocks.map(b => [b.id, b] as const)));
   const shown = $derived(matchingBlocks.slice(0, count));
+  // Topic buckets color the ribbon and the Theater bar; computed for the
+  // whole filtered day so Timeline and Organized agree.
+  const bucketByBlock = $derived(new Map(new TopicOrganizer().organize(matchingBlocks.map(toCoreSegment)).flatMap(lane => lane.segments.map(s => [s.id, lane.bucket] as const))));
+  const bucketSlug = (bucket: string) => bucket.replace(/[^a-z]+/gi, '-').toLowerCase();
   type SearchHitRow = { id: string; day: string; ts?: number; score: number; snippet: string; url: string; title: string };
   let crossDay = $state<SearchHitRow[]>([]);
   let searching = $state(false);
@@ -253,7 +258,7 @@
     }
     return pending;
   }
-  onDestroy(() => { for (const bitmap of bitmaps.values()) bitmap.close(); bitmaps.clear(); });
+  onDestroy(() => { closeTheater(); for (const bitmap of bitmaps.values()) bitmap.close(); bitmaps.clear(); });
   // Keep thumbnail work bounded, even when Show more reveals the rest of the day.
   const thumbnailFrames = $derived.by(() => {
     const candidates = new Map<string, string>();
@@ -290,6 +295,24 @@
   }
 
   const active = $derived(blocks.find(b => b.id === selected));
+  async function hideDomain(block: Block, trigger: HTMLButtonElement) {
+    const host = hostnameOf(block.origin);
+    if (hidden.includes(host)) return;
+    stopPlayback();
+    try {
+      await setHiddenDomains([...hidden, host]);
+      hidden = [...hidden, host];
+      status = host + ' hidden from Overview. Captures stay stored.';
+      await restoreEditFocus(trigger);
+    } catch { status = 'Could not update the hidden domains.'; }
+  }
+  async function unhideDomain(host: string) {
+    try {
+      await setHiddenDomains(hidden.filter(value => value !== host));
+      hidden = hidden.filter(value => value !== host);
+      status = host + ' is visible in Overview again.';
+    } catch { status = 'Could not update the hidden domains.'; }
+  }
   const frame = $derived(active?.moments[step]?.frame);
   let imageState = $state('');
   let raf = 0;
@@ -325,6 +348,14 @@
       event.preventDefault();
       stopPlayback();
       step = Math.min(active.moments.length - 1,Math.max(0,step + (event.key === 'ArrowLeft' ? -1 : 1)));
+    } else if (!event.altKey && event.key === 'Home') {
+      event.preventDefault();
+      stopPlayback();
+      step = 0;
+    } else if (!event.altKey && event.key === 'End') {
+      event.preventDefault();
+      stopPlayback();
+      step = active.moments.length - 1;
     } else if (!event.altKey && event.key === ' ' && target === detail && active.moments.length > 1) {
       event.preventDefault();
       play(active);
@@ -384,6 +415,78 @@
     catch { status = 'Could not restore the saved sites.'; }
   }
   const time = (ts: number) => new Date(ts).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  // Full-day Theater: every moment of the filtered day in time order, with
+  // idle gaps longer than two minutes shown as explicit banners.
+  type TheaterStep = { block: Block; index: number; moment: Moment } | { gap: string };
+  const theaterSteps = $derived.by(() => {
+    const steps: TheaterStep[] = [];
+    let previous: Moment | undefined;
+    for (const b of shown) for (const moment of b.moments) {
+      if (previous && moment.ts - previous.ts >= 120000)
+        steps.push({ gap: 'Idle ' + Math.max(1, Math.round((moment.ts - previous.ts) / 60000)) + 'm' });
+      steps.push({ block: b, index: b.moments.indexOf(moment), moment });
+      previous = moment;
+    }
+    return steps;
+  });
+  const theaterCurrent = $derived.by(() => {
+    const entry = theaterSteps[theaterPos];
+    return entry && !('gap' in entry) ? entry : undefined;
+  });
+  let theater = $state(false);
+  let theaterPos = $state(0);
+  let theaterGapText = $state('');
+  let theaterSpeed = $state(4);
+  let theaterTimer: number | undefined;
+  function theaterTick() {
+    const next = theaterPos + 1;
+    if (next >= theaterSteps.length) { closeTheater(); return; }
+    theaterPos = next;
+    const entry = theaterSteps[next];
+    if (entry && 'gap' in entry) { theaterGapText = entry.gap; return; }
+    theaterGapText = '';
+    if (entry) { select(entry.block, false); step = entry.index; }
+  }
+  function startTheater() {
+    stopPlayback();
+    closeTheater();
+    theater = true;
+    theaterPos = -1;
+    theaterGapText = '';
+    theaterTimer = window.setInterval(theaterTick, 1000 / theaterSpeed);
+  }
+  function closeTheater() {
+    if (theaterTimer !== undefined) window.clearInterval(theaterTimer);
+    theaterTimer = undefined;
+    theater = false;
+    theaterGapText = '';
+  }
+  function setTheaterSpeed(rate: number) {
+    theaterSpeed = rate;
+    if (theater && theaterTimer !== undefined) {
+      window.clearInterval(theaterTimer);
+      theaterTimer = window.setInterval(theaterTick, 1000 / rate);
+    }
+  }
+  // Continuous day scrubbing: dragging anywhere on the ribbon walks blocks and
+  // moments by wall-clock position, never leaving the viewer.
+  function ribbonScrub(event: PointerEvent) {
+    if (playback !== undefined || !day) return;
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    if (!box.width) return;
+    const minute = Math.max(0, Math.min(1439, (event.clientX - box.left) / box.width * 1440));
+    const [y, m, d] = day.split('-').map(Number);
+    const ts = new Date(y!, (m ?? 1) - 1, (d ?? 1)!, 0, minute).getTime();
+    let target = blocks.find(b => ts >= b.start && ts <= b.end) ?? blocks.find(b => b.start > ts) ?? blocks.at(-1);
+    if (!target) return;
+    let best = 0, bestDiff = Infinity;
+    for (const [i, moment] of target.moments.entries()) {
+      const diff = Math.abs(moment.ts - ts);
+      if (diff < bestDiff) { bestDiff = diff; best = i; }
+    }
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(() => { selected = target!.id; step = best; });
+  }
 
   onMount(() => {
     let alive = true;
@@ -402,6 +505,7 @@
         days = result.days;
         edits = result.edits;
         pins = result.pins;
+        hidden = result.hiddenDomains;
         day = result.day;
         ready = true;
       }).catch(() => {
@@ -568,13 +672,20 @@
       <button aria-pressed={organized} onclick={() => {organized = true;}}>Organized</button>
       <label>Filter by site or label <input type="search" bind:this={searchInput} bind:value={query} oninput={() => {count = 24;}}></label>
       <label><input type="checkbox" bind:checked={pinnedOnly}> Pinned</label>
+      <button aria-pressed={theater} onclick={() => { theater ? closeTheater() : startTheater(); }}>Theater</button>
       <button onclick={() => void copyStandup()}>Copy Standup Markdown</button>
+      {#if hidden.length}
+        <details class="hidden-domains">
+          <summary>Hidden domains ({hidden.length})</summary>
+          {#each hidden as host (host)}<button onclick={() => void unhideDomain(host)}>Show {host}</button>{/each}
+        </details>
+      {/if}
     </div>
     {#if !query.trim()}
-      <div class="ribbon" role="group" aria-label="Day ribbon">
-        {#each blocks as b (b.id)}<button aria-label={time(b.start) + ' · ' + title(b)} aria-current={selected === b.id ? 'true' : undefined} style:left={Math.min(position(b.start), 99.6) + '%'} style:width={Math.min(width(b), 100-position(b.start)) + '%'} onclick={() => select(b, true)}></button>{/each}
+      <div class="ribbon" role="group" aria-label="Day ribbon" onpointerdown={ribbonScrub} onpointermove={ribbonScrub}>
+        {#each matchingBlocks as b (b.id)}<button data-bucket={bucketSlug(bucketByBlock.get(b.id) ?? 'Media')} aria-label={time(b.start) + ' · ' + title(b)} aria-current={selected === b.id ? 'true' : undefined} style:left={Math.min(position(b.start), 99.6) + '%'} style:width={Math.min(width(b), 100-position(b.start)) + '%'} onclick={() => select(b, true)}></button>{/each}
       </div>
-      <p class="keyboard-guide">← / → Step · Space Play · Alt + / Search · Alt + P Pin (in segment details)</p>
+      <p class="keyboard-guide">← / → Step · Home / End Jump · Space Play · Alt + / Search · Alt + P Pin (in segment details)</p>
       <p class="clock"><span>00:00</span><span>12:00</span><span>24:00</span></p>
     {/if}
     <div class="grid">
@@ -638,6 +749,20 @@
           <div class="stage" class:stage-empty={!frame || Boolean(imageState)}>
             <canvas bind:this={canvas} width="960" height="540" aria-label="Local screenshot"></canvas>
             {#if imageState}<p>{imageState}</p>{/if}
+            {#if theater}
+              {#if theaterGapText}<p class="theater-gap" role="status">{theaterGapText}</p>{/if}
+              <div class="theater-bar">
+                <b>{theaterCurrent ? title(theaterCurrent.block) : 'Idle gap'}</b>
+                <span>{theaterCurrent ? hostnameOf(theaterCurrent.block.origin) + ' · ' + time(theaterCurrent.moment.ts) : ''}</span>
+                {#if theaterCurrent}<span class="bucket-chip" data-bucket={bucketSlug(bucketByBlock.get(theaterCurrent.block.id) ?? 'Media')}>{bucketByBlock.get(theaterCurrent.block.id) ?? 'Media'}</span>{/if}
+                {#if theaterCurrent?.moment.snippet}<span class="snippet">{theaterCurrent.moment.snippet}</span>{/if}
+                <label>Speed <select onchange={e => setTheaterSpeed(Number(e.currentTarget.value))}>{#each [1, 2, 4, 8, 16] as rate}<option value={rate} selected={rate === theaterSpeed}>{rate}x</option>{/each}</select></label>
+                {#if theaterCurrent?.moment.scrollRatio !== undefined}
+                  <button onclick={() => { const m = theaterCurrent?.moment; if (m) void jumpBack(m); }}>Jump back</button>
+                {/if}
+                <button onclick={closeTheater}>Exit theater</button>
+              </div>
+            {/if}
           </div>
           <div class="transport">
           {#if block.moments.length > 1}<label>Moment <input aria-valuetext={time(block.moments[step]?.ts ?? block.start)} type="range" min="0" max={block.moments.length - 1} bind:value={step} oninput={stopPlayback}></label>
@@ -659,6 +784,7 @@
             <p>Exported video is a separate copy on disk. Deleting captures in Earlier does not delete that copy.</p>
           {/if}
           <button onclick={() => void openSite(block.origin)}>Open saved site</button>
+          <button onclick={e => void hideDomain(block, e.currentTarget)}>Hide {hostnameOf(block.origin)}</button>
           {#if active?.moments[step]?.scrollRatio !== undefined}
             <button onclick={() => { const m = active?.moments[step]; if (m) void jumpBack(m); }}>Jump back to moment</button>
           {/if}
@@ -698,8 +824,29 @@
   button[aria-pressed=true]{background:var(--primary-bg);color:var(--primary-fg)}
   .ribbon{position:relative;height:1.15rem;background:var(--line);border-radius:.4rem;overflow:hidden}
   .ribbon button{position:absolute;height:100%;background:var(--ok);border:0;padding:0;border-radius:2px}
+  .ribbon button[data-bucket=coding-docs]{background:#7fa3d1}
+  .ribbon button[data-bucket=research]{background:#9c8fd1}
+  .ribbon button[data-bucket=design]{background:#d18fa8}
+  .ribbon button[data-bucket=shopping]{background:#d1b07f}
+  .ribbon button[data-bucket=comms]{background:#7fd1a4}
+  .ribbon button[data-bucket=media]{background:#d17f7f}
   .ribbon button[aria-current=true]{background:var(--accent);min-width:.4rem;z-index:1}
   .ribbon button:focus-visible{outline:2px solid var(--dark-ink);outline-offset:-2px;z-index:1}
+  .theater-bar{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;flex-wrap:wrap;gap:.4rem .7rem;padding:.45rem .6rem;background:color-mix(in srgb, var(--dark) 82%, transparent);color:var(--dark-ink);font-size:.82rem}
+  .theater-bar b{overflow-wrap:anywhere}
+  .theater-bar .snippet{flex-basis:100%;overflow-wrap:anywhere;color:var(--dark-ink);opacity:.9}
+  .theater-bar select,.theater-bar button{min-height:1.8rem;padding:.15rem .45rem;font-size:.78rem}
+  .theater-gap{position:absolute;inset:0;display:grid;place-items:center;margin:0;font:750 1.2rem var(--ui);color:var(--dark-ink);background:color-mix(in srgb, var(--dark) 55%, transparent)}
+  .bucket-chip{padding:.1rem .45rem;border-radius:999px;font-size:.72rem;font-weight:700;background:var(--accent-soft);color:var(--ink)}
+  .bucket-chip[data-bucket=coding-docs]{background:#7fa3d1}
+  .bucket-chip[data-bucket=research]{background:#9c8fd1}
+  .bucket-chip[data-bucket=design]{background:#d18fa8}
+  .bucket-chip[data-bucket=shopping]{background:#d1b07f}
+  .bucket-chip[data-bucket=comms]{background:#7fd1a4}
+  .bucket-chip[data-bucket=media]{background:#d17f7f}
+  .hidden-domains{display:inline-block}
+  .hidden-domains summary{cursor:pointer;font-size:.82rem}
+  .hidden-domains button{margin:.2rem .25rem .2rem 0;font-size:.78rem}
   .keyboard-guide{font-size:.78rem;color:var(--ink-muted);margin:.35rem 0}.clock{display:flex;justify-content:space-between;font-size:.75rem;margin:.3rem 0 .8rem}
   .grid{display:grid;grid-template-columns:minmax(12rem,1fr) minmax(0,2fr);gap:1rem;align-items:start}
   .grid h2{overflow-wrap:anywhere}
@@ -731,5 +878,6 @@
   .segment-actions .danger{border-color:var(--danger);color:var(--danger)}
   :focus-visible{outline:3px solid var(--focus);outline-offset:3px}
   @media(max-width:760px){.overview-tools,.grid{grid-template-columns:1fr}.detail{position:static}.overview-tools{gap:.5rem}}
+  @media(max-width:480px){main{padding:0 .6rem 1.5rem}.ribbon{height:1.4rem}.theater-bar{gap:.3rem .5rem;font-size:.76rem}.segment-actions .danger{flex-basis:100%}}
   @media(max-width:340px){.privacy-note{display:none}.page-header{min-height:3.75rem}}
 </style>

@@ -5,7 +5,7 @@ import type { Change } from '../../../../packages/storage/src/search-storage.ts'
 import { readRequest, type Frame, type Segment } from '../../../../packages/storage/src/vault';
 import { dayKey, safeOrigin } from './model';
 
-export type OverviewState = { edits?: Record<string, { title?: string; pinned?: boolean }>; groups?: Record<string, string> };
+export type OverviewState = { edits?: Record<string, { title?: string; pinned?: boolean }>; groups?: Record<string, string>; hiddenDomains?: string[] };
 export type ShardPatchInput = { title?: string; pinned?: boolean };
 export type ShardSyncFilter = { ids?: readonly string[]; keys?: readonly string[]; segments?: readonly string[] };
 

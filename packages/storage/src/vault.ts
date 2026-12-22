@@ -3,6 +3,7 @@ export interface Frame {
   file: string; bytes: number;
   reelOffsetMs: number | null; stripIndex: number | null; dpr: number; zoomFactor: number; source: 'browser' | 'desktop';
   title?: string;
+  visibleText?: string;
   scrollRatio?: number;
 }
 export interface Segment { id: string; day: string; start: number; status: string; pinned: boolean;

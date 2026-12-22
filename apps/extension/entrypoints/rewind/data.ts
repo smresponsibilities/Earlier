@@ -56,7 +56,7 @@ export async function load(requestedDay?: string) {
     const [capturedDates, saved, record, allowed] = await Promise.all([
       frameDates(db),
       loadOnboarding(),
-      readRequest<{ edits: Record<string, Edit>; groups?: Record<string,string> } | undefined>(db.transaction('settings').objectStore('settings').get(id)),
+      readRequest<{ edits: Record<string, Edit>; groups?: Record<string,string>; hiddenDomains?: string[] } | undefined>(db.transaction('settings').objectStore('settings').get(id)),
       browser.permissions.contains({permissions: ['history']}),
     ]);
     const now = Date.now();
@@ -84,7 +84,7 @@ export async function load(requestedDay?: string) {
     const moments: Moment[] = [];
     for (const f of frames) {
       const origin = safeOrigin(f.url);
-      if (origin && Number.isFinite(f.ts)) moments.push({ id: 'frame:' + f.id, ts: f.ts, origin, frame: f.id, segment: f.segment, ...(f.title ? {title:f.title} : {}), ...(f.scrollRatio !== undefined && f.scrollRatio > 0 ? {scrollRatio:f.scrollRatio} : {}), ...(record?.groups?.[f.id] ? {group:record.groups[f.id]} : {}) });
+      if (origin && Number.isFinite(f.ts)) moments.push({ id: 'frame:' + f.id, ts: f.ts, origin, frame: f.id, segment: f.segment, ...(f.title ? {title:f.title} : {}), ...(f.scrollRatio !== undefined && f.scrollRatio > 0 ? {scrollRatio:f.scrollRatio} : {}), ...(f.visibleText ? {snippet:f.visibleText.replace(/\s+/g, ' ').trim().slice(0, 160)} : {}), ...(record?.groups?.[f.id] ? {group:record.groups[f.id]} : {}) });
     }
     const seen = new Set(moments.map(m => m.origin + ':' + m.ts));
     for (const v of visits) {
@@ -96,7 +96,7 @@ export async function load(requestedDay?: string) {
     }
     const segments = db.transaction('segments').objectStore('segments');
     const segmentRows = await Promise.all([...new Set(frames.map(f => f.segment))].map(key => readRequest<Segment | undefined>(segments.get(key))));
-    return { moments, days, day, edits: record?.edits ?? {}, pins: Object.fromEntries(segmentRows.flatMap(row => row ? [[row.id,row.pinned]] : [])) as Record<string, boolean> };
+    return { moments, days, day, edits: record?.edits ?? {}, hiddenDomains: Array.isArray(record?.hiddenDomains) ? record.hiddenDomains.filter((value): value is string => typeof value === 'string' && value.length > 0) : [], pins: Object.fromEntries(segmentRows.flatMap(row => row ? [[row.id,row.pinned]] : [])) as Record<string, boolean> };
   } finally { db.close(); }
 }
 export async function saveEdit(key: string, edit: Edit) {
@@ -115,6 +115,23 @@ export async function saveEdit(key: string, edit: Edit) {
       // Custom names must stay searchable across days, so the frames under
       // this block key get their label and bucket synced into the index.
       await syncShardFrames(db, { keys: [key] });
+    } finally { db.close(); }
+  });
+}
+
+/** Non-destructive display filter: hidden domains stay stored, only Overview hides them. */
+export async function setHiddenDomains(list: string[]) {
+  if (!navigator.locks) throw new Error('Exclusive storage writer lock unavailable');
+  await navigator.locks.request(DIRECTORY, async () => {
+    const db = await openVault();
+    try {
+      await commit(db, ['settings'], tx => {
+        const store = tx.objectStore('settings');
+        const request = store.get(id);
+        request.onsuccess = () => {
+          store.put({ ...request.result, id, hiddenDomains: [...new Set(list)] });
+        };
+      });
     } finally { db.close(); }
   });
 }

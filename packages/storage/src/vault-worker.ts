@@ -44,6 +44,7 @@ async function writeFrame(dir: FileSystemDirectoryHandle, frame: Draft, bytes: A
       file, bytes:bytes.byteLength, reelOffsetMs:frame.reelOffsetMs ?? null, stripIndex:frame.stripIndex ?? null,
       dpr:frame.dpr ?? 1, zoomFactor:frame.zoomFactor ?? 1, source:frame.source ?? 'browser',
       ...(safeText(frame.title, 512) ? {title:safeText(frame.title, 512)} : {}),
+      ...(safeText(frame.visibleText, 1200) ? {visibleText:safeText(frame.visibleText, 1200)} : {}),
       ...(ratio(frame.scrollRatio) !== undefined ? {scrollRatio:ratio(frame.scrollRatio)} : {}) };
   } catch (error) {
     await remove(dir, file).catch(() => {});
@@ -169,6 +170,7 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
       dpr:positive(f.dpr),zoomFactor:positive(f.zoomFactor),reelOffsetMs:offset(f.reelOffsetMs),stripIndex:offset(f.stripIndex),
       source:f.source === 'desktop' ? 'desktop' : 'browser',
       ...(title ? {title} : {}),
+      ...(safeText(f.visibleText, 1200) ? {visibleText: safeText(f.visibleText, 1200)} : {}),
       ...(scrollRatio !== undefined ? {scrollRatio} : {}),
     };
     changes.push({version:1,monthKey,op:'upsert',payload:{id:draft.id,day:draft.day,url:draft.url,title,

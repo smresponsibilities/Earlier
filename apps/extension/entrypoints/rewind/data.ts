@@ -1,5 +1,6 @@
 import { makeVaultClient } from '../../media/vault-client';
 import { DIRECTORY, openVault, readFrame, readRequest, commit, type Frame, type Segment } from '../../../../packages/storage/src/vault';
+import { inspectReel } from '../../../../packages/storage/src/compaction-vault';
 import { browser } from 'wxt/browser';
 import { dayMs, type Retention } from '../welcome/history';
 import { loadOnboarding } from '../welcome/state';
@@ -141,6 +142,24 @@ export async function localFrame(frame: string) {
   try {
     const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY);
     return await readFrame(db, dir, frame);
+  } finally { db.close(); }
+}
+
+export async function inspectCompaction(segment: string) {
+  const db = await openVault();
+  try {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY);
+    return await inspectReel(db, dir, segment);
+  } finally { db.close(); }
+}
+
+export async function loadCompactionStrip(segment: string): Promise<Blob | undefined> {
+  const db = await openVault();
+  try {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY);
+    const row = await inspectReel(db, dir, segment);
+    if (!row) return undefined;
+    return await (await dir.getFileHandle(row.sprite.id)).getFile();
   } finally { db.close(); }
 }
 

@@ -5,12 +5,13 @@
   import { makeVaultClient } from '../../media/vault-client';
   import { loadOnboarding } from '../welcome/state';
   import { dayMs } from '../welcome/history';
-  import { classify } from '../../../../packages/core/src/chaptering';
+  import { TopicOrganizer } from '../../../../packages/core/src/chaptering';
   import { browser } from 'wxt/browser';
   import '../../../../packages/ui/src/tokens.css';
   import BrandMark from '../../../../packages/ui/src/BrandMark.svelte';
-  import { cluster, dayKey, safeOrigin, type Moment, type Block } from './model';
-  import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, pruneLocalCaptures, configuredRetention, checkVaultMaintenance, type Edit } from './data';
+  import { cluster, dayKey, safeOrigin, hostnameOf, type Moment, type Block } from './model';
+  import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, pruneLocalCaptures, configuredRetention, checkVaultMaintenance, inspectCompaction, loadCompactionStrip, type Edit } from './data';
+  import { startIdleCompaction, type IdleCompaction } from './compaction-queue';
 
   const { startupMaintenance }: { startupMaintenance: Promise<{missingCount:number;skipped:boolean} | undefined> } = $props();
   let startupState = $state<'pending'|'completed'|'throttled'|'unavailable'>('pending');
@@ -33,6 +34,7 @@
   let requestDay: (value?: string) => Promise<void> = async () => {};
   let status = $state('');
   let pruning = $state(false);
+  let compaction: IdleCompaction | undefined;
   let packing = $state(false);
   let reelAbort: AbortController | undefined;
   onDestroy(() => reelAbort?.abort());
@@ -115,6 +117,7 @@
       cancelAnimationFrame(raf);
       diagnosisEpoch += 1;
       const result = await pruneLocalCaptures(retentionDays);
+      compaction?.pause();
       missingFiles = result.missingCount > 0;
       status = result.invalidByteAccounting ? 'Screenshot storage metadata is invalid. No saved segments were pruned.' : result.missingCount ? 'Some capture files are missing. No saved segments were pruned.' :
         'Screenshot segments pruned: ' + result.segmentsPruned + '.';
@@ -136,14 +139,18 @@
   }
   const blocks = $derived(cluster(moments.filter(m => dayKey(m.ts) === day)));
   const title = (b: Block) => edits[b.id]?.title || b.moments.find(m => m.title)?.title || new URL(b.origin).hostname;
-  const bucket = (b: Block) => classify({id: b.id, at: b.start, day, dwellMs:b.end-b.start, tabId:0, url:b.origin, title:title(b)});
+  const toCoreSegment = (b: Block) => ({
+    id: b.id, title: title(b), pinned: isPinned(b),
+    frames: b.moments.map(m => ({id:m.id, at:m.ts, day:dayKey(m.ts), dwellMs:0, tabId:0, url:m.origin, title:m.title ?? title(b)})),
+    detours: [],
+  });
   const matchingBlocks = $derived(blocks.filter(b => !pinnedOnly || isPinned(b)));
+  const blockById = $derived(new Map(matchingBlocks.map(b => [b.id, b] as const)));
   const shown = $derived(matchingBlocks.slice(0, count));
   type SearchHitRow = { id: string; day: string; ts?: number; score: number; snippet: string; url: string; title: string };
   let crossDay = $state<SearchHitRow[]>([]);
   let searching = $state(false);
   let searchEpoch = 0;
-  const hostnameOf = (url: string) => { try { return new URL(url).hostname; } catch { return url; } };
   // Search runs against the persistent cross-day index in the vault worker and
   // merges imported history visits in memory only; visits never enter shards.
   $effect(() => {
@@ -184,7 +191,69 @@
     }, 180);
     return () => { window.clearTimeout(timer); };
   });
-  const lanes = $derived(organized ? [...new Set(shown.map(bucket))] : ['Timeline']);
+  // Organized mode groups similar segments into the six topic lanes; the
+  // Standup export runs the same organizer over every matching block.
+  const organizedLanes = $derived(organized ? new TopicOrganizer().organize(shown.map(toCoreSegment)) : []);
+  const standupLanes = $derived(new TopicOrganizer().organize(matchingBlocks.map(toCoreSegment)));
+  function standupMarkdown(): string {
+    const lines: string[] = [];
+    for (const lane of standupLanes) {
+      lines.push('## ' + lane.bucket);
+      for (const segment of lane.segments) {
+        const block = matchingBlocks.find(b => b.id === segment.id);
+        if (!block) continue;
+        const minutes = Math.max(1, Math.round((block.end - block.start) / 60000));
+        lines.push('- ' + time(block.start) + '–' + time(block.end) + ' ' + title(block) + ' (' + minutes + ' min) — ' + block.origin);
+        for (const detour of block.detours)
+          lines.push('  - ' + time(detour.ts) + ' ' + (detour.title ?? hostnameOf(detour.origin)) + ' — ' + detour.origin);
+      }
+    }
+    return lines.join('\n');
+  }
+  async function copyStandup() {
+    try { await navigator.clipboard.writeText(standupMarkdown()); status = 'Standup Markdown copied.'; }
+    catch { status = 'Could not access the clipboard. Copy is unavailable in this context.'; }
+  }
+  // Bounded ImageBitmap LRU: full frames and sprite strips share one budget,
+  // and every eviction closes the bitmap.
+  const bitmaps = new Map<string, ImageBitmap>();
+  const BITMAP_LIMIT = 28;
+  const strips = new Map<string, Promise<{ bitmap: ImageBitmap; tiles: readonly number[] } | undefined>>();
+  function rememberBitmap(key: string, bitmap: ImageBitmap) {
+    bitmaps.delete(key);
+    bitmaps.set(key, bitmap);
+    while (bitmaps.size > BITMAP_LIMIT) {
+      const oldest = bitmaps.keys().next().value;
+      if (oldest === undefined) break;
+      bitmaps.get(oldest)?.close();
+      bitmaps.delete(oldest);
+    }
+  }
+  async function bitmapFor(key: string, load: () => Promise<Blob | undefined>): Promise<ImageBitmap | undefined> {
+    const cached = bitmaps.get(key);
+    if (cached) { bitmaps.delete(key); bitmaps.set(key, cached); return cached; }
+    const file = await load();
+    if (!file) return undefined;
+    const bitmap = await createImageBitmap(file);
+    rememberBitmap(key, bitmap);
+    return bitmap;
+  }
+  async function stripFor(segmentId: string) {
+    let pending = strips.get(segmentId);
+    if (!pending) {
+      pending = (async () => {
+        const blob = await loadCompactionStrip(segmentId);
+        if (!blob) return undefined;
+        const bitmap = await createImageBitmap(blob);
+        rememberBitmap('strip:' + segmentId, bitmap);
+        const row = await inspectCompaction(segmentId);
+        return row ? { bitmap, tiles: row.spriteFrames } : undefined;
+      })().catch(() => undefined);
+      strips.set(segmentId, pending);
+    }
+    return pending;
+  }
+  onDestroy(() => { for (const bitmap of bitmaps.values()) bitmap.close(); bitmaps.clear(); });
   // Keep thumbnail work bounded, even when Show more reveals the rest of the day.
   const thumbnailFrames = $derived.by(() => {
     const candidates = new Map<string, string>();
@@ -205,19 +274,11 @@
       if (!context) return;
       thumbnailQueue = thumbnailQueue.then(async () => {
         if (token !== epoch) return;
-        const file = await localFrame(frameId);
-        if (token !== epoch || !file) return;
-        const bitmap = await createImageBitmap(file, {
-          resizeWidth: node.width,
-          resizeHeight: node.height,
-          resizeQuality: 'low',
-        });
-        try {
-          if (token !== epoch) return;
-          context.clearRect(0, 0, node.width, node.height);
-          context.drawImage(bitmap, 0, 0, node.width, node.height);
-          node.hidden = false;
-        } finally { bitmap.close(); }
+        const bitmap = await bitmapFor('frame:' + frameId, () => localFrame(frameId));
+        if (token !== epoch || !bitmap) return;
+        context.clearRect(0, 0, node.width, node.height);
+        context.drawImage(bitmap, 0, 0, node.width, node.height);
+        node.hidden = false;
       }).catch(() => { /* Keep the monogram when a saved preview cannot be read. */ });
     }
     render(id);
@@ -303,6 +364,8 @@
       step = Math.max(0, step - 1);
       requestDay(day);
       status = 'Saved screenshot deleted.';
+      // Deletion pauses any in-flight idle compaction immediately.
+      compaction?.pause();
       await restoreEditFocus(trigger);
       if (checkWarning) {
         try {
@@ -347,6 +410,7 @@
       return done;
     };
     requestDay();
+    compaction = startIdleCompaction();
     const clearImports = () => {
       moments = moments.filter(m => m.frame);
       requestDay(day);
@@ -361,6 +425,7 @@
       alive = false;
       stopPlayback();
       cancelAnimationFrame(raf);
+      compaction?.stop();
       browser.permissions.onRemoved.removeListener(revoked);
       browser.runtime.onMessage.removeListener(cleared);
     };
@@ -369,23 +434,35 @@
   $effect(() => {
     const node = canvas;
     const id = frame;
+    const block = active;
     if (!node) return;
     const ctx = node.getContext('2d');
     ctx?.clearRect(0, 0, node.width, node.height);
     imageState = id ? 'Loading saved image…' : 'No screenshot for this moment.';
     if (!id || !ctx) return;
     let current = true;
-    void localFrame(id).then(async file => {
-      if (!current || !file) { if (current) imageState = 'Saved image unavailable.'; return; }
-      const bitmap = await createImageBitmap(file);
-      try {
+    void (async () => {
+      // Compacted segments scrub from the cached sprite strip: after the one
+      // strip load, hovering performs zero per-frame OPFS reads.
+      if (block?.segment && block.moments.length >= 12) {
+        const strip = await stripFor(block.segment);
         if (!current) return;
-        const scale = Math.min(node.width / bitmap.width, node.height / bitmap.height);
-        const w = bitmap.width * scale, h = bitmap.height * scale;
-        ctx.drawImage(bitmap, (node.width - w) / 2, (node.height - h) / 2, w, h);
-        imageState = '';
-      } finally { bitmap.close(); }
-    }).catch(() => { if (current) imageState = 'Saved image unavailable.'; });
+        if (strip) {
+          let tile = 0;
+          for (let i = 0; i < strip.tiles.length; i++) if ((strip.tiles[i] ?? 0) <= step) tile = i;
+          ctx.drawImage(strip.bitmap, tile * 320, 0, 320, 200, 0, 0, node.width, node.height);
+          imageState = '';
+          return;
+        }
+      }
+      const bitmap = await bitmapFor('frame:' + id, () => localFrame(id));
+      if (!current) return;
+      if (!bitmap) { imageState = 'Saved image unavailable.'; return; }
+      const scale = Math.min(node.width / bitmap.width, node.height / bitmap.height);
+      const w = bitmap.width * scale, h = bitmap.height * scale;
+      ctx.drawImage(bitmap, (node.width - w) / 2, (node.height - h) / 2, w, h);
+      imageState = '';
+    })();
     return () => { current = false; };
   });
 
@@ -468,6 +545,7 @@
       <button aria-pressed={organized} onclick={() => {organized = true;}}>Organized</button>
       <label>Filter by site or label <input type="search" bind:this={searchInput} bind:value={query} oninput={() => {count = 24;}}></label>
       <label><input type="checkbox" bind:checked={pinnedOnly}> Pinned</label>
+      <button onclick={() => void copyStandup()}>Copy Standup Markdown</button>
     </div>
     {#if !query.trim()}
       <div class="ribbon" role="group" aria-label="Day ribbon">
@@ -493,25 +571,38 @@
           </section>
         {:else}
           {#if !shown.length}<p>No matching segments.</p>{/if}
-          {#each lanes as lane (lane)}
-            <section><h2>{lane}</h2>
-              {#each shown.filter(b => !organized || bucket(b) === lane) as b (b.id)}
-                {@const thumbnail = thumbnailFrames.get(b.id)}
-                <button class="card" aria-pressed={selected === b.id} onclick={() => select(b, true)} onpointermove={e => scrub(e, b)}>
-                  <span class="thumbnail" aria-hidden="true">
-                    <span>{monogram(b)}</span>
-                    {#if thumbnail}
-                      <canvas use:previewThumbnail={thumbnail} width="112" height="72" hidden></canvas>
-                    {/if}
-                  </span>
-                  <span class="card-copy">
-                    <strong>{title(b)}{isPinned(b) ? ' · Pinned' : ''}</strong>
-                    <span>{time(b.start)} · {b.moments.length} {b.moments.length === 1 ? 'moment' : 'moments'}</span>
-                  </span>
-                </button>
+          {#snippet card(b: Block)}
+            <button class="card" aria-pressed={selected === b.id} onclick={() => select(b, true)} onpointermove={e => scrub(e, b)}>
+              <span class="thumbnail" aria-hidden="true">
+                <span>{monogram(b)}</span>
+                {#if thumbnailFrames.get(b.id)}
+                  <canvas use:previewThumbnail={thumbnailFrames.get(b.id)!} width="112" height="72" hidden></canvas>
+                {/if}
+              </span>
+              <span class="card-copy">
+                <strong>{title(b)}{isPinned(b) ? ' · Pinned' : ''}</strong>
+                <span>{time(b.start)} · {b.moments.length} {b.moments.length === 1 ? 'moment' : 'moments'}</span>
+                {#if b.detours.length}
+                  <span class="detours">+{b.detours.length} detour{b.detours.length === 1 ? '' : 's'}: {b.detours.map(d => d.title ?? hostnameOf(d.origin)).join(', ')}</span>
+                {/if}
+              </span>
+            </button>
+          {/snippet}
+          {#if organized}
+            {#each organizedLanes as lane (lane.id)}
+              <section><h2>{lane.bucket}</h2>
+                {#each lane.segments.map(s => blockById.get(s.id)).filter((b): b is Block => b !== undefined) as b (b.id)}
+                  {@render card(b)}
+                {/each}
+              </section>
+            {/each}
+          {:else}
+            <section><h2>Timeline</h2>
+              {#each shown as b (b.id)}
+                {@render card(b)}
               {/each}
             </section>
-          {/each}
+          {/if}
           {#if shown.length < matchingBlocks.length}<button onclick={() => {count += 24;}}>Show more</button>{/if}
         {/if}
       </div>
@@ -596,6 +687,7 @@
   .result .snippet{color:var(--ink)}
   .card-copy{display:grid;gap:.22rem;overflow-wrap:anywhere}
   .card-copy>span{font-size:.78rem}
+  .card-copy .detours{font-size:.72rem;color:var(--ink-muted)}
   .thumbnail{position:relative;width:3.5rem;height:2.25rem;display:grid;place-items:center;border-radius:.3rem;overflow:hidden;background:var(--dark);color:var(--dark-ink);font:700 .95rem ui-monospace,monospace}
   .thumbnail canvas:not([hidden]){position:absolute;inset:0;display:block;width:100%;height:100%}
   .stage,.empty-stage{position:relative;border-radius:.5rem;background:var(--dark);color:var(--dark-ink);overflow:hidden}

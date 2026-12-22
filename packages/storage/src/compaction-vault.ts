@@ -51,7 +51,8 @@ export async function publishReel(db:IDBDatabase,vault:FileSystemDirectoryHandle
     checkSignal(signal);
     const id=prefix+'-'+crypto.randomUUID(); staged.push(id);
     const file=await directory.getFileHandle(id,{create:true});
-    const writer=await file.createSyncAccessHandle();
+    // Sync access handles exist in workers; keep the module usable from any lib.
+    const writer=await (file as FileSystemFileHandle & {createSyncAccessHandle(): {write(bytes: ArrayBuffer, options?: {at?: number}): number; flush(): void; close(): void}}).createSyncAccessHandle();
     try {if(writer.write(bytes,{at:0})!==bytes.byteLength)throw new Error('Short immutable media write');writer.flush();}
     finally{writer.close();}
     const hash=await sha(bytes);

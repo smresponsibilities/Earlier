@@ -8,7 +8,7 @@ const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/') { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>Fixture</title>'); return; }
-    const file = /^\/(index|vault|vault-worker|search-storage|maintenance|compaction-vault|search|chaptering)\.ts$/.exec(url.pathname)?.[1];
+    const file = /^\/(index|vault|vault-worker|search-storage|search-sync|maintenance|compaction-vault|search|chaptering)\.ts$/.exec(url.pathname)?.[1];
     if (!file) { res.writeHead(404); res.end(); return; }
     let code = await readFile(new URL('../../packages/' + (file === 'search' || file === 'chaptering' ? 'core' : 'storage') + '/src/' + file + '.ts', import.meta.url), 'utf8');
     code = code.replace('../../core/src/search.ts', './search.ts');

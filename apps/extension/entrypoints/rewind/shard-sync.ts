@@ -49,7 +49,9 @@ export function computeShardFrames(rows: readonly Frame[], segments: readonly Se
     const key = blockKeyOf(frame, groups);
     const block = key ? blocks.get(key) : undefined;
     if (!origin || !key || !block) continue;
-    const title = overrides?.titles?.get(frame.id) ?? edits[key]?.title ?? block.captured ?? new URL(origin).hostname;
+    // An empty label means the user cleared the custom name, so the stored
+    // edit must not shadow the captured title or hostname with "".
+    const title = overrides?.titles?.get(frame.id) || edits[key]?.title || block.captured || new URL(origin).hostname;
     out.push({
       key,
       frame: {

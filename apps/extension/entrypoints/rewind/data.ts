@@ -159,7 +159,9 @@ export async function loadCompactionStrip(segment: string): Promise<Blob | undef
     const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY);
     const row = await inspectReel(db, dir, segment);
     if (!row) return undefined;
-    return await (await dir.getFileHandle(row.sprite.id)).getFile();
+    // Sprite strips are written under the vault's compactions/ subdirectory.
+    const files = await dir.getDirectoryHandle('compactions');
+    return await (await files.getFileHandle(row.sprite.id)).getFile();
   } finally { db.close(); }
 }
 

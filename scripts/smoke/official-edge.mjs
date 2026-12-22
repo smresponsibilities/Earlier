@@ -44,7 +44,10 @@ async function launchSignedChromium(chromium, profile, dist, brand, options) {
       ...(options.native ? {headless:false,viewport:null} : {}),
       // Playwright connects over its built-in remote-debugging pipe.
       args:['--enable-unsafe-extension-debugging','--no-first-run','--no-default-browser-check',
-        ...(options.native ? ['--start-maximized','--remote-debugging-port=0'] : [])],
+        ...(options.native ? ['--start-maximized','--remote-debugging-port=0'] : []),
+        // Optional override for scaled test desktops (125% Windows defaults
+        // render devicePixelRatio 1.25 and the gate pins DPR 1 or 2).
+        ...(process.env.EARLIER_FORCE_DSF ? ['--force-device-scale-factor=' + process.env.EARLIER_FORCE_DSF] : [])],
     });
     const browser=context.browser();
     assert(browser,'Could not open the CDP browser session for official Edge');

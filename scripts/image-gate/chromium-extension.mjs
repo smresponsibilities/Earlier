@@ -85,7 +85,7 @@ try {
   await background.evaluate(() => chrome.offscreen.closeDocument());
   const received=await page.evaluate(() => chrome.runtime.sendMessage(window.__imageFixture));
   assert.equal(received?.duplicate,true,JSON.stringify(received));
-  const save=page.locator('.manual-save button');
+  const save=page.locator('.manual-save .save-current');
   const saveStatus=page.locator('.manual-save [role="status"]');
   await save.waitFor();
   assert.equal(await save.textContent(),'Save current tab');
@@ -289,9 +289,11 @@ try {
   await overview.getByRole('checkbox', {name:'Pinned'}).check();
   await overview.locator('.card').filter({hasText:'Saved documentation'}).waitFor();
   await overview.getByRole('searchbox').fill('no-match');
-  await overview.getByText('No matching segments.').waitFor();
+  await overview.getByText('No matching moments.').waitFor();
   await overview.getByRole('searchbox').fill('docum');
-  await overview.locator('.card').filter({hasText:'Saved documentation'}).click();
+  // Cross-day search renders per-frame result rows; clicking one must open
+  // the matching block at the exact matching moment (jumpToResult).
+  await overview.locator('.result').filter({hasText:'Saved documentation'}).first().click();
   await overview.getByRole('button', {name:'Play saved moments'}).click();
   await overview.getByRole('button', {name:'Play saved moments'}).waitFor();
   assert.equal(await overview.getByRole('slider',{name:'Moment'}).inputValue(), '1');

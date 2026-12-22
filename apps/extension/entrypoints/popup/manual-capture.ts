@@ -4,7 +4,7 @@ import { dayKey } from '../rewind/model';
 import { safeTitle } from '../../media/session';
 import { makeVaultClient } from '../../media/vault-client';
 import { CaptureCoordinator, type CaptureSnapshot } from '../../media/capture-coordinator';
-import { projectManualImageReply } from '../../media/protocol';
+import { encodeBase64, projectManualImageReply } from '../../media/protocol';
 import { manualCaptureThrottle } from './throttle';
 import { resolveActiveTab, type ActiveTab } from './active-tab';
 
@@ -20,12 +20,6 @@ const failureMessage: Record<Phase,string> = {
 };
 type Settings = { pauseUntil?: number; excludedDomains?: string[] };
 type Frame = { image: Blob; digest: string };
-const base64Bytes = (bytes: Uint8Array) => {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000)
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(binary);
-};
 
 export function mountManualCapture(target: HTMLElement) {
   const section = document.createElement('section');
@@ -36,6 +30,9 @@ export function mountManualCapture(target: HTMLElement) {
   code.textContent = '01 / CAPTURE';
   const button = document.createElement('button');
   button.type = 'button';
+  // Explicit classes keep the primary save button and the hidden "Save
+  // anyway" action distinct for assistive tech and test selectors alike.
+  button.className = 'save-current';
   button.textContent = 'Save current tab';
   const privacy = document.createElement('p');
   privacy.textContent = 'Manual Save takes one screenshot of the visible tab and stores it on this device.';
@@ -43,6 +40,7 @@ export function mountManualCapture(target: HTMLElement) {
   status.setAttribute('role','status');
   const saveAnyway = document.createElement('button');
   saveAnyway.type = 'button';
+  saveAnyway.className = 'save-anyway';
   saveAnyway.textContent = 'Save anyway';
   saveAnyway.hidden = true;
   const openSaved = document.createElement('a');
@@ -195,7 +193,7 @@ export function mountManualCapture(target: HTMLElement) {
               // storage and returns the encoded WebP.
               const reply = await browser.runtime.sendMessage({
                 route: 'manual-image',
-                jpeg: 'data:image/jpeg;base64,' + base64Bytes(input),
+                jpeg: 'data:image/jpeg;base64,' + encodeBase64(input),
                 navigation: {tabId: pinned.tabId, openerTabId: null,
                   navigationId: 'w' + String(pinned.windowId), url: pinned.url},
                 dedup: !force,

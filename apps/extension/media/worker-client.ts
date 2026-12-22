@@ -35,13 +35,6 @@ async function process(request: ImageRequest): Promise<TransferImage> {
     if (current) idle = setTimeout(dispose, 15000);
   }
 }
-export async function runImage(request: ImageRequest): Promise<ImageMetadata> {
-  const result = await process(request);
-  if (result.duplicate) return result;
-  const { hash, duplicate, width, height, bytes, mime } = result;
-  return { hash, duplicate, width, height, bytes, mime };
-}
-
 /** Manual saves need the encoded WebP bytes, not only their size. */
 export async function runImageWithBuffer(request: ImageRequest): Promise<TransferImage> {
   return process(request);

@@ -2,11 +2,10 @@ import { defineBackground } from 'wxt/utils/define-background';
 import { browser } from 'wxt/browser';
 import { registerOnboarding } from './welcome/install';
 import { singleFlightOffscreen } from '../media/chromium-offscreen';
-import { projectImageMetadata, validManualImageRequest, validSyntheticRequest } from '../media/protocol';
+import { projectImageMetadata, toImageReplyWire, validManualImageRequest, validSyntheticRequest, type ImageReplyWire } from '../media/protocol';
 import { readImageSession } from '../media/session';
 import { isPackageSender } from '../media/sender';
 import { ImageWorkerUnavailable, runImageWithBuffer } from '../media/worker-client';
-import type { TransferImage } from '../media/storage-seam';
 import { registerForegroundCapture } from '../media/foreground-background';
 
 export default defineBackground(() => {
@@ -47,27 +46,28 @@ export default defineBackground(() => {
       // and reopening the popup still skips visually identical screens.
       const session = await readImageSession(browser.storage.session, navigation);
       const request = { route: 'synthetic-image' as const, jpeg: message.jpeg, previousHash: dedup ? session.hash : undefined };
-      let reply: TransferImage;
+      let wire: ImageReplyWire;
       if (import.meta.env.FIREFOX) {
-        try { reply = await runImageWithBuffer(request); }
+        try { wire = toImageReplyWire(await runImageWithBuffer(request)); }
         catch (error) {
           if (!(error instanceof ImageWorkerUnavailable)) throw error;
           const { firefoxEventPageImageFallback } = await import('../media/firefox-fallback');
-          reply = await firefoxEventPageImageFallback(request);
+          wire = toImageReplyWire(await firefoxEventPageImageFallback(request));
         }
       }
       else {
         if (!createDocument) throw new Error('Offscreen unavailable');
         await createDocument();
-        reply = await browser.runtime.sendMessage({ ...request, route: 'offscreen-image' }) as TransferImage;
+        wire = await browser.runtime.sendMessage({ ...request, route: 'offscreen-image' }) as ImageReplyWire;
       }
-      const metadata = projectImageMetadata(reply);
+      const metadata = projectImageMetadata(wire.metadata);
       if (!metadata.duplicate) await session.save(metadata.hash);
       if (!manual) return metadata;
       if (metadata.duplicate) return { metadata };
-      const buffer = 'buffer' in reply ? reply.buffer : undefined;
-      if (!(buffer instanceof ArrayBuffer) || buffer.byteLength !== metadata.bytes) throw new Error('Image processing unavailable');
-      return { metadata, buffer };
+      // The WebP crosses to the popup as base64 (runtime.sendMessage
+      // JSON-serializes ArrayBuffer into {} on Chromium); the popup decodes it.
+      if (typeof wire.webp !== 'string' || !wire.webp) throw new Error('Image processing unavailable');
+      return { metadata, webp: wire.webp };
     })().then(respond, () => respond({ error: 'Image processing unavailable' })).finally(() => { working = false; completed=undefined; });
     return true;
   });

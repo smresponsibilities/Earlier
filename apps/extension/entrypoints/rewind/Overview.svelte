@@ -466,10 +466,10 @@
     return () => { current = false; };
   });
 
-  function select(b: Block, focus: boolean) {
+  function select(b: Block, focus: boolean, at = 0) {
     stopPlayback();
     cancelAnimationFrame(raf);
-    selected = b.id; step = 0;
+    selected = b.id; step = at;
     if (focus) void tick().then(() => detail?.focus());
   }
   function selectDay(value: string) { stopPlayback(); cancelAnimationFrame(raf); day = value; count = 24; selected = ''; step = 0; return requestDay(value); }
@@ -478,7 +478,7 @@
     if (row.day !== day) await selectDay(row.day);
     if (row.id.startsWith('visit:')) { status = 'Imported visit: no saved screenshot for this moment.'; return; }
     const block = blocks.find(b => b.moments.some(m => m.frame === row.id));
-    if (block) select(block, true);
+    if (block) select(block, true, Math.max(0, block.moments.findIndex(m => m.frame === row.id)));
     else status = 'Open this day to inspect the moment.';
   }
   function scrub(event: PointerEvent, block: Block) {

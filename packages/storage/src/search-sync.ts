@@ -1,6 +1,6 @@
 import { compactBefore, loadMonth, type Change } from './search-storage.ts';
 import type { SearchFrame } from '../../core/src/search.ts';
-import { commit, readRequest } from './vault.ts';
+import { commit } from './vault.ts';
 
 /**
  * Searchable-copy patches for frames that already exist in the vault. A patch

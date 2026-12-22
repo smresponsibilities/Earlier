@@ -122,7 +122,9 @@ export function registerForegroundOffscreen() {
   browser.runtime.onMessage.addListener((m,sender,reply)=>{
     if(sender.id!==browser.runtime.id||sender.tab||(sender.frameId!==undefined&&sender.frameId!==0)||
         sender.url!==undefined&&sender.url!==new URL('background.js',browser.runtime.getURL('/')).href||
-        !isExactRecord(m,['kind','id'],['streamId','origin','expiresAt'])||typeof m.id!=='string'||
+        // segmentId/zoomFactor/title accompany begin since sessions own their
+        // segment and frames carry real page metadata.
+        !isExactRecord(m,['kind','id'],['streamId','origin','expiresAt','segmentId','zoomFactor','title'])||typeof m.id!=='string'||
         !/^[0-9a-f-]{36}$/.test(m.id))return;
     if(m.kind==='foreground-offscreen/stop'){
       if(canceled.size>=64)canceled.delete(canceled.values().next().value!);

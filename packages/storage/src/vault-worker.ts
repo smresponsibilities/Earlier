@@ -43,7 +43,8 @@ async function writeFrame(dir: FileSystemDirectoryHandle, frame: Draft, bytes: A
     return { id:frame.id, ts:frame.ts, day:frame.day, segment:frame.segment, domain:frame.domain, url:frame.url,
       file, bytes:bytes.byteLength, reelOffsetMs:frame.reelOffsetMs ?? null, stripIndex:frame.stripIndex ?? null,
       dpr:frame.dpr ?? 1, zoomFactor:frame.zoomFactor ?? 1, source:frame.source ?? 'browser',
-      ...(safeText(frame.title, 512) ? {title:safeText(frame.title, 512)} : {}) };
+      ...(safeText(frame.title, 512) ? {title:safeText(frame.title, 512)} : {}),
+      ...(ratio(frame.scrollRatio) !== undefined ? {scrollRatio:ratio(frame.scrollRatio)} : {}) };
   } catch (error) {
     await remove(dir, file).catch(() => {});
     throw error;
@@ -91,6 +92,7 @@ const isQuota = (e: unknown) => e instanceof DOMException && e.name === 'QuotaEx
 const safeText = (value: unknown, max: number) => typeof value === 'string' ? value.slice(0, max) : '';
 const positive = (n: number | undefined) => typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 1;
 const offset = (n: number | null | undefined) => typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
+const ratio = (n: number | undefined) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1 ? n : undefined;
 const DAY = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
 const manualCursorId = 'vault-manual-burst-v1';
 type ManualCursor = {id: string; frame: string};
@@ -161,11 +163,13 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
     // The sanitized title must reach the stored frame row as well as the
     // searchable copy: Overview cards render stored titles next to origins.
     const title = safeText(f.title, 512);
+    const scrollRatio = ratio(f.scrollRatio);
     const draft: Draft = {
       id:f.id,ts:f.ts,day:f.day,segment:parent.id,domain:safeText(f.domain, 255),url:safeText(f.url, 4096),
       dpr:positive(f.dpr),zoomFactor:positive(f.zoomFactor),reelOffsetMs:offset(f.reelOffsetMs),stripIndex:offset(f.stripIndex),
       source:f.source === 'desktop' ? 'desktop' : 'browser',
       ...(title ? {title} : {}),
+      ...(scrollRatio !== undefined ? {scrollRatio} : {}),
     };
     changes.push({version:1,monthKey,op:'upsert',payload:{id:draft.id,day:draft.day,url:draft.url,title,
       headings:Array.isArray(f.headings) ? f.headings.slice(0, 24).map(v => safeText(v, 256)) : undefined,

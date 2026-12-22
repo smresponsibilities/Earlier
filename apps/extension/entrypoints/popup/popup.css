@@ -29,6 +29,8 @@ body { margin: 0; padding: 14px; }
 .manual-save > button::before { content: ''; display: inline-block; width: 8px; height: 11px; margin-inline-end: 9px; clip-path: polygon(0 0,100% 50%,0 100%); background: var(--accent); }
 .manual-save [role="status"]:not(:empty) { padding: 6px 8px; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--ink); }
 .manual-save canvas { display: block; width: 100%; height: auto; border-radius: var(--radius-sm); background: var(--dial-ink); }
+.popup-indexing { display: flex; align-items: center; gap: 6px; margin: 8px 0 2px; font-size: .82rem; color: var(--ink-muted); }
+.popup-indexing input { accent-color: var(--accent); }
 .popup-controls { display: flex; flex-wrap: wrap; gap: 5px; margin: 10px 0 2px; }
 .popup-details { margin-top: 10px; border-block: 1px solid var(--border); }
 .popup-details summary { min-height: 36px; padding: 7px 1px; font-weight: 650; }

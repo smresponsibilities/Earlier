@@ -3,6 +3,7 @@ export interface Frame {
   file: string; bytes: number;
   reelOffsetMs: number | null; stripIndex: number | null; dpr: number; zoomFactor: number; source: 'browser' | 'desktop';
   title?: string;
+  scrollRatio?: number;
 }
 export interface Segment { id: string; day: string; start: number; status: string; pinned: boolean;
   reelPath?: string | null; reelCodec?: string | null; stripPath?: string | null; aiSummary?: string | null;
@@ -11,6 +12,7 @@ export interface Draft { id: string; day: string; ts: number; segment: string; d
   manualBurst?: boolean;
   title?: string; headings?: readonly string[]; visibleText?: string; bucket?: string;
   reelOffsetMs?: number | null; stripIndex?: number | null; dpr?: number; zoomFactor?: number; source?: 'browser' | 'desktop';
+  scrollRatio?: number;
 }
 export const DIRECTORY = 'earlier-vault-v1';
 export function openVault(name = 'earlier-vault-v1'): Promise<IDBDatabase> {

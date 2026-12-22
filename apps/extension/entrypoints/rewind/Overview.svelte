@@ -505,6 +505,29 @@
     try { await browser.tabs.create({url: origin}); }
     catch { status = 'Could not open the saved site.'; }
   }
+  // Scroll restoration helper serialized into the page by scripting.executeScript.
+  function restoreScrollRatio(ratio: number) {
+    const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    if (max > 0) window.scrollTo(0, Math.min(max, Math.max(0, ratio * max)));
+  }
+  async function jumpBack(m: Moment) {
+    const origin = safeOrigin(m.origin);
+    if (!origin) return;
+    try {
+      const tab = await browser.tabs.create({url: origin, active: true});
+      if (m.scrollRatio === undefined) return;
+      const done = await new Promise<number | null>(resolve => {
+        const listener = (tabId: number, info: {status?: string}) => {
+          if (tabId === tab.id && info.status === 'complete') { browser.tabs.onUpdated.removeListener(listener); resolve(tabId); }
+        };
+        browser.tabs.onUpdated.addListener(listener);
+        setTimeout(() => { browser.tabs.onUpdated.removeListener(listener); resolve(null); }, 15000);
+      });
+      if (done === null) { status = 'The page did not finish loading, so scroll was not restored.'; return; }
+      await browser.scripting.executeScript({target: {tabId: done}, func: restoreScrollRatio, args: [m.scrollRatio]});
+      status = 'Jumped back. Scroll restored within ±5%.';
+    } catch { status = 'Could not jump back to this moment. Site access is required to restore scroll.'; }
+  }
   const position = (ts: number) => {
     const d = new Date(ts);
     return (d.getHours() * 60 + d.getMinutes()) / 14.4;
@@ -636,6 +659,9 @@
             <p>Exported video is a separate copy on disk. Deleting captures in Earlier does not delete that copy.</p>
           {/if}
           <button onclick={() => void openSite(block.origin)}>Open saved site</button>
+          {#if active?.moments[step]?.scrollRatio !== undefined}
+            <button onclick={() => { const m = active?.moments[step]; if (m) void jumpBack(m); }}>Jump back to moment</button>
+          {/if}
           <button onclick={() => void restoreSites(block)}>Restore saved sites in a new window</button>
           </div>
         {:else}

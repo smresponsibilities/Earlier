@@ -56,6 +56,32 @@ does not grant it or start recording. Firefox stays manual-only.
   Tier 2 is off; policy and consent changes reschedule or tear down the alarm
   immediately.
 
+## Opt-in page context and jump back (T-33)
+
+- "Index visible page text & scroll position" is a separate popup setting,
+  default off and independent of screenshot saving. When it is off, no script
+  is ever injected and stored frames carry no `visibleText`, `headings` or
+  `scrollRatio`.
+- When it is on, an under-4 KiB self-contained helper is injected with
+  `browser.scripting.executeScript` after the `PolicyEngine` accepted the
+  capture (activeTab covers Manual Save; Tier 2 host grants cover scheduled
+  sampling, with a minimum 4-second per-tab injection cooldown). It extracts
+  the page title, up to 12 `H1–H3` headings, at most 1200 characters of
+  visible viewport text (form fields, contenteditable regions, password or
+  card inputs, `nav`/`footer`/`script`/`style` and their descendants are
+  excluded), the normalized scroll ratio, and a safe heading anchor when one
+  exists. The anchor drives no fragment navigation until a separate
+  `#:~:text=` opt-in ships.
+- The vault stores the sanitized `headings`, `visibleText` and `scrollRatio`
+  on the frame row and indexes the text in `search_shards`, so an in-viewport
+  phrase finds the exact frame with a snippet.
+- "Jump back to moment" in Overview opens the stored safe origin and restores
+  the captured scroll ratio with a one-shot `scripting.executeScript`
+  (±5% on scrollable pages); restoring scroll requires site access, so on a
+  Tier 1 install the button simply opens the page. Tracking parameters
+  (`utm_*`, `fbclid`, `gclid`, …) are stripped by `stripTrackingQuery`
+  wherever a canonical URL is materialized; stored URLs remain origin-only.
+
 ## Boundaries
 
 - Manual Save remains a separate, deliberate action. A recording session

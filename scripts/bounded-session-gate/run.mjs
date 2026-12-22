@@ -86,7 +86,7 @@ async function prepare(){
   await cp(source,dist,{recursive:true});
   const path=join(dist,'manifest.json');
   const manifest=JSON.parse(await readFile(path,'utf8'));
-  assert.deepEqual((manifest.permissions??[]).sort(),['activeTab','offscreen','storage']);
+  assert.deepEqual((manifest.permissions??[]).sort(),['activeTab','offscreen','scripting','storage']);
   assert(manifest.optional_permissions?.includes('tabCapture')&&!(manifest.permissions??[]).includes('tabCapture'));
   // Tier 2 (T-31) declares optional host origins; they are only ever held
   // behind an explicit runtime request, so the declaration is pinned here

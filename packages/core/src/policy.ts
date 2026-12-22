@@ -192,3 +192,17 @@ export function verifyPostCaptureUrl(initialUrl: string, finalTabUrl: string): b
   const after = parseCaptureUrl(finalTabUrl);
   return before !== null && after !== null && before.href === after.href;
 }
+
+const TRACKING_PARAMETER = /^(?:utm_[a-z0-9_-]+|fbclid|gclid|dclid|msclkid|mc_[a-z]+|yclid|twclid|igshid|_hsenc|_hsmi|vero_id|wickedid|hhid|pk_[a-z]+|s_kwcid|tm_[a-z]+|cil|li_fat_id|suid|mkt_tok|oly_anon_id|oly_enc_id|rb_clickid|ttclid|vridd|trk_[a-z]+|cid|affid|sid)$/i;
+
+/** Canonical form of a URL: tracking parameters removed, nothing else touched. */
+export function stripTrackingQuery(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const url = parseCaptureUrl(raw);
+  if (!url) return undefined;
+  const params = [...url.searchParams.entries()].filter(([name]) => !TRACKING_PARAMETER.test(name));
+  url.search = '';
+  for (const [name, value] of params) url.searchParams.append(name, value);
+  url.hash = '';
+  return url.href;
+}

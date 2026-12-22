@@ -33,7 +33,7 @@ for (const browser of ['chrome', 'edge', 'firefox']) {
   assert.equal(manifest.incognito, 'not_allowed');
   assert.equal(manifest.content_security_policy.extension_pages, csp);
   for (const key of blocked) assert(!manifest[key]?.length && (Array.isArray(manifest[key]) || manifest[key] === undefined), browser + ': unexpected ' + key);
-  assert.deepEqual((manifest.permissions ?? []).toSorted(), firefox ? ['activeTab', 'storage'] : ['activeTab', 'offscreen', 'storage'], browser + ': unexpected mandatory permission');
+  assert.deepEqual((manifest.permissions ?? []).toSorted(), firefox ? ['activeTab', 'scripting', 'storage'] : ['activeTab', 'offscreen', 'scripting', 'storage'], browser + ': unexpected mandatory permission');
   // Tier 2 continuous capture is strictly opt-in: hosts, alarms and idle are
   // optional and requested at runtime; mandatory host permissions stay banned.
   assert.deepEqual(manifest.optional_permissions?.toSorted(), firefox ? ['alarms', 'history', 'idle'] : ['alarms', 'history', 'idle', 'tabCapture'], browser + ': unexpected optional permission');

@@ -5,6 +5,7 @@ import { safeTitle } from '../../media/session';
 import { makeVaultClient } from '../../media/vault-client';
 import { CaptureCoordinator, type CaptureSnapshot } from '../../media/capture-coordinator';
 import { encodeBase64, projectManualImageReply } from '../../media/protocol';
+import { pageContextScript, parsePageContextResult, type PageContext } from '../../media/page-context';
 import { manualCaptureThrottle } from './throttle';
 import { resolveActiveTab, type ActiveTab } from './active-tab';
 
@@ -18,8 +19,8 @@ const failureMessage: Record<Phase,string> = {
   encode: 'Earlier could not prepare the screenshot. Nothing was saved.',
   storage: 'Earlier could not save the screenshot to local storage.',
 };
-type Settings = { pauseUntil?: number; excludedDomains?: string[] };
-type Frame = { image: Blob; digest: string };
+type Settings = { pauseUntil?: number; excludedDomains?: string[]; pageTextIndexing?: boolean };
+type Frame = { image: Blob; digest: string; context?: PageContext };
 
 export function mountManualCapture(target: HTMLElement) {
   const section = document.createElement('section');
@@ -132,6 +133,7 @@ export function mountManualCapture(target: HTMLElement) {
     const clickedEpoch = epoch;
     let phase: Phase = 'tab';
     let rateLimited = false, eligibleSnapshot = false;
+    let extractedContext: PageContext | undefined;
     let committed: { scope: ActiveTab; frame: Frame } | null = null;
     void (async () => {
       if (!navigator.locks || !browser.storage.session || typeof browser.tabs.captureVisibleTab !== 'function') return 'unsupported';
@@ -180,20 +182,33 @@ export function mountManualCapture(target: HTMLElement) {
               const latest = await snapshot();
               if (!latest || !new PolicyEngine({block:options.excludedDomains,pauseUntil:options.pauseUntil})
                 .shouldCapture(latest)) throw new Error('Tab changed');
+              // Opt-in page context (T-33): the extractor only runs after the
+              // policy accepted this tab, and activeTab covers the injection.
+              let context: PageContext | undefined;
+              if (options.pageTextIndexing === true) {
+                try {
+                  const [injection] = await browser.scripting.executeScript({
+                    target: { tabId: pinned.tabId },
+                    func: pageContextScript,
+                  }).catch(() => []);
+                  context = parsePageContextResult(injection?.result);
+                } catch { context = undefined; }
+              }
+              extractedContext = context;
               const input = await browser.tabs.captureVisibleTab(windowId,format);
               phase = 'encode';
               const marker = 'data:image/jpeg;base64,';
               if (typeof input !== 'string' || !input.startsWith(marker)) throw new Error('Unexpected capture encoding');
               return Uint8Array.from(atob(input.slice(marker.length)), c => c.charCodeAt(0));
             },
-            prepare: async input => {
+            prepare: async jpeg => {
               phase = 'encode';
               // No popup-side encoder or digest: the shared background pipeline
               // dedups by dHash keyed to this navigation identity in session
               // storage and returns the encoded WebP.
               const reply = await browser.runtime.sendMessage({
                 route: 'manual-image',
-                jpeg: 'data:image/jpeg;base64,' + encodeBase64(input),
+                jpeg: 'data:image/jpeg;base64,' + encodeBase64(jpeg),
                 navigation: {tabId: pinned.tabId, openerTabId: null,
                   navigationId: 'w' + String(pinned.windowId), url: pinned.url},
                 dedup: !force,
@@ -201,7 +216,7 @@ export function mountManualCapture(target: HTMLElement) {
               const projected = projectManualImageReply(reply);
               if (projected.metadata.duplicate) return null;
               if (!projected.buffer) throw new Error('Unsupported screenshot format');
-              return {image: new Blob([projected.buffer],{type:'image/webp'}), digest: projected.metadata.hash};
+              return {image: new Blob([projected.buffer],{type:'image/webp'}), digest: projected.metadata.hash, context: extractedContext};
             },
             commit: async (frame, authorize) => {
               phase = 'storage';
@@ -216,7 +231,10 @@ export function mountManualCapture(target: HTMLElement) {
                 domain:canonicalCaptureHost(origin),url:origin.origin+'/',
                 dpr: window.devicePixelRatio,
                 zoomFactor: typeof zoom === 'number' && Number.isFinite(zoom) && zoom > 0 ? zoom : 1,
-                ...(title ? {title} : {})},await frame.image.arrayBuffer(),authorize);
+                ...(title ? {title} : {}),
+                ...(frame.context?.headings?.length ? {headings: frame.context.headings} : {}),
+                ...(frame.context?.text ? {visibleText: frame.context.text} : {}),
+                ...(frame.context ? {scrollRatio: frame.context.scrollRatio} : {})},await frame.image.arrayBuffer(),authorize);
               committed = {scope:pinned,frame};
               return true;
             },

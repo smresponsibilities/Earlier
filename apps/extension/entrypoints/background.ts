@@ -10,6 +10,7 @@ import { registerForegroundCapture } from '../media/foreground-background';
 import { AUTO_CAPTURE_KEY, createAutoCaptureState } from '../media/auto-capture';
 import { createTier2Sampler } from '../media/tier2-capture';
 import { makeVaultClient } from '../media/vault-client';
+import { PAGE_CONTEXT_COOLDOWN_MS, pageContextScript } from '../media/page-context';
 
 export default defineBackground(() => {
   registerOnboarding();
@@ -92,8 +93,19 @@ export default defineBackground(() => {
     sessionGet: key => browser.storage.session.get(key).then(map => map[key]),
     sessionSet: (key, value) => browser.storage.session.set({ [key]: value }).then(() => undefined),
     badge: text => browser.action.setBadgeText({ text: text === '' ? '' : text }).then(() => undefined),
+    extract: async tabId => {
+      const current: unknown = (await browser.storage.local.get('earlier-privacy-v1'))['earlier-privacy-v1'];
+      if (!(current as { pageTextIndexing?: boolean } | undefined)?.pageTextIndexing) return undefined;
+      // Minimum four seconds between injections into the same tab.
+      const last = extractionCooldown.get(tabId);
+      if (last !== undefined && Date.now() - last < PAGE_CONTEXT_COOLDOWN_MS) return undefined;
+      extractionCooldown.set(tabId, Date.now());
+      const [injection] = await browser.scripting.executeScript({ target: { tabId }, func: pageContextScript }).catch(() => []);
+      return injection?.result;
+    },
   });
   let tier2Alarm: string | undefined;
+  const extractionCooldown = new Map<number, number>();
   const stopTier2Alarm = async () => {
     if (tier2Alarm) { await browser.alarms?.clear(tier2Alarm).catch(() => {}); tier2Alarm = undefined; }
   };

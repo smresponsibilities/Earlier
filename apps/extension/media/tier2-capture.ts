@@ -3,6 +3,7 @@ import { PolicyEngine, type CaptureContext } from '../../../packages/core/src/po
 import { projectImageMetadata, encodeBase64, type ImageReplyWire } from './protocol';
 import { dayKey } from '../entrypoints/rewind/model';
 import { safeTitle, readImageSession } from './session';
+import { parsePageContextResult, type PageContext } from './page-context';
 import type { Draft } from '../../../packages/storage/src/vault';
 import type { AutoCaptureState, createAutoCaptureState } from './auto-capture';
 
@@ -29,6 +30,8 @@ export interface Tier2Ports {
     previousHash?: string): Promise<ImageReplyWire>;
   /** Durable vault write of the encoded WebP; runs off the service worker thread. */
   put(frame: Draft, webp: string): Promise<unknown>;
+  /** Opt-in page-context extraction (T-33); the implementation owns the 4s per-tab cooldown. */
+  extract?(tabId: number): Promise<unknown>;
   sessionGet(key: string): Promise<unknown>;
   sessionSet(key: string, value: unknown): Promise<void>;
   badge(text: Tier2Badge): Promise<void>;
@@ -146,6 +149,7 @@ type Tier2Frame = { webp: string; hash: string; draft: Draft };
 function buildCoordinator(ports: Tier2Ports, context: CaptureContext, policy: PolicyEngine,
   transitionInfo: Tier2Transition, tab: Tier2Tab, window: Tier2Window):
   CaptureCoordinator<Tier2Frame> {
+  let pageContext: PageContext | undefined;
   return new CaptureCoordinator<Tier2Frame>({
     now: () => performance.now(),
     policy: () => policy,
@@ -163,6 +167,14 @@ function buildCoordinator(ports: Tier2Ports, context: CaptureContext, policy: Po
       };
     },
     acquire: async windowId => {
+      // Opt-in page context (T-33): extraction runs before the screenshot so
+      // the text and scroll match the captured view. The implementation owns
+      // the opt-in check and the 4-second per-tab injection cooldown.
+      if (ports.extract) {
+        pageContext = await ports.extract(tab.id)
+          .then(value => parsePageContextResult(value))
+          .catch(() => undefined);
+      }
       const jpeg = await ports.captureVisibleTab(windowId);
       if (typeof jpeg !== 'string' || !jpeg.startsWith('data:image/jpeg;base64,')) throw new Error('Unexpected capture encoding');
       return Uint8Array.from(atob(jpeg.slice('data:image/jpeg;base64,'.length)), c => c.charCodeAt(0));
@@ -188,6 +200,9 @@ function buildCoordinator(ports: Tier2Ports, context: CaptureContext, policy: Po
         domain: canonicalHost(origin), url: origin.origin + '/',
         zoomFactor: typeof zoom === 'number' && Number.isFinite(zoom) && zoom > 0 ? zoom : 1,
         ...(title ? { title } : {}),
+        ...(pageContext?.headings?.length ? { headings: pageContext.headings } : {}),
+        ...(pageContext?.text ? { visibleText: pageContext.text } : {}),
+        ...(pageContext ? { scrollRatio: pageContext.scrollRatio } : {}),
       };
       return { webp: reply.webp, hash: metadata.hash, draft };
     },

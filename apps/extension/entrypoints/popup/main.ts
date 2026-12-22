@@ -12,7 +12,7 @@ import { mountForegroundSession } from './foreground-session';
 import { mountRecovery } from './recovery';
 
 const KEY = 'earlier-privacy-v1';
-type Settings = { pauseUntil?: number; excludedDomains?: string[] };
+type Settings = { pauseUntil?: number; excludedDomains?: string[]; pageTextIndexing?: boolean };
 const target = document.getElementById('app');
 if (!target) throw new Error('Missing popup mount');
 
@@ -86,6 +86,7 @@ async function refresh() {
     if (b.textContent?.startsWith('Pause')) b.hidden = paused;
     if (b.textContent === 'Resume manual saving') b.hidden = !paused;
   }
+  indexingBox.checked = prior.pageTextIndexing === true;
 }
 action('Pause 15 min', () => update(() => ({pauseUntil: Date.now() + 900_000})));
 action('Pause 1 hour', () => update(() => ({pauseUntil: Date.now() + 3_600_000})));
@@ -101,6 +102,20 @@ action('Exclude this site', async () => {
   const host = exclusionHost(tab.url);
   await update(prior => ({excludedDomains: [...new Set([...(Array.isArray(prior.excludedDomains) ? prior.excludedDomains : []), host])]}));
 });
+// Opt-in page-context indexing (T-33): default off and independent of screenshots.
+const indexingLabel = document.createElement('label');
+indexingLabel.className = 'popup-indexing';
+const indexingBox = document.createElement('input');
+indexingBox.type = 'checkbox';
+indexingLabel.append(indexingBox, document.createTextNode(' Index visible page text & scroll position'));
+indexingBox.addEventListener('change', event => {
+  if (!event.isTrusted) { event.preventDefault(); return; }
+  const next = (event.target as HTMLInputElement).checked;
+  void update(() => ({pageTextIndexing: next})).then(refresh).catch(() => {
+    state.textContent = 'Could not update local capture settings.';
+  });
+});
+actions.append(indexingLabel);
 mountManualCapture(anchor('popup-manual-capture'));
 mountRecovery(anchor('popup-recovery'));
 action('Forget 15m',async () => {

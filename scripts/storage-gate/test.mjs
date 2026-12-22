@@ -27,7 +27,7 @@ const server = createServer(async (req, res) => {
       res.end(stripTypeScriptTypes(source, { mode: 'transform' }));
       return;
     }
-    const file = /^\/(index|vault|vault-worker|reel-redact|search-storage|search-sync|maintenance|compaction-vault|search|chaptering)\.ts$/.exec(url.pathname)?.[1];
+    const file = /^\/(index|client|vault|vault-worker|reel-redact|search-storage|search-sync|maintenance|compaction-vault|search|chaptering)\.ts$/.exec(url.pathname)?.[1];
     if (!file) { res.writeHead(404); res.end(); return; }
     const base = file === 'search' || file === 'chaptering' ? 'core' : file === 'reel-redact' ? 'storage' : 'storage';
     let code = await readFile(new URL('../../packages/' + base + '/src/' + file + '.ts', import.meta.url), 'utf8');

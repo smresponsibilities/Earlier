@@ -13,7 +13,7 @@ const repo=new URL('../../',import.meta.url);
 const routes = new Map([
  ['/compaction.ts','packages/media/src/compaction.ts'],
  ['/core/src/dhash.ts','packages/core/src/dhash.ts'],
- ...['index','vault','vault-worker','reel-redact','search-storage','search-sync','maintenance','compaction-vault','compaction-vault-worker'].map(name=>['/storage/'+name+'.ts','packages/storage/src/'+name+'.ts']),
+ ...['index','client','vault','vault-worker','reel-redact','search-storage','search-sync','maintenance','compaction-vault','compaction-vault-worker'].map(name=>['/storage/'+name+'.ts','packages/storage/src/'+name+'.ts']),
  ...['search','chaptering'].map(name=>['/core/src/'+name+'.ts','packages/core/src/'+name+'.ts']),
  ['/media/src/compaction.ts','packages/media/src/compaction.ts'],
  ['/mediabunny.mjs',recovery ? 'packages/media/node_modules/mediabunny/dist/bundles/mediabunny.mjs' : 'node_modules/mediabunny/dist/bundles/mediabunny.mjs'],

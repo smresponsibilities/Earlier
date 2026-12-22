@@ -34,7 +34,7 @@ compare:
 
 | Field | Value |
 | --- | --- |
-| Candidate SHA | `1d9e5e6b10df0c511037fa72cd26b0bf4b832aaa` (main head at preparation) |
+| Candidate SHA | `a2f0898e9c976f7ba25473e52831846d5cbf9204` (main head after the T-26 branch consolidation) |
 | Machine | win32 x64, Node v26.7.0, pnpm 11.25.0, frozen lockfile install in both exports |
 | Date | 2026-12-22 |
 | Dual-export verdict | Two independent `git archive` exports built identical build trees, manifests and package zips for chrome, edge and firefox; the package zips are byte-identical because the zip writer uses fixed container timestamps |
@@ -42,10 +42,10 @@ compare:
 
 | Artifact | SHA-256 |
 | --- | --- |
-| `earlierextension-0.1.0-chrome.zip` | `2755ec14b6491b09735d02ba30f7a864e86e0e73d456b9564cd6bad9a7f97318` |
-| `earlierextension-0.1.0-edge.zip` | `2755ec14b6491b09735d02ba30f7a864e86e0e73d456b9564cd6bad9a7f97318` |
-| `earlierextension-0.1.0-firefox.zip` | `fb40873be1d68ba963c08cb052474971c249e70f822f97cdd1c290e2721e5867` |
-| `earlierextension-0.1.0-sources.zip` | `f915f18ea4519448ea8dfb894c22e41ae14893b5d788e2a497509526cda7ae89` |
+| `earlierextension-0.1.0-chrome.zip` | `cc94a88554f4d4584a6cd18708213db55ffd68cf86d9143002ddb6d6ea6e71dc` |
+| `earlierextension-0.1.0-edge.zip` | `cc94a88554f4d4584a6cd18708213db55ffd68cf86d9143002ddb6d6ea6e71dc` |
+| `earlierextension-0.1.0-firefox.zip` | `f2140b1cb0d97db6fb8d14fce741152cb170a7d1ae24e5138e04f403af421772` |
+| `earlierextension-0.1.0-sources.zip` | `10555b87e7559d0a8950ed7fae91ef316fecc2a458a83c650650d37ff54cf53e` |
 
 Rerun `pnpm release:packages -- --compare --out <dir>` to regenerate the
 receipt; artifacts stay in the git-ignored `tests/artifacts/` tree. The hashes
@@ -63,9 +63,9 @@ different values.
    manual owner actions. The tag-time workflow only builds and hashes
    artifacts; it never publishes.
 3. **Store-specific assent.** Complete the Chrome Web Store, Edge Partner
-   Center and AMO declarations for the exact candidate, and recheck the
-   reserved `tabGroups` permission question noted in
-   `docs/store-listing-v0.1.md` before submission.
+   Center and AMO declarations for the exact candidate. The unused reserved
+   `tabGroups` permission was removed from the manifest at the T-26
+   consolidation, so no unused-permission justification is needed.
 4. **Tag-time evidence.** On a `v*` tag, Launch evidence adds the dual-export
    package receipt and Gate 8 adds the validated CycloneDX 1.6 SBOM; record
    their exact run links in the final receipt before any upload.

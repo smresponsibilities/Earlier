@@ -1,4 +1,4 @@
-import { commit, DIRECTORY, openVault, readRequest, recentDayKeys } from './vault.ts';
+import { commit, DIRECTORY, readRequest, recentDayKeys, vaultConnectionCache } from './vault.ts';
 import { currentCompactionFiles, invalidateCompactions, reconcileCompactionFiles, unlinkCompactionFiles } from './compaction-vault.ts';
 import { compactBefore, loadMonth, prepareDeltaCompactions, saveBase, SEARCH_STORES } from './search-storage.ts';
 import type { Change } from './search-storage.ts';
@@ -356,23 +356,14 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
     default: throw new Error('Unknown storage operation');
   }
 }
-let dbPromise: Promise<IDBDatabase> | undefined;
+const connection = vaultConnectionCache();
 scope.onmessage = ({ data }: MessageEvent<{ id: number; input: Input }>) => {
   queue = queue.then(async () => {
     const { id, input } = data;
     try {
       if (!navigator.locks) throw new Error('Exclusive storage writer lock unavailable');
       const value = await navigator.locks.request(DIRECTORY, async () => {
-        dbPromise ??= openVault().then(db => {
-          const opening = dbPromise;
-          const invalidate = () => {
-            if (dbPromise === opening) dbPromise = undefined;
-          };
-          db.addEventListener('versionchange', invalidate, { once: true });
-          db.addEventListener('close', invalidate, { once: true });
-          return db;
-        }).catch(error => { dbPromise = undefined; throw error; });
-        const db = await dbPromise;
+        const db = await connection();
         const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY, { create: true });
         return handle(db, dir, input);
       });

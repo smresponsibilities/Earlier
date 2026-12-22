@@ -13,23 +13,56 @@ export interface Draft { id: string; day: string; ts: number; segment: string; d
 }
 export const DIRECTORY = 'earlier-vault-v1';
 export function openVault(name = 'earlier-vault-v1'): Promise<IDBDatabase> {
+  return settleVaultOpen(indexedDB.open(name, 1), req => {
+    const frames = req.result.createObjectStore('frames', { keyPath: 'id' });
+    for (const [name, key] of [['by_day_ts', ['day', 'ts']], ['by_segment', 'segment'], ['by_domain', 'domain'], ['by_url', 'url']] as const) frames.createIndex(name, typeof key === 'string' ? key : [...key]);
+    const segments = req.result.createObjectStore('segments', { keyPath: 'id' });
+    segments.createIndex('by_day_start', ['day', 'start']);
+    segments.createIndex('by_status', 'status');
+    segments.createIndex('by_pinned', 'pinKey');
+    req.result.createObjectStore('meta', { keyPath: 'id' }).put({ id:'schemaVersion', schemaVersion:1 });
+    req.result.createObjectStore('search_deltas', { keyPath: 'id', autoIncrement: true }).createIndex('by_month', 'monthKey');
+    for (const store of ['search_shards', 'settings', 'rules']) req.result.createObjectStore(store, { keyPath: 'id' });
+  });
+}
+
+// IndexedDB requests cannot themselves be cancelled. If the blocker later
+// exits, abort the deferred upgrade rather than silently changing data after
+// the caller was told the upgrade failed. Always close a late connection.
+export function settleVaultOpen(req: IDBOpenDBRequest, upgrade: (req: IDBOpenDBRequest) => void): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(name, 1);
+    let blocked = false;
     req.onupgradeneeded = () => {
-      const frames = req.result.createObjectStore('frames', { keyPath: 'id' });
-      for (const [name, key] of [['by_day_ts', ['day', 'ts']], ['by_segment', 'segment'], ['by_domain', 'domain'], ['by_url', 'url']] as const) frames.createIndex(name, typeof key === 'string' ? key : [...key]);
-      const segments = req.result.createObjectStore('segments', { keyPath: 'id' });
-      segments.createIndex('by_day_start', ['day', 'start']);
-      segments.createIndex('by_status', 'status');
-      segments.createIndex('by_pinned', 'pinKey');
-      req.result.createObjectStore('meta', { keyPath: 'id' }).put({ id:'schemaVersion', schemaVersion:1 });
-      req.result.createObjectStore('search_deltas', { keyPath: 'id', autoIncrement: true }).createIndex('by_month', 'monthKey');
-      for (const store of ['search_shards', 'settings', 'rules']) req.result.createObjectStore(store, { keyPath: 'id' });
+      if (blocked) req.transaction!.abort();
+      else upgrade(req);
     };
     req.onerror = () => reject(req.error);
-    req.onblocked = () => reject(new Error('Storage upgrade blocked by another tab'));
-    req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); resolve(req.result); };
+    req.onblocked = () => {
+      blocked = true;
+      reject(new Error('Storage upgrade blocked by another tab'));
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      if (blocked) { db.close(); return; }
+      db.addEventListener('versionchange', () => db.close(), { once: true });
+      resolve(db);
+    };
   });
+}
+
+export function vaultConnectionCache(open = openVault): () => Promise<IDBDatabase> {
+  let pending: Promise<IDBDatabase> | undefined;
+  return () => {
+    if (pending) return pending;
+    const opening = open().then(db => {
+      db.addEventListener('versionchange', invalidate, { once: true });
+      db.addEventListener('close', invalidate, { once: true });
+      return db;
+    }).catch(error => { invalidate(); throw error; });
+    function invalidate() { if (pending === opening) pending = undefined; }
+    pending = opening;
+    return opening;
+  };
 }
 export function readRequest<T>(r: IDBRequest<T>): Promise<T> {
   return new Promise((ok, fail) => { r.onsuccess = () => ok(r.result); r.onerror = () => fail(r.error); });

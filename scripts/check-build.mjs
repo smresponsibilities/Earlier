@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 
 const output = new URL('../apps/extension/.output/', import.meta.url);
 const csp = "script-src 'self'; object-src 'self'; worker-src 'self'; connect-src 'none'";
-const blocked = ['content_scripts', 'externally_connectable', 'web_accessible_resources', 'host_permissions', 'optional_host_permissions'];
+const blocked = ['content_scripts', 'externally_connectable', 'web_accessible_resources', 'host_permissions'];
 const maxBackgroundBytes = 40 * 1024;
 const locale = JSON.parse(await readFile(new URL('../apps/extension/public/_locales/en/messages.json', import.meta.url), 'utf8'));
 
@@ -34,7 +34,10 @@ for (const browser of ['chrome', 'edge', 'firefox']) {
   assert.equal(manifest.content_security_policy.extension_pages, csp);
   for (const key of blocked) assert(!manifest[key]?.length && (Array.isArray(manifest[key]) || manifest[key] === undefined), browser + ': unexpected ' + key);
   assert.deepEqual((manifest.permissions ?? []).toSorted(), firefox ? ['activeTab', 'storage'] : ['activeTab', 'offscreen', 'storage'], browser + ': unexpected mandatory permission');
-  assert.deepEqual(manifest.optional_permissions?.toSorted(), firefox ? ['history'] : ['history', 'tabCapture']);
+  // Tier 2 continuous capture is strictly opt-in: hosts, alarms and idle are
+  // optional and requested at runtime; mandatory host permissions stay banned.
+  assert.deepEqual(manifest.optional_permissions?.toSorted(), firefox ? ['alarms', 'history', 'idle'] : ['alarms', 'history', 'idle', 'tabCapture'], browser + ': unexpected optional permission');
+  assert.deepEqual(manifest.optional_host_permissions?.toSorted(), ['http://*/*', 'https://*/*'], browser + ': unexpected optional host permissions');
   assert.deepEqual(JSON.parse(await readFile(new URL('_locales/en/messages.json', folder), 'utf8')), locale);
   const background = manifest.background;
   if (firefox) {
@@ -57,6 +60,13 @@ for (const browser of ['chrome', 'edge', 'firefox']) {
     const bytes = await readFile(new URL(script, folder));
     const source = bytes.toString();
     assert.doesNotMatch(source, /captureVisibleTab|registerContentScripts|permissions\.request/);
+    // Tier 2 host access is requested only from a trusted gesture on a package
+    // page (the Welcome consent panel), never from the background.
+    const welcomeEntry = await readFile(new URL('welcome.html', folder), 'utf8')
+      .then(html => [...html.matchAll(/src="([^"]+\.js)"/g)].map(match => match[1]), () => []);
+    const welcomeSource = (await Promise.all(welcomeEntry.map(src => readFile(new URL(src.replace(/^\.?\//, ''), folder))
+      .then(bytes => bytes.toString(), () => '')))).join('\n');
+    assert.match(welcomeSource, /permissions\.request/, browser + ': Welcome must own the Tier 2 runtime permission request');
     // Chromium may watch one tab-update stream to invalidate an explicitly
     // started session. Firefox remains manual-only with no passive watcher.
     tabUpdates += Array.from(source.matchAll(/onUpdated\.addListener/g)).length;

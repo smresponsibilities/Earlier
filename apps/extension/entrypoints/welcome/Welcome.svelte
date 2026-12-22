@@ -6,6 +6,8 @@
   import type { HistoryRow, Retention } from './history';
   import { clearImportedHistory, historyEpoch, loadOnboarding, saveOnboarding } from './state';
   import type { OnboardingRecord } from './state';
+  import { createAutoCaptureState, validAllowlistRule, type AutoCaptureCadence } from '../../media/auto-capture';
+  import { makeVaultClient } from '../../media/vault-client';
   import BrandMark from '../../../../packages/ui/src/BrandMark.svelte';
   import '../../../../packages/ui/src/tokens.css';
   import strip from './sample-strip.svg?no-inline';
@@ -71,6 +73,13 @@
     void (async () => {
       try {
         const token = generation;
+        const auto = await autoCapture.load();
+        if (mounted && token === generation) {
+          autoEnabled = auto.enabled;
+          autoCadence = auto.cadenceSeconds;
+          autoAllowlistOnly = auto.allowlistOnly;
+          autoAllow = [...auto.allow];
+        }
         const allowed = await browser.permissions.contains({ permissions: ['history'] });
         const current = await loadOnboarding();
         if (!mounted || token !== generation || !current) return;
@@ -120,6 +129,86 @@
       exclusion = '';
       status = '';
     } catch { status = 'Enter a domain such as example.org or *.example.org.'; }
+  }
+
+  // Tier 2 consent and guardrails. Everything behind this panel is optional:
+  // host origins, alarms and idle are requested here, on a trusted click.
+  const autoCapture = createAutoCaptureState({
+    get: key => browser.storage.local.get(key).then(map => map[key]),
+    set: (key, value) => browser.storage.local.set({ [key]: value }).then(() => undefined),
+    request: origins => browser.permissions.request({ origins: [...origins] }).then(result => result === true),
+    contains: origins => browser.permissions.contains({ origins: [...origins] }),
+    clearAlarms: async () => { await browser.alarms?.clearAll().catch(() => undefined); },
+  });
+  let autoEnabled = $state(false);
+  let autoCadence = $state<AutoCaptureCadence>(10);
+  let autoAllowlistOnly = $state(false);
+  let autoAllow = $state<string[]>([]);
+  let autoAllowInput = $state('');
+  let autoStatus = $state('');
+  let autoBusy = $state(false);
+
+  function addAllowRule(event: SubmitEvent) {
+    event.preventDefault();
+    try {
+      const rule = validAllowlistRule(autoAllowInput);
+      if (!autoAllow.includes(rule)) autoAllow = [...autoAllow, rule];
+      autoAllowInput = '';
+      autoStatus = '';
+    } catch { autoStatus = 'Enter a domain such as work.example.org or *.work.example.org.'; }
+  }
+
+  async function enableAutoCapture() {
+    if (autoBusy) return;
+    autoBusy = true;
+    autoStatus = 'Opening the browser site-access prompt…';
+    try {
+      const { state, granted } = await autoCapture.enable({ cadenceSeconds: autoCadence, allowlistOnly: autoAllowlistOnly, allow: autoAllow });
+      autoEnabled = state.enabled;
+      autoStatus = granted ? 'Tier 2 auto-capture is on for this browser. It records only eligible, focused, non-private tabs.'
+        : 'Site access was declined. Auto-capture stays off.';
+    } catch { autoStatus = 'Could not finish the request. Reopen this panel and try again.'; }
+    finally { autoBusy = false; }
+  }
+
+  async function disableAutoCapture() {
+    if (autoBusy) return;
+    autoBusy = true;
+    try {
+      await autoCapture.disable();
+      autoEnabled = false;
+      autoStatus = 'Tier 2 is off. Nothing records until you enable it again.';
+    } catch { autoStatus = 'Could not turn Tier 2 off. Reopen this panel and try again.'; }
+    finally { autoBusy = false; }
+  }
+
+  async function pauseAutoCapture(ms: number) {
+    autoBusy = true;
+    try {
+      await navigator.locks.request('earlier-popup-settings', async () => {
+        const current: unknown = (await browser.storage.local.get('earlier-privacy-v1'))['earlier-privacy-v1'];
+        const stored = current && typeof current === 'object' ? current as Record<string, unknown> : {};
+        await browser.storage.local.set({ 'earlier-privacy-v1': { ...stored, pauseUntil: ms === 0 ? 0 : Date.now() + ms } });
+      });
+      autoStatus = ms === 0 ? 'Auto-capture resumed.' : 'Auto-capture paused. Manual Save still works while paused.';
+    } catch { autoStatus = 'Could not update the pause setting.'; }
+    finally { autoBusy = false; }
+  }
+
+  async function wipeLocalCaptures() {
+    if (autoBusy) return;
+    if (!window.confirm('Delete every saved screenshot from this device, including pinned ones? This cannot be undone. Imported visits and settings stay.')) return;
+    autoBusy = true;
+    try {
+      const vault = makeVaultClient();
+      try {
+        const localDay = (ts: number) => { const d = new Date(ts); return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-'); };
+        for (let offset = 0; offset <= 92; offset++)
+          await vault.request({ kind: 'forget', day: localDay(Date.now() - offset * 86400000), after: 0, before: Number.MAX_SAFE_INTEGER });
+      } finally { vault.close(); }
+      autoStatus = 'All saved screenshots and their searchable text were deleted from this device.';
+    } catch { autoStatus = 'Could not finish the wipe. Reopen this panel and try again.'; }
+    finally { autoBusy = false; }
   }
 
   async function start() {
@@ -236,6 +325,39 @@
           <button aria-pressed={retention === days} onclick={() => {retention = days as Retention;}}>{days} days</button>
         {/each}
       </div>
+      <details class="auto-capture">
+        <summary><b>Continuous auto-capture (Tier 2) — stays off unless you turn it on</b></summary>
+        <p>When enabled, Tier 2 records the <b>active tab</b> of a focused, normal window every
+          <select bind:value={autoCadence} aria-label="Auto-capture sampling cadence">
+            <option value={5}>5 seconds</option><option value={10}>10 seconds</option><option value={30}>30 seconds</option>
+          </select>
+          while you browse. It pauses when you go idle or the device locks, and never captures incognito or private windows,
+          browser stores, known login, checkout or banking routes, or the sites you excluded above.</p>
+        <label><input type="checkbox" bind:checked={autoAllowlistOnly}> Allowlist-only: capture only sites you add below (an empty allowlist captures nothing)</label>
+        <form onsubmit={addAllowRule}><label for="auto-allow">Allow a site</label>
+          <input id="auto-allow" bind:value={autoAllowInput} placeholder="work.example.org"><button>Add site</button></form>
+        {#each autoAllow as rule (rule)}
+          <button onclick={() => { autoAllow = autoAllow.filter(value => value !== rule); }}>Remove {rule}</button>
+        {/each}
+        <p role="status">{autoStatus}</p>
+        {#if autoEnabled}
+          <p>Pausing stops every automatic capture; Manual Save keeps working:</p>
+          <div class="retain" role="group" aria-label="Auto-capture pause">
+            <button disabled={autoBusy} onclick={() => { void pauseAutoCapture(15 * 60000); }}>Pause 15 min</button>
+            <button disabled={autoBusy} onclick={() => { void pauseAutoCapture(60 * 60000); }}>Pause 1 hour</button>
+            <button disabled={autoBusy} onclick={() => { void pauseAutoCapture(new Date().setHours(24, 0, 0, 0) - Date.now()); }}>Pause today</button>
+            <button disabled={autoBusy} onclick={() => { void pauseAutoCapture(0); }}>Resume</button>
+          </div>
+          <p>To revoke site access permanently, remove it on this browser's extension permissions page. Earlier turns Tier 2 off
+            the moment access disappears, clears its schedules and resets its badge.</p>
+          <button disabled={autoBusy} onclick={() => { void disableAutoCapture(); }}>Turn off auto-capture</button>
+        {:else}
+          <button class="primary" disabled={autoBusy} onclick={() => { void enableAutoCapture(); }}>Enable auto-capture and grant site access…</button>
+          <p>This opens the browser's site-access prompt for all websites. Declining keeps everything off.</p>
+        {/if}
+        <p><button disabled={autoBusy} onclick={() => { void wipeLocalCaptures(); }}>Delete all saved screenshots</button>
+          Removes every capture from this device, including pinned ones, together with their searchable text. Imported visits and settings stay.</p>
+      </details>
       <button class="primary" onclick={() => { void go(4); }}>Next</button>
       <button onclick={() => { void go(2); }}>Back</button>
     {:else}

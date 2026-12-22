@@ -7,6 +7,7 @@ import { readImageSession } from '../media/session';
 import { isPackageSender } from '../media/sender';
 import { ImageWorkerUnavailable, runImageWithBuffer } from '../media/worker-client';
 import { registerForegroundCapture } from '../media/foreground-background';
+import { createAutoCaptureState } from '../media/auto-capture';
 
 export default defineBackground(() => {
   registerOnboarding();
@@ -30,6 +31,23 @@ export default defineBackground(() => {
   if (!import.meta.env.FIREFOX && createDocument) registerForegroundCapture(
     ()=>transition(true), ()=>transition(false),
   );
+  // Tier 2 consent lives in its own storage key and every grant behind it is
+  // optional. A removed host permission or alarms/idle grant fails closed:
+  // capture disables immediately, alarms clear and the badge resets.
+  const autoCapture = createAutoCaptureState({
+    get: key => browser.storage.local.get(key).then(map => map[key]),
+    set: (key, value) => browser.storage.local.set({ [key]: value }).then(() => undefined),
+    contains: origins => browser.permissions.contains({ origins: [...origins] }),
+    clearAlarms: async () => { await browser.alarms?.clearAll().catch(() => undefined); },
+  });
+  void autoCapture.enforce()
+    .then(state => { if (!state.enabled) void browser.action.setBadgeText({ text: '' }).catch(() => {}); })
+    .catch(() => {});
+  browser.permissions.onRemoved.addListener(details => {
+    void autoCapture.revoke({ permissions: details.permissions, origins: details.origins })
+      .then(state => { if (state) void browser.action.setBadgeText({ text: '' }).catch(() => {}); })
+      .catch(() => {});
+  });
   browser.runtime.onMessage.addListener((message, sender, respond) => {
     const packagePage = isPackageSender(sender, browser.runtime.id, browser.runtime.getURL(''), 'page');
     const synthetic = packagePage && validSyntheticRequest(message);

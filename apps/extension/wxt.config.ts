@@ -34,8 +34,10 @@ export default defineConfig({
       extension_pages: "script-src 'self'; object-src 'self'; worker-src 'self'; connect-src 'none'",
     },
     // Toolbar capture uses activeTab. History and Chromium tab capture require runtime consent; no host permissions.
+    // Tier 2 continuous capture ships only as optional grants: hosts, alarms and idle are never held at install.
     permissions: browser === 'firefox' ? ['storage', 'activeTab'] : ['storage', 'offscreen', 'activeTab'],
-    optional_permissions: browser === 'firefox' ? ['history'] : ['history', 'tabCapture'],
+    optional_permissions: browser === 'firefox' ? ['history', 'alarms', 'idle'] : ['history', 'tabCapture', 'alarms', 'idle'],
+    optional_host_permissions: ['http://*/*', 'https://*/*'],
     ...(browser === 'firefox' ? {
       browser_specific_settings: {
         gecko: {

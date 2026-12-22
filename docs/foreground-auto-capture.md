@@ -4,6 +4,33 @@ This is an unpublished draft, not a claim of native acceptance or store
 availability. Chrome/Edge declare optional `tabCapture`; installing Earlier
 does not grant it or start recording. Firefox stays manual-only.
 
+## Two-tier permission model (T-31)
+
+- **Tier 1 (default, everything a fresh install holds).** Manual Save via
+  `activeTab`, plus the opt-in per-tab bounded session via optional
+  `tabCapture` on Chromium. No host permissions exist at install:
+  `optional_host_permissions: ['http://*/*', 'https://*/*']` is declared in the
+  manifest but only granted by an explicit runtime request.
+- **Tier 2 (opt-in continuous auto-capture).** Enabled only from the
+  Auto-Capture Consent & Guardrails panel in Welcome → Privacy step, on a
+  trusted click that calls `browser.permissions.request` for the optional host
+  origins. Preferences (cadence 5/10/30 s, allowlist-only mode, allowlist
+  rules) persist in `earlier-auto-capture-v1` in `chrome.storage.local`,
+  separate from the `earlier-privacy-v1` quick settings. `alarms` and `idle`
+  are optional permissions consumed by the Tier 2 scheduler (T-32).
+- **Fail-closed revocation.** The background listens to
+  `browser.permissions.onRemoved`; any removal that touches the Tier 2 grant
+  (host origins, `alarms` or `idle`) disables capture immediately, clears all
+  extension alarms and resets the toolbar badge. Startup re-checks the stored
+  grants the same way, so a state written outside a holding browser cannot
+  keep capture alive.
+- **One-click pause.** The panel can pause Tier 2 for 15 minutes, one hour, or
+  until local midnight, or resume it; pause state is the same `pauseUntil`
+  field the popup writes, so both surfaces agree.
+- **Wipe.** The panel's delete control purges every stored capture (including
+  pinned ones) and its searchable text through the vault's `forget` path;
+  imported history visits and settings stay.
+
 ## Boundaries
 
 - Manual Save remains a separate, deliberate action. A recording session

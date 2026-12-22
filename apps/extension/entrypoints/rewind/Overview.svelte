@@ -581,7 +581,7 @@
               </span>
               <span class="card-copy">
                 <strong>{title(b)}{isPinned(b) ? ' · Pinned' : ''}</strong>
-                <span>{time(b.start)} · {b.moments.length} {b.moments.length === 1 ? 'moment' : 'moments'}</span>
+                <span>{hostnameOf(b.origin)} · {time(b.start)} · {b.moments.length} {b.moments.length === 1 ? 'moment' : 'moments'}</span>
                 {#if b.detours.length}
                   <span class="detours">+{b.detours.length} detour{b.detours.length === 1 ? '' : 's'}: {b.detours.map(d => d.title ?? hostnameOf(d.origin)).join(', ')}</span>
                 {/if}

@@ -7,7 +7,7 @@
   },
   "scripts": {
     "typecheck": "pnpm --filter @earlier/extension typecheck && pnpm --filter @earlier/demo typecheck",
-    "lint": "oxlint apps packages scripts && node scripts/privacy-gate/check-extension-sinks.mjs",
+    "lint": "oxlint apps packages scripts && node --test scripts/privacy-gate/check-extension-sinks.test.mjs && node scripts/privacy-gate/check-extension-sinks.mjs",
     "build": "pnpm build:chrome && pnpm build:edge && pnpm build:firefox && pnpm build:demo",
     "build:chrome": "pnpm --filter @earlier/extension build:chrome",
     "build:edge": "pnpm --filter @earlier/extension build:edge",

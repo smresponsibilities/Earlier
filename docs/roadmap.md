@@ -187,6 +187,10 @@ Full execution specifications, file boundaries, and acceptance gates live in [ne
 | T-36B · Repair `T-32`/`T-33`/`T-35` runtime defects and finish `T-36` | Pass `ensureSegment` + propagate `{ error }` in Tier 2 writes, expose post-onboarding Tier 2 controls, check viewport bounds in `pageContextScript`, decode raw-reclaimed frames across thumbnails/Recovery/WebM export, finish Welcome/Overview i18n, fix `build:chrome` clean-output race, commit and clean logs. | Real Tier 2 captures persist in IDB/OPFS; raw-reclaimed segments render/export cleanly; clean `pnpm check:all` + CI green. |
 | T-37 · Full step-by-step E2E user verification | Zero-assumption checklist running `Load unpacked`/`Load Temporary Add-on`, Tier 1, `tabCapture`, Tier 2 auto-capture, viewport text + jump-back, cross-day search, Theater, compaction + reclaim + redaction, Recovery restore/sweep, Storage Health, AI summary, demo, midnight rollover, and network/`axe-core`/soak gates. | Exact-SHA receipt with `PASS` on Steps 0-9 across Chrome, Edge, and Firefox, and all CI gates green. |
 
+## Local AI and companion boundaries
+
+`packages/core/src/companion-events.ts` is a schema-validated, transport-free event contract (v1). It ships as a foundation only: nothing in the extension sends or receives companion events, and the manifest CSP keeps `connect-src 'none'`, so no network destination exists. Wiring a local companion/Ollama integration requires a dedicated CSP and permission review before `connect-src` changes; until then the contract stays dormant and covered by unit tests.
+
 ## CI, scripts and sequencing
 
 | Gate | Evidence | Commands |

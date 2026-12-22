@@ -186,7 +186,9 @@
             const cursor = request.result;
             if (!cursor || selected.length >= 8 || scanned++ >= 500) {resolve(selected); return;}
             const row = cursor.value as Frame;
-            if (safeSite(row.url) === origin) selected.push(row);
+            // Raw-reclaimed rows (T-35) have no raw file left; the strip reads
+            // raw stills only, so skip reel-backed frames instead of failing.
+            if (safeSite(row.url) === origin && row.file) selected.push(row);
             cursor.continue();
           };
         });

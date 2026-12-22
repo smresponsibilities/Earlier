@@ -352,3 +352,35 @@ test('a bounded session owns one segment created atomically and survives a live 
     db.close(); client.close();
   }
 });
+
+test('scheduled Tier 2 put creates its segment atomically via ensureSegment (T-32B regression)', async () => {
+  const client = new VaultClient();
+  const db = await openVault();
+  const day = '2026-12-18';
+  // createTier2Sampler mints a fresh segmentId on every URL transition and
+  // writes through kind:'put' (no user-gesture port). Before T-36B the worker
+  // refused to create the segment without an authorize challenge, so every
+  // scheduled capture failed with 'Unknown segment' and stored zero frames.
+  const segmentId = crypto.randomUUID();
+  const frameId = crypto.randomUUID();
+  try {
+    const bytes = () => Uint8Array.from(atob(fixture), value => value.charCodeAt(0));
+    const buffer = await new Blob([bytes()], {type:'image/webp'}).arrayBuffer();
+    await client.request({kind:'put', frame:{id:frameId, day, ts:77, segment:segmentId, domain:'fixture.example', url:'https://fixture.example/'}, buffer,
+      ensureSegment:{id:segmentId, day, start:77}});
+    expect(buffer.byteLength).toBe(0);
+    const row = await readRequest<{segment:string}>(db.transaction('frames').objectStore('frames').get(frameId));
+    expect(row?.segment).toBe(segmentId);
+    expect(await readRequest(db.transaction('segments').objectStore('segments').get(segmentId)))
+      .toMatchObject({id:segmentId, day, start:77, status:'ready', pinned:false});
+    expect(await readFrame(db, await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY), frameId)).toBeDefined();
+    // Untracked writes still fail closed: a put without ensureSegment must not
+    // invent segments.
+    await expect(client.request({kind:'put', frame:{id:crypto.randomUUID(), day, ts:78, segment:crypto.randomUUID(),
+      domain:'fixture.example', url:'https://fixture.example/'}, buffer: await new Blob([bytes()], {type:'image/webp'}).arrayBuffer()}))
+      .rejects.toThrow('Unknown segment');
+  } finally {
+    await client.request({kind:'delete', segment:segmentId});
+    db.close(); client.close();
+  }
+});

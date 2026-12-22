@@ -9,10 +9,11 @@
   import { createAutoCaptureState, validAllowlistRule, type AutoCaptureCadence } from '../../media/auto-capture';
   import { makeVaultClient } from '../../media/vault-client';
   import BrandMark from '../../../../packages/ui/src/BrandMark.svelte';
+  import { t } from '../../../../packages/ui/src/i18n';
   import '../../../../packages/ui/src/tokens.css';
   import strip from './sample-strip.svg?no-inline';
 
-  const chapters = ['Code review', 'System map', 'Editorial notes', 'Route plan'];
+  const chapters = [t('welcome_chapter_1'), t('welcome_chapter_2'), t('welcome_chapter_3'), t('welcome_chapter_4')];
   let pointerJob = 0;
   function scrub(event: PointerEvent) {
     if (event.pointerType !== 'mouse' || matchMedia('(prefers-reduced-motion: reduce)').matches ||
@@ -49,10 +50,9 @@
     rows = [];
     previewEpoch = undefined;
     if (record?.history.length) record = { ...record, history: [] };
-    await clearImportedHistory();
+    await clearImportedHistory().catch(() => { status = t('welcome_err_clear'); });
     void browser.runtime.sendMessage({route:'history-import-cleared'}).catch(() => undefined);
   }
-
   onMount(() => {
     let mounted = true;
     const invalidate = () => {
@@ -84,7 +84,7 @@
         const current = await loadOnboarding();
         if (!mounted || token !== generation || !current) return;
         record = { ...current, history: allowed ? current.history.filter(item => item.ts >= Date.now() - current.retentionDays * dayMs) : [] };
-      } catch { status = 'Saved setup could not be loaded.'; }
+      } catch { status = t('welcome_err_load'); }
       finally { busy = false; }
     })();
     return () => {
@@ -102,12 +102,12 @@
     busy = true;
     rows = [];
     grantedForImport = false;
-    status = 'Checking permission…';
+    status = t('welcome_checking');
     try {
       // Must run directly on the user gesture, not after another await.
       const allowed = await browser.permissions.request({ permissions: ['history'] });
       if (token !== generation) return;
-      if (!allowed) { status = 'History access was declined. You can continue without it.'; return; }
+      if (!allowed) { status = t('welcome_denied'); return; }
       const epoch = await historyEpoch();
       const now = Date.now();
       const found = await browser.history.search({ text: '', startTime: now - 7 * dayMs, endTime: now, maxResults: historyLimit });
@@ -116,8 +116,8 @@
       previewEpoch = epoch;
       rows = found;
       grantedForImport = true;
-      status = 'Preview ready. Nothing has been saved.';
-    } catch { status = 'History preview is unavailable. You can continue without it.'; }
+      status = t('welcome_preview_ready');
+    } catch { status = t('welcome_err_preview'); }
     finally { busy = false; }
   }
 
@@ -128,7 +128,7 @@
       if (!excluded.includes(rule)) excluded = [...excluded, rule];
       exclusion = '';
       status = '';
-    } catch { status = 'Enter a domain such as example.org or *.example.org.'; }
+    } catch { status = t('welcome_err_domain'); }
   }
 
   // Tier 2 consent and guardrails. Everything behind this panel is optional:
@@ -155,19 +155,19 @@
       if (!autoAllow.includes(rule)) autoAllow = [...autoAllow, rule];
       autoAllowInput = '';
       autoStatus = '';
-    } catch { autoStatus = 'Enter a domain such as work.example.org or *.work.example.org.'; }
+    } catch { autoStatus = t('welcome_err_work_domain'); }
   }
 
   async function enableAutoCapture() {
     if (autoBusy) return;
     autoBusy = true;
-    autoStatus = 'Opening the browser site-access prompt…';
+    autoStatus = t('welcome_opening_prompt');
     try {
       const { state, granted } = await autoCapture.enable({ cadenceSeconds: autoCadence, allowlistOnly: autoAllowlistOnly, allow: autoAllow });
       autoEnabled = state.enabled;
-      autoStatus = granted ? 'Tier 2 auto-capture is on for this browser. It records only eligible, focused, non-private tabs.'
-        : 'Site access was declined. Auto-capture stays off.';
-    } catch { autoStatus = 'Could not finish the request. Reopen this panel and try again.'; }
+      autoStatus = granted ? t('welcome_tier2_on')
+        : t('welcome_tier2_declined');
+    } catch { autoStatus = t('welcome_err_request'); }
     finally { autoBusy = false; }
   }
 
@@ -177,8 +177,8 @@
     try {
       await autoCapture.disable();
       autoEnabled = false;
-      autoStatus = 'Tier 2 is off. Nothing records until you enable it again.';
-    } catch { autoStatus = 'Could not turn Tier 2 off. Reopen this panel and try again.'; }
+      autoStatus = t('welcome_tier2_off');
+    } catch { autoStatus = t('welcome_err_disable'); }
     finally { autoBusy = false; }
   }
 
@@ -190,14 +190,14 @@
         const stored = current && typeof current === 'object' ? current as Record<string, unknown> : {};
         await browser.storage.local.set({ 'earlier-privacy-v1': { ...stored, pauseUntil: ms === 0 ? 0 : Date.now() + ms } });
       });
-      autoStatus = ms === 0 ? 'Auto-capture resumed.' : 'Auto-capture paused. Manual Save still works while paused.';
-    } catch { autoStatus = 'Could not update the pause setting.'; }
+      autoStatus = ms === 0 ? t('welcome_resumed') : t('welcome_paused');
+    } catch { autoStatus = t('welcome_err_pause'); }
     finally { autoBusy = false; }
   }
 
   async function wipeLocalCaptures() {
     if (autoBusy) return;
-    if (!window.confirm('Delete every saved screenshot from this device, including pinned ones? This cannot be undone. Imported visits and settings stay.')) return;
+    if (!window.confirm(t('welcome_wipe_confirm'))) return;
     autoBusy = true;
     try {
       const vault = makeVaultClient();
@@ -206,8 +206,8 @@
         for (let offset = 0; offset <= 92; offset++)
           await vault.request({ kind: 'forget', day: localDay(Date.now() - offset * 86400000), after: 0, before: Number.MAX_SAFE_INTEGER });
       } finally { vault.close(); }
-      autoStatus = 'All saved screenshots and their searchable text were deleted from this device.';
-    } catch { autoStatus = 'Could not finish the wipe. Reopen this panel and try again.'; }
+      autoStatus = t('welcome_wiped');
+    } catch { autoStatus = t('welcome_err_wipe'); }
     finally { autoBusy = false; }
   }
 
@@ -248,125 +248,130 @@
       record = next;
       status = '';
       await go(5);
-    } catch { status = 'Setup was not saved. Try again.'; }
+    } catch { status = t('welcome_err_save'); }
     finally { busy = false; }
   }
 </script>
 
 <main>
-  <header><BrandMark /><span>Earlier</span><span class="eyebrow">FIELD GUIDE / VOL. 01</span></header>
-  {#if record}
-    <h1 bind:this={heading} tabindex="-1">Your timeline</h1>
-    <p><a href="./rewind.html">Open full overview</a></p>
-    <p>Screenshots are off. Only the history metadata you chose to import appears here.</p>
-    {#each groupDays(record.history) as [day, total] (day)}
-      <p>{day} · {total} {total === 1 ? 'page' : 'pages'}</p>
+  {#snippet tier2Controls()}
+    <p>{t('welcome_tier2_desc_a')}
+      <select bind:value={autoCadence} aria-label={t('welcome_cadence_aria')}>
+        <option value={5}>{t('welcome_cadence_5')}</option><option value={10}>{t('welcome_cadence_10')}</option><option value={30}>{t('welcome_cadence_30')}</option>
+      </select>
+      {t('welcome_tier2_desc_b')}</p>
+    <label><input type="checkbox" bind:checked={autoAllowlistOnly}> {t('welcome_allowlist_only')}</label>
+    <form onsubmit={addAllowRule}><label for="auto-allow">{t('welcome_allow_site')}</label>
+      <input id="auto-allow" bind:value={autoAllowInput} placeholder={t('welcome_placeholder_work')}><button>{t('welcome_add_site')}</button></form>
+    {#each autoAllow as rule (rule)}
+      <button onclick={() => { autoAllow = autoAllow.filter(value => value !== rule); }}>{t('welcome_remove', rule)}</button>
+    {/each}
+    <p role="status">{autoStatus}</p>
+    {#if autoEnabled}
+      <p>{t('welcome_pause_intro')}</p>
+      <div class="retain" role="group" aria-label={t('welcome_pause_aria')}>
+        <button disabled={autoBusy} onclick={() => { void pauseAutoCapture(15 * 60000); }}>{t('welcome_pause_15')}</button>
+        <button disabled={autoBusy} onclick={() => { void pauseAutoCapture(60 * 60000); }}>{t('welcome_pause_60')}</button>
+        <button disabled={autoBusy} onclick={() => { void pauseAutoCapture(new Date().setHours(24, 0, 0, 0) - Date.now()); }}>{t('welcome_pause_today')}</button>
+        <button disabled={autoBusy} onclick={() => { void pauseAutoCapture(0); }}>{t('welcome_resume')}</button>
+      </div>
+      <p>{t('welcome_revoke_note')}</p>
+      <button disabled={autoBusy} onclick={() => { void disableAutoCapture(); }}>{t('welcome_disable')}</button>
     {:else}
-      <p>No imported history.</p>
+      <button class="primary" disabled={autoBusy} onclick={() => { void enableAutoCapture(); }}>{t('welcome_enable')}</button>
+      <p>{t('welcome_enable_note')}</p>
+    {/if}
+    <p><button disabled={autoBusy} onclick={() => { void wipeLocalCaptures(); }}>{t('welcome_wipe')}</button>
+      {t('welcome_wipe_note')}</p>
+  {/snippet}
+  <header><BrandMark /><span>Earlier</span><span class="eyebrow">{t('welcome_eyebrow')}</span></header>
+  {#if record}
+    <h1 bind:this={heading} tabindex="-1">{t('welcome_your_timeline')}</h1>
+    <p><a href="./rewind.html">{t('welcome_open_overview')}</a></p>
+    <p>{t('welcome_record_note')}</p>
+    {#each groupDays(record.history) as [day, total] (day)}
+      <p>{day} · {total} {total === 1 ? t('welcome_page_one') : t('welcome_page_other')}</p>
+    {:else}
+      <p>{t('welcome_no_history')}</p>
     {/each}
     {#if record.history.length}
-      <button onclick={() => void forget().catch(() => { status = 'Could not clear saved history. Try again.'; })}>Delete imported history</button>
+      <button onclick={() => void forget()}>{t('welcome_delete_history')}</button>
     {/if}
+    <details class="auto-capture">
+      <summary><b>{t('welcome_tier2_title')}</b></summary>
+      {@render tier2Controls()}
+    </details>
   {:else if busy && step === 1}
-    <h1 bind:this={heading} tabindex="-1">Opening Earlier…</h1>
+    <h1 bind:this={heading} tabindex="-1">{t('welcome_opening')}</h1>
   {:else}
-    <nav class="progress" aria-label="Getting started">
-      {#each ['Preview', 'History', 'Privacy', 'Launch'] as label, i (label)}
+    <nav class="progress" aria-label={t('welcome_nav_aria')}>
+      {#each [t('welcome_step_1'), t('welcome_step_2'), t('welcome_step_3'), t('welcome_step_4')] as label, i (label)}
         <button aria-current={step === i + 1 ? 'step' : undefined} disabled={i + 1 > step || busy}
           onclick={() => void go(i + 1)}><span>0{i + 1}</span>{label}</button>
       {/each}
     </nav>
-    <p class="step">Step {step} of 4</p>
+    <p class="step">{t('welcome_step_of', step)}</p>
     {#if step === 1}
-      <h1 bind:this={heading} tabindex="-1">Find the moment you remember.</h1>
-      <p>Try the sample timeline. These twelve frames are illustrations, not your browser history.</p>
-      <div class="sample" onpointermove={scrub} role="img" aria-label="Illustrated sample timeline frame {frame + 1} of 12"
+      <h1 bind:this={heading} tabindex="-1">{t('welcome_h1_preview')}</h1>
+      <p>{t('welcome_preview_desc')}</p>
+      <div class="sample" onpointermove={scrub} role="img" aria-label={t('welcome_sample_aria', frame + 1)}
         style:background-position-x={`${frame * 100 / 11}%`} style:background-image={`url(${strip})`}></div>
-      <div class="ribbon" role="group" aria-label="Sample work blocks" onpointermove={scrub}>
+      <div class="ribbon" role="group" aria-label={t('welcome_ribbon_aria')} onpointermove={scrub}>
         {#each chapters as chapter, i (chapter)}
           <button type="button" class:current={Math.floor(frame/3) === i} onclick={() => {frame = i*3;}}>{chapter}</button>
         {/each}
         <i class="playhead" style:left={`${(frame+.5)*100/12}%`}></i>
       </div>
-      <label for="sample-frame">Sample frame {frame + 1} of 12</label>
+      <label for="sample-frame">{t('welcome_sample_frame', frame + 1)}</label>
       <input id="sample-frame" type="range" min="0" max="11" step="1" bind:value={frame}>
-      <button class="primary" onclick={() => { void go(2); }}>Next</button>
+      <button class="primary" onclick={() => { void go(2); }}>{t('welcome_next')}</button>
     {:else if step === 2}
-      <h1 bind:this={heading} tabindex="-1">Bring in recent pages (optional).</h1>
-      <p>Preview the last seven days. Earlier keeps eligible site origins and times on this device, not page contents or screenshots.</p>
-      <div class="cards"><section><b>On this device</b><p>Site origins and visit times, up to seven days.</p></section><section><b>Never imported</b><p>Full URLs, queries, screenshots, page titles and contents.</p></section></div>
-      <button disabled={busy} onclick={importPreview}>Allow history and preview</button>
+      <h1 bind:this={heading} tabindex="-1">{t('welcome_h1_history')}</h1>
+      <p>{t('welcome_history_desc')}</p>
+      <div class="cards"><section><b>{t('welcome_on_device')}</b><p>{t('welcome_device_desc')}</p></section><section><b>{t('welcome_never')}</b><p>{t('welcome_never_desc')}</p></section></div>
+      <button disabled={busy} onclick={importPreview}>{t('welcome_allow_history')}</button>
       {#if grantedForImport}
-        <section class="card day-preview" aria-label="Seven-day preview">
+        <section class="card day-preview" aria-label={t('welcome_preview_aria')}>
           {#each groupDays(preview) as [day, total] (day)}
             <div>{day}<meter min="0" max={Math.max(1,...groupDays(preview).map(([,n]) => n))} value={total} aria-label={day}></meter><b>{total}</b></div>
-          {:else}<p>No eligible recent pages.</p>{/each}
+          {:else}<p>{t('welcome_no_recent')}</p>{/each}
         </section>
       {/if}
-      <button disabled={busy} onclick={() => { void go(3); }}>{grantedForImport ? 'Use this import' : 'Skip import'}</button>
-      {#if grantedForImport}<button disabled={busy} onclick={() => { rows = []; grantedForImport = false; generation += 1; status = ''; void go(3); }}>Continue without importing</button>{/if}
-      <button disabled={busy} onclick={() => { void go(1); }}>Back</button>
+      <button disabled={busy} onclick={() => { void go(3); }}>{grantedForImport ? t('welcome_use_import') : t('welcome_skip_import')}</button>
+      {#if grantedForImport}<button disabled={busy} onclick={() => { rows = []; grantedForImport = false; generation += 1; status = ''; void go(3); }}>{t('welcome_continue_without')}</button>{/if}
+      <button disabled={busy} onclick={() => { void go(1); }}>{t('welcome_back')}</button>
     {:else if step === 3}
-      <h1 bind:this={heading} tabindex="-1">Choose what stays out.</h1>
+      <h1 bind:this={heading} tabindex="-1">{t('welcome_h1_privacy')}</h1>
       <div class="cards three">
-        <section><span class="shield">◈</span><b>Local only</b><p>Tab → local storage. No upload or remote processing.</p></section>
-        <section><span class="shield">⊘</span><b>Protected contexts</b><p><span class="chip">Incognito</span> <span class="chip">Known login &amp; checkout routes</span></p></section>
-        <section><span class="shield">◷</span><b>You're in control</b><p>Keep or prune by age. Screenshots are off by default.</p></section>
+        <section><span class="shield">◈</span><b>{t('welcome_local_only')}</b><p>{t('welcome_local_desc')}</p></section>
+        <section><span class="shield">⊘</span><b>{t('welcome_protected')}</b><p><span class="chip">{t('welcome_chip_incognito')}</span> <span class="chip">{t('welcome_chip_routes')}</span></p></section>
+        <section><span class="shield">◷</span><b>{t('welcome_control')}</b><p>{t('welcome_control_desc')}</p></section>
       </div>
-      <form onsubmit={addExclusion}><label for="exclusion">Exclude a site</label>
-        <input id="exclusion" bind:value={exclusion} placeholder="example.org"><button>Add</button></form>
+      <form onsubmit={addExclusion}><label for="exclusion">{t('welcome_exclude_label')}</label>
+        <input id="exclusion" bind:value={exclusion} placeholder={t('welcome_placeholder_domain')}><button>{t('welcome_add')}</button></form>
       {#each excluded as site (site)}
-        <button onclick={() => { excluded = excluded.filter(value => value !== site); }}>Remove {site}</button>
+        <button onclick={() => { excluded = excluded.filter(value => value !== site); }}>{t('welcome_remove', site)}</button>
       {/each}
-      <p id="retain-heading"><b>Retention for imported visits and screenshot pruning</b></p>
-      <p>Imported visits are shown within this period. Screenshots are only pruned when you confirm in Overview.</p>
+      <p id="retain-heading"><b>{t('welcome_retention_title')}</b></p>
+      <p>{t('welcome_retention_desc')}</p>
       <div class="retain" role="group" aria-labelledby="retain-heading">
         {#each [7,14,30] as days (days)}
-          <button aria-pressed={retention === days} onclick={() => {retention = days as Retention;}}>{days} days</button>
+          <button aria-pressed={retention === days} onclick={() => {retention = days as Retention;}}>{t('welcome_days', days)}</button>
         {/each}
       </div>
       <details class="auto-capture">
-        <summary><b>Continuous auto-capture (Tier 2) — stays off unless you turn it on</b></summary>
-        <p>When enabled, Tier 2 records the <b>active tab</b> of a focused, normal window every
-          <select bind:value={autoCadence} aria-label="Auto-capture sampling cadence">
-            <option value={5}>5 seconds</option><option value={10}>10 seconds</option><option value={30}>30 seconds</option>
-          </select>
-          while you browse. It pauses when you go idle or the device locks, and never captures incognito or private windows,
-          browser stores, known login, checkout or banking routes, or the sites you excluded above.</p>
-        <label><input type="checkbox" bind:checked={autoAllowlistOnly}> Allowlist-only: capture only sites you add below (an empty allowlist captures nothing)</label>
-        <form onsubmit={addAllowRule}><label for="auto-allow">Allow a site</label>
-          <input id="auto-allow" bind:value={autoAllowInput} placeholder="work.example.org"><button>Add site</button></form>
-        {#each autoAllow as rule (rule)}
-          <button onclick={() => { autoAllow = autoAllow.filter(value => value !== rule); }}>Remove {rule}</button>
-        {/each}
-        <p role="status">{autoStatus}</p>
-        {#if autoEnabled}
-          <p>Pausing stops every automatic capture; Manual Save keeps working:</p>
-          <div class="retain" role="group" aria-label="Auto-capture pause">
-            <button disabled={autoBusy} onclick={() => { void pauseAutoCapture(15 * 60000); }}>Pause 15 min</button>
-            <button disabled={autoBusy} onclick={() => { void pauseAutoCapture(60 * 60000); }}>Pause 1 hour</button>
-            <button disabled={autoBusy} onclick={() => { void pauseAutoCapture(new Date().setHours(24, 0, 0, 0) - Date.now()); }}>Pause today</button>
-            <button disabled={autoBusy} onclick={() => { void pauseAutoCapture(0); }}>Resume</button>
-          </div>
-          <p>To revoke site access permanently, remove it on this browser's extension permissions page. Earlier turns Tier 2 off
-            the moment access disappears, clears its schedules and resets its badge.</p>
-          <button disabled={autoBusy} onclick={() => { void disableAutoCapture(); }}>Turn off auto-capture</button>
-        {:else}
-          <button class="primary" disabled={autoBusy} onclick={() => { void enableAutoCapture(); }}>Enable auto-capture and grant site access…</button>
-          <p>This opens the browser's site-access prompt for all websites. Declining keeps everything off.</p>
-        {/if}
-        <p><button disabled={autoBusy} onclick={() => { void wipeLocalCaptures(); }}>Delete all saved screenshots</button>
-          Removes every capture from this device, including pinned ones, together with their searchable text. Imported visits and settings stay.</p>
+        <summary><b>{t('welcome_tier2_title')}</b></summary>
+        {@render tier2Controls()}
       </details>
-      <button class="primary" onclick={() => { void go(4); }}>Next</button>
-      <button onclick={() => { void go(2); }}>Back</button>
+      <button class="primary" onclick={() => { void go(4); }}>{t('welcome_next')}</button>
+      <button onclick={() => { void go(2); }}>{t('welcome_back')}</button>
     {:else}
-      <h1 bind:this={heading} tabindex="-1">Pin Earlier so it’s easy to find.</h1>
-      <p>{import.meta.env.BROWSER === 'firefox' ? 'Open the Extensions menu and pin Earlier to your toolbar.' : 'Open the puzzle-piece menu and click the pin beside Earlier.'}</p>
+      <h1 bind:this={heading} tabindex="-1">{t('welcome_h1_launch')}</h1>
+      <p>{import.meta.env.BROWSER === 'firefox' ? t('welcome_pin_firefox') : t('welcome_pin_chromium')}</p>
       <div class="toolbar-art" aria-hidden="true"><span>01 &nbsp; Extensions</span><svg viewBox="0 0 100 34" width="100" height="34" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 7h9c-2-5 6-5 5 0h8v7c5-1 5 6 0 5v7H8zM53 17h14m-5-4 5 4-5 4M86 9h9l-2 7 4 4H84l4-4zM90 20v7"/></svg><BrandMark /></div>
-      <p>Start opens your timeline and saves these settings. It does not start taking screenshots.</p>
-      <button class="primary" disabled={busy} onclick={start}>Start Visual Timeline</button>
-      <button disabled={busy} onclick={() => { void go(3); }}>Back</button>
+      <p>{t('welcome_start_note')}</p>
+      <button class="primary" disabled={busy} onclick={start}>{t('welcome_start')}</button>
+      <button disabled={busy} onclick={() => { void go(3); }}>{t('welcome_back')}</button>
     {/if}
   {/if}
   <p role="status">{status}</p>

@@ -144,7 +144,7 @@ function canonicalHost(url: URL): string {
   return url.hostname.replace(/\.$/, '').toLowerCase();
 }
 
-type Tier2Frame = { webp: string; hash: string; draft: Draft };
+type Tier2Frame = { webp: string; hash: string; draft: Draft; saveHash?: (hash: string) => Promise<void> };
 
 function buildCoordinator(ports: Tier2Ports, context: CaptureContext, policy: PolicyEngine,
   transitionInfo: Tier2Transition, tab: Tier2Tab, window: Tier2Window):
@@ -187,7 +187,6 @@ function buildCoordinator(ports: Tier2Ports, context: CaptureContext, policy: Po
       }, navigation).catch(() => undefined);
       const reply = await ports.process(navigation, 'data:image/jpeg;base64,' + encodeBase64(jpeg), session?.hash);
       const metadata = projectImageMetadata(reply.metadata);
-      if (!metadata.duplicate && session) await session.save(metadata.hash);
       if (metadata.duplicate) return null;
       if (typeof reply.webp !== 'string' || !reply.webp) throw new Error('Image processing unavailable');
       const zoom = await ports.zoom(tab.id).catch(() => undefined);
@@ -204,11 +203,21 @@ function buildCoordinator(ports: Tier2Ports, context: CaptureContext, policy: Po
         ...(pageContext?.text ? { visibleText: pageContext.text } : {}),
         ...(pageContext ? { scrollRatio: pageContext.scrollRatio } : {}),
       };
-      return { webp: reply.webp, hash: metadata.hash, draft };
+      return {
+        webp: reply.webp, hash: metadata.hash, draft,
+        // The dHash fingerprint is saved only after the durable write succeeds
+        // (see commit): a failed vault write must leave nothing behind.
+        ...(session ? { saveHash: async hash => { await session.save(hash); } } : {}),
+      };
     },
     commit: async (frame, authorize) => {
       if (!await authorize()) return false;
       await ports.put(frame.draft, frame.webp);
+      // Record the dHash strictly after the vault write succeeded. Saving it
+      // earlier made every retry deduplicate against a frame that was never
+      // stored, so a single transient 'Unknown segment' silenced the whole
+      // session (T-32B regression).
+      await frame.saveHash?.(frame.hash);
       return true;
     },
   });

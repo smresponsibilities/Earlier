@@ -22,10 +22,18 @@ export function pageContextScript() {
       }
       return false;
     };
+    const visible = (parent: Element) => {
+      const box = parent.getBoundingClientRect();
+      return box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < innerHeight &&
+        box.right > 0 && box.left < innerWidth;
+    };
     const walker = document.createTreeWalker(document.body ?? document.documentElement, NodeFilter.SHOW_TEXT, {
       acceptNode: (node: Text) => {
         const parent = node.parentElement;
-        if (!parent || hidden(parent)) return NodeFilter.FILTER_REJECT;
+        // Viewport scoping (T-33/T-36B): only text intersecting the current
+        // viewport is indexed, so a scrolled page does not store top-of-DOM
+        // text the user cannot see.
+        if (!parent || hidden(parent) || !visible(parent)) return NodeFilter.FILTER_REJECT;
         const text = (node.textContent ?? '').replace(/\s+/g, ' ').trim();
         return text.length > 2 ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
       },

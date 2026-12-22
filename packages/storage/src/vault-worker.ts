@@ -162,7 +162,11 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
     // A bounded session owns one segment for its whole life: the first frame
     // creates it atomically, so renaming the live segment in Overview or
     // crossing any frame count never fractures or orphans the session.
-    if (!parent && authorize && ensureSegment && f.segment === ensureSegment.id &&
+    // Scheduled Tier 2 writes use kind:'put' (no user-gesture challenge), so
+    // segment creation must key on ensureSegment alone — gating it behind
+    // authorize made every scheduled transition throw 'Unknown segment'
+    // (T-32B regression).
+    if (!parent && ensureSegment && f.segment === ensureSegment.id &&
         DAY.test(ensureSegment.day) && Number.isFinite(ensureSegment.start)) {
       freshSegment ??= {id:ensureSegment.id, day:ensureSegment.day, start:ensureSegment.start, status:'ready', pinned:false};
       parent = freshSegment;

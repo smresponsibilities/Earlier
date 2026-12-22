@@ -686,6 +686,9 @@
   "overview_intro": {
     "message": "Review saved captures and imported visits. Earlier keeps the site origin, not the exact page."
   },
+  "overview_auto_settings": {
+    "message": "Auto-capture settings & guardrails"
+  },
   "overview_backup_summary": {
     "message": "Storage & Backup"
   },
@@ -1069,6 +1072,12 @@
   },
   "overview_status_jumped": {
     "message": "Jumped back. Scroll restored within ±5%."
+  },
+  "overview_status_jump_top": {
+    "message": "Opened the page. The capture was taken at the top of the page."
+  },
+  "overview_status_jump_no_access": {
+    "message": "Opened the page. Restoring the exact scroll position needs the Tier 2 site-access grant, so it opened at the top."
   },
   "overview_status_jump_failed": {
     "message": "Could not jump back to this moment. Site access is required to restore scroll."

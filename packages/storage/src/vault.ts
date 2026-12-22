@@ -87,6 +87,9 @@ export async function readFrame(db: IDBDatabase, dir: FileSystemDirectoryHandle,
   for (let attempt = 0; attempt < 2; attempt++) {
     const row: Frame | undefined = await readRequest(db.transaction('frames').objectStore('frames').get(id));
     if (!row) return undefined;
+    // Raw-reclaimed frames (T-35) carry no file: their pixels live in the
+    // segment reel. Never call getFileHandle('') — return "gone" instead.
+    if (!row.file) return undefined;
     try { return await (await dir.getFileHandle(row.file)).getFile(); }
     catch (error) {
       if (!(error instanceof DOMException && error.name === 'NotFoundError') || attempt > 0) throw error;

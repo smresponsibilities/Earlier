@@ -82,13 +82,22 @@ export default defineBackground(() => {
     put: async (frame, webp) => {
       if (import.meta.env.FIREFOX) {
         const client = makeVaultClient();
-        try { await client.request({ kind: 'put', frame, buffer: decodeBase64(webp) }); }
+        // Scheduled transitions own a fresh segmentId (T-32): ensureSegment
+        // creates it atomically with the first frame instead of throwing
+        // 'Unknown segment' and silently dropping every auto-capture.
+        try { await client.request({ kind: 'put', frame, buffer: decodeBase64(webp),
+          ensureSegment: { id: frame.segment, day: frame.day, start: frame.ts } }); }
         finally { client.close(); }
         return;
       }
       if (!createDocument) throw new Error('Offscreen unavailable');
       await createDocument();
-      await browser.runtime.sendMessage({ route: 'tier2-put', frame, webp });
+      // The offscreen relay answers { error } when the vault write failed.
+      // Propagating it is what keeps the sampler from recording a dHash,
+      // showing REC and returning 'stored' for a write that never happened.
+      const reply: unknown = await browser.runtime.sendMessage({ route: 'tier2-put', frame, webp });
+      if (reply && typeof reply === 'object' && typeof (reply as { error?: unknown }).error === 'string' &&
+          (reply as { error: string }).error) throw new Error((reply as { error: string }).error);
     },
     sessionGet: key => browser.storage.session.get(key).then(map => map[key]),
     sessionSet: (key, value) => browser.storage.session.set({ [key]: value }).then(() => undefined),
@@ -127,7 +136,9 @@ export default defineBackground(() => {
     } else {
       if (!createDocument) throw new Error('Offscreen unavailable');
       await createDocument();
-      await browser.runtime.sendMessage(retentionDays ? { route: 'vault-maintenance', retentionDays } : { route: 'vault-maintenance' });
+      const reply: unknown = await browser.runtime.sendMessage(retentionDays ? { route: 'vault-maintenance', retentionDays } : { route: 'vault-maintenance' });
+      if (reply && typeof reply === 'object' && typeof (reply as { error?: unknown }).error === 'string' &&
+          (reply as { error: string }).error) throw new Error((reply as { error: string }).error);
     }
     await browser.storage.session.set({ [lastMaintenanceKey]: Date.now() }).catch(() => {});
   };
@@ -136,8 +147,14 @@ export default defineBackground(() => {
     return last === undefined || !Number.isFinite(last) || Date.now() - last >= MAINTENANCE_INTERVAL_MS;
   };
   const runMaintenanceIfDue = async () => { if (await maintenanceDue()) await runVaultMaintenance(); };
+  // Tier 1 installs may never grant the optional alarms/idle permissions, so
+  // background scheduling is impossible by design. Maintenance then runs only
+  // when a package page (Overview open) explicitly asks for it — never as a
+  // silent permanent no-op (T-36B).
+  const canScheduleMaintenance = Boolean(browser.alarms && browser.idle);
   const runMaintenanceWhenIdle = async () => {
     try {
+      if (!canScheduleMaintenance) return;
       const state = await browser.idle?.queryState(900).catch(() => 'active') ?? 'active';
       if (state === 'active') {
         // Defer to the next short alarm so pruning never competes with capture.
@@ -200,6 +217,12 @@ export default defineBackground(() => {
   });
   browser.runtime.onMessage.addListener((message, sender, respond) => {
     const packagePage = isPackageSender(sender, browser.runtime.id, browser.runtime.getURL(''), 'page');
+    // Overview-open trigger (T-36B): under Tier 1 the optional alarms/idle
+    // permissions may be absent, so vault maintenance is pulled from here.
+    if (packagePage && (message as { route?: unknown } | null | undefined)?.route === 'vault-maintenance-if-due') {
+      void runMaintenanceIfDue().then(() => respond({ ok: true }), () => respond({ error: 'Vault maintenance failed' }));
+      return true;
+    }
     const synthetic = packagePage && validSyntheticRequest(message);
     const manual = packagePage && validManualImageRequest(message);
     if (!synthetic && !manual) return;

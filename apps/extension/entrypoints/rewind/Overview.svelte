@@ -48,7 +48,7 @@
     reelAbort = new AbortController();
     const { signal } = reelAbort;
     packing = true;
-    status = 'Preparing WebM locally…';
+    status = t('overview_status_reel_preparing');
     try {
       const { exportSegmentReel } = await import('./reel');
       await exportSegmentReel(segment, ids, signal, (blob) => {
@@ -62,7 +62,7 @@
           window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
         }
       });
-      status = 'WebM handed to the browser to save.';
+      status = t('overview_status_reel_done');
     } catch (error) {
       if (!signal.aborted) {
         const safe = new Set(['Selection changed','Unsupported reel selection','Reel input exceeds bounds',
@@ -72,7 +72,7 @@
           : error instanceof DOMException && error.name === 'NotFoundError' ? 'Missing saved payload' : 'Reel export failed';
         console.warn('[earlier-webm] '+detail);
       }
-      status = signal.aborted ? 'Export canceled.' : 'Could not export this segment as verified WebM. Saved screenshots were not changed.';
+      status = signal.aborted ? t('overview_status_reel_canceled') : t('overview_status_reel_failed');
     }
     finally { packing = false; reelAbort = undefined; }
   }
@@ -89,22 +89,22 @@
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      status = 'Metadata backup prepared.';
-    } catch { status = 'Could not export metadata. Only exact site exclusions are supported, and backups are limited to 10 MiB.'; }
+      status = t('overview_status_backup_done');
+    } catch { status = t('overview_status_backup_failed'); }
     finally { backingUp = false; }
   }
   async function restoreBackup(input: HTMLInputElement) {
     const file = input.files?.[0];
     input.value = '';
-    if (!file || backingUp || !window.confirm('Add site exclusions, apply labels that match saved screenshots, and pin matches? Existing screenshots and history are not imported.')) return;
+    if (!file || backingUp || !window.confirm(t('overview_confirm_import'))) return;
     backingUp = true;
     try {
       const r = await importMetadata(file);
       status = r.partial
-        ? 'Added ' + r.added + ' exclusions. Capture labels and pins were not applied; you can retry safely.'
-        : 'Imported metadata: ' + r.added + ' exclusions added, ' + r.labels + ' labels and ' + r.pins + ' pins matched, ' + r.unmatched + ' unmatched.';
+        ? t('overview_status_import_partial', r.added)
+        : t('overview_status_import_done', r.added, r.labels, r.pins, r.unmatched ?? 0);
       requestDay(day);
-    } catch { status = 'Could not import metadata. Check that the file is an Earlier v1 JSON backup no larger than 10 MiB.'; }
+    } catch { status = t('overview_status_import_failed'); }
     finally { backingUp = false; }
   }
   async function prune() {
@@ -113,18 +113,18 @@
     status = '';
     try {
       const retentionDays = await configuredRetention();
-      if (!retentionDays) { status = 'Choose a retention period in setup before pruning screenshots.'; return; }
-      if (!window.confirm('Permanently remove up to five oldest unpinned screenshot segments? This removes captures older than ' + retentionDays + ' days or trims unpinned captures when screenshot storage exceeds 512 MiB. Imported visits are not changed.')) return;
+      if (!retentionDays) { status = t('overview_status_no_retention'); return; }
+      if (!window.confirm(t('overview_confirm_prune', retentionDays))) return;
       stopPlayback();
       cancelAnimationFrame(raf);
       diagnosisEpoch += 1;
       const result = await pruneLocalCaptures(retentionDays);
       compaction?.pause();
       missingFiles = result.missingCount > 0;
-      status = result.invalidByteAccounting ? 'Screenshot storage metadata is invalid. No saved segments were pruned.' : result.missingCount ? 'Some capture files are missing. No saved segments were pruned.' :
-        'Screenshot segments pruned: ' + result.segmentsPruned + '.';
+      status = result.invalidByteAccounting ? t('overview_status_prune_invalid') : result.missingCount ? t('overview_status_prune_missing') :
+        t('overview_status_pruned', result.segmentsPruned);
       requestDay(day);
-    } catch { status = 'Storage maintenance did not finish. Refresh before checking what remains.'; }
+    } catch { status = t('overview_status_prune_failed'); }
     finally { pruning = false; }
   }
   let canvas: HTMLCanvasElement | undefined = $state();
@@ -218,8 +218,8 @@
     return lines.join('\n');
   }
   async function copyStandup() {
-    try { await navigator.clipboard.writeText(standupMarkdown()); status = 'Standup Markdown copied.'; }
-    catch { status = 'Could not access the clipboard. Copy is unavailable in this context.'; }
+    try { await navigator.clipboard.writeText(standupMarkdown()); status = t('overview_status_standup_copied'); }
+    catch { status = t('overview_status_clipboard'); }
   }
   // Bounded ImageBitmap LRU: full frames and sprite strips share one budget,
   // and every eviction closes the bitmap.
@@ -304,16 +304,16 @@
     try {
       await setHiddenDomains([...hidden, host]);
       hidden = [...hidden, host];
-      status = host + ' hidden from Overview. Captures stay stored.';
+      status = t('overview_status_hidden', host);
       await restoreEditFocus(trigger);
-    } catch { status = 'Could not update the hidden domains.'; }
+    } catch { status = t('overview_status_hidden_failed'); }
   }
   async function unhideDomain(host: string) {
     try {
       await setHiddenDomains(hidden.filter(value => value !== host));
       hidden = hidden.filter(value => value !== host);
-      status = host + ' is visible in Overview again.';
-    } catch { status = 'Could not update the hidden domains.'; }
+      status = t('overview_status_unhidden', host);
+    } catch { status = t('overview_status_hidden_failed'); }
   }
   // Storage Health & Diagnostics (T-35).
   type Health = { usage?: number; quota?: number; persisted?: boolean;
@@ -332,25 +332,25 @@
         })(),
       ]);
       health = { usage: estimate.usage, quota: estimate.quota, persisted, ...counts };
-    } catch { status = 'Could not read storage health.'; }
+    } catch { status = t('overview_status_health_failed'); }
   }
   async function verifyRepair() {
     try {
       const client = makeVaultClient();
       try {
         const result = await client.request({ kind: 'repair' }) as { pruned: number; missing: string[]; invalidByteAccounting: boolean };
-        status = 'Vault repair finished: ' + result.pruned + ' generation(s) pruned, ' + result.missing.length + ' missing payload(s).' +
-          (result.invalidByteAccounting ? ' Byte accounting is invalid.' : '');
+        status = t('overview_status_repaired', result.pruned, result.missing.length) +
+          (result.invalidByteAccounting ? t('overview_status_bytes_invalid') : '');
       } finally { client.close(); }
       await refreshHealth();
-    } catch { status = 'Vault repair did not finish. Try again later.'; }
+    } catch { status = t('overview_status_repair_failed'); }
   }
   async function requestPersistence() {
     try {
       const granted = await (navigator.storage.persist?.() ?? false);
-      status = granted ? 'Storage persistence granted.' : 'The browser declined persistence for now.';
+      status = granted ? t('overview_status_persist_granted') : t('overview_status_persist_declined');
       await refreshHealth();
-    } catch { status = 'Could not request storage persistence.'; }
+    } catch { status = t('overview_status_persist_failed'); }
   }
   async function toggleStoragePref(key: 'autoPrune' | 'reclaimRaw', value: boolean) {
     try {
@@ -454,13 +454,13 @@
       moments = moments.map(m => m.frame && set.has(m.frame) ? {...m, group} : m);
       const target = blocks.find(x => x.moments[0]?.frame === ids[0]);
       if (target) select(target, false);
-      status = split ? 'Split the overview segment.' : 'Merged the overview segments.';
+      status = split ? t('overview_status_split') : t('overview_status_merged');
       await restoreEditFocus(trigger);
-    } catch { status = 'Could not update the overview segments.'; }
+    } catch { status = t('overview_status_regroup_failed'); }
   }
   async function deleteMoment(block: Block, trigger: HTMLButtonElement) {
     const frameId = block.moments[step]?.frame;
-    if (!frameId || !window.confirm('Permanently delete this saved screenshot? This does not change your browser history.')) return;
+    if (!frameId || !window.confirm(t('overview_confirm_delete'))) return;
     stopPlayback();
     try {
       await deleteFrames([frameId]);
@@ -469,7 +469,7 @@
       moments = moments.filter(m => m.frame !== frameId);
       step = Math.max(0, step - 1);
       requestDay(day);
-      status = 'Saved screenshot deleted.';
+      status = t('overview_status_deleted');
       // Deletion pauses any in-flight idle compaction immediately.
       compaction?.pause();
       await restoreEditFocus(trigger);
@@ -478,16 +478,16 @@
           const report = await checkVaultMaintenance();
           if (token === diagnosisEpoch) missingFiles = report.missingCount > 0;
         } catch {
-          if (token === diagnosisEpoch) status = 'Saved screenshot deleted. Could not refresh the storage warning.';
+          if (token === diagnosisEpoch) status = t('overview_status_deleted_no_check');
         }
       }
-    } catch { status = 'Could not delete the saved screenshot.'; }
+    } catch { status = t('overview_status_delete_failed'); }
   }
   async function restoreSites(block: Block) {
     const urls = [...new Set(block.moments.map(m => safeOrigin(m.origin)).filter((url): url is string => Boolean(url)))];
-    if (!urls.length || (urls.length > 12 && !window.confirm('Open ' + urls.length + ' saved site origins in a new window?'))) return;
-    try { await browser.windows.create({url: urls}); status = 'Opened saved sites in a new window.'; }
-    catch { status = 'Could not restore the saved sites.'; }
+    if (!urls.length || (urls.length > 12 && !window.confirm(t('overview_confirm_restore', urls.length)))) return;
+    try { await browser.windows.create({url: urls}); status = t('overview_status_restored'); }
+    catch { status = t('overview_status_restore_failed'); }
   }
   const time = (ts: number) => new Date(ts).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   // Full-day Theater: every moment of the filtered day in time order, with
@@ -498,7 +498,7 @@
     let previous: Moment | undefined;
     for (const b of shown) for (const moment of b.moments) {
       if (previous && moment.ts - previous.ts >= 120000)
-        steps.push({ gap: 'Idle ' + Math.max(1, Math.round((moment.ts - previous.ts) / 60000)) + 'm' });
+        steps.push({ gap: t('overview_idle_gap', Math.max(1, Math.round((moment.ts - previous.ts) / 60000))) });
       steps.push({ block: b, index: b.moments.indexOf(moment), moment });
       previous = moment;
     }
@@ -591,12 +591,17 @@
         day = result.day;
         ready = true;
       }).catch(() => {
-        if (alive && generation === epoch) { status = 'Could not open local storage.'; ready = true; }
+        if (alive && generation === epoch) { status = t('overview_status_open_failed'); ready = true; }
       });
       return done;
     };
     requestDay();
     compaction = startIdleCompaction();
+    // Storage Health opens populated instead of at zero (T-36B), and Tier 1
+    // installs pull vault maintenance from here because the optional
+    // alarms/idle permissions may never be granted.
+    void refreshHealth();
+    void browser.runtime.sendMessage({ route: 'vault-maintenance-if-due' }).catch(() => undefined);
     const clearImports = () => {
       moments = moments.filter(m => m.frame);
       requestDay(day);
@@ -624,7 +629,7 @@
     if (!node) return;
     const ctx = node.getContext('2d');
     ctx?.clearRect(0, 0, node.width, node.height);
-    imageState = id ? 'Loading saved image…' : 'No screenshot for this moment.';
+    imageState = id ? t('overview_loading_image') : t('overview_no_screenshot');
     if (!id || !ctx) return;
     let current = true;
     void (async () => {
@@ -643,7 +648,7 @@
       }
       const bitmap = await bitmapFor('frame:' + id, () => localFrame(id));
       if (!current) return;
-      if (!bitmap) { imageState = 'Saved image unavailable.'; return; }
+      if (!bitmap) { imageState = t('overview_image_unavailable'); return; }
       const scale = Math.min(node.width / bitmap.width, node.height / bitmap.height);
       const w = bitmap.width * scale, h = bitmap.height * scale;
       ctx.drawImage(bitmap, (node.width - w) / 2, (node.height - h) / 2, w, h);
@@ -660,12 +665,12 @@
   }
   function selectDay(value: string) { stopPlayback(); cancelAnimationFrame(raf); day = value; count = 24; selected = ''; step = 0; return requestDay(value); }
   async function jumpToResult(row: SearchHitRow) {
-    if (!days.includes(row.day)) { status = 'That day is outside the kept days.'; return; }
+    if (!days.includes(row.day)) { status = t('overview_status_day_outside'); return; }
     if (row.day !== day) await selectDay(row.day);
-    if (row.id.startsWith('visit:')) { status = 'Imported visit: no saved screenshot for this moment.'; return; }
+    if (row.id.startsWith('visit:')) { status = t('overview_status_visit'); return; }
     const block = blocks.find(b => b.moments.some(m => m.frame === row.id));
     if (block) select(block, true, Math.max(0, block.moments.findIndex(m => m.frame === row.id)));
-    else status = 'Open this day to inspect the moment.';
+    else status = t('overview_status_open_day');
   }
   function scrub(event: PointerEvent, block: Block) {
     if (playback !== undefined || event.pointerType !== 'mouse' || !block.moments.some(m => m.frame)) return;
@@ -676,20 +681,20 @@
     raf = requestAnimationFrame(() => { selected = block.id; step = index; });
   }
   async function edit(b: Block, patch: Edit) {
-    try { await saveEdit(b.id, patch); edits = {...edits, [b.id]: {...edits[b.id], ...patch}}; status = 'Overview saved.'; }
-    catch { status = 'Could not save the edit.'; }
+    try { await saveEdit(b.id, patch); edits = {...edits, [b.id]: {...edits[b.id], ...patch}}; status = t('overview_status_saved'); }
+    catch { status = t('overview_status_edit_failed'); }
   }
   async function togglePin(b: Block) {
     const pinned = !isPinned(b);
     if (!b.segment) return edit(b, {pinned});
-    try { await setSegmentPin(b.segment, pinned); pins = {...pins, [b.segment]:pinned}; status = 'Overview saved.'; }
-    catch { status = 'Could not save the vault pin.'; }
+    try { await setSegmentPin(b.segment, pinned); pins = {...pins, [b.segment]:pinned}; status = t('overview_status_saved'); }
+    catch { status = t('overview_status_pin_failed'); }
   }
   async function openSite(raw: string) {
     const origin = safeOrigin(raw);
     if (!origin) return;
     try { await browser.tabs.create({url: origin}); }
-    catch { status = 'Could not open the saved site.'; }
+    catch { status = t('overview_status_open_site_failed'); }
   }
   // Scroll restoration helper serialized into the page by scripting.executeScript.
   function restoreScrollRatio(ratio: number) {
@@ -701,7 +706,13 @@
     if (!origin) return;
     try {
       const tab = await browser.tabs.create({url: origin, active: true});
-      if (m.scrollRatio === undefined) return;
+      // Top-of-page captures (scrollRatio 0, preserved since T-36B) need no
+      // scroll injection at all.
+      if (!m.scrollRatio) { status = t('overview_status_jump_top'); return; }
+      // Under Tier 1 there is no Tier 2 host grant, so scroll injection is
+      // impossible: disclose clearly instead of failing in the console.
+      const granted = await browser.permissions.contains({ origins: [origin + '/'] }).catch(() => false);
+      if (!granted) { status = t('overview_status_jump_no_access'); return; }
       const done = await new Promise<number | null>(resolve => {
         const listener = (tabId: number, info: {status?: string}) => {
           if (tabId === tab.id && info.status === 'complete') { browser.tabs.onUpdated.removeListener(listener); resolve(tabId); }
@@ -709,10 +720,10 @@
         browser.tabs.onUpdated.addListener(listener);
         setTimeout(() => { browser.tabs.onUpdated.removeListener(listener); resolve(null); }, 15000);
       });
-      if (done === null) { status = 'The page did not finish loading, so scroll was not restored.'; return; }
+      if (done === null) { status = t('overview_status_scroll_pending'); return; }
       await browser.scripting.executeScript({target: {tabId: done}, func: restoreScrollRatio, args: [m.scrollRatio]});
-      status = 'Jumped back. Scroll restored within ±5%.';
-    } catch { status = 'Could not jump back to this moment. Site access is required to restore scroll.'; }
+      status = t('overview_status_jumped');
+    } catch { status = t('overview_status_jump_failed'); }
   }
   const position = (ts: number) => {
     const d = new Date(ts);
@@ -725,80 +736,80 @@
   <header class="page-header">
     <div class="identity">
       <BrandMark />
-      <div><p class="kicker">EARLIER / LOCAL BROWSER HISTORY</p><h1 bind:this={overviewHeading} tabindex="-1">Overview</h1></div>
+      <div><p class="kicker">{t('overview_kicker')}</p><h1 bind:this={overviewHeading} tabindex="-1">{t('overview_title')}</h1></div>
     </div>
-    <p class="privacy-note">On this device</p>
+    <p class="privacy-note">{t('overview_on_device')}</p>
   </header>
   <div class="overview-tools">
-    <p>Review saved captures and imported visits. Earlier keeps the site origin, not the exact page.</p>
+    <p>{t('overview_intro')} <a href="./welcome.html">{t('overview_auto_settings')}</a></p>
     <details class="storage">
-      <summary>Storage &amp; Backup</summary>
+      <summary>{t('overview_backup_summary')}</summary>
       <div class="storage-content">
-        <button disabled={!ready || pruning || backingUp} onclick={prune}>Prune local screenshots</button>
-        <section aria-label="Metadata backup">
-          <h2>Metadata backup</h2>
-          <p>Export site exclusions, your screenshot labels and pins. The file may contain private labels or excluded site names, but no screenshots or browsing history. Labels and pins only restore when the corresponding captures already exist.</p>
-          <button disabled={!ready || backingUp || pruning} onclick={downloadBackup}>Export metadata backup</button>
-          <label>Import metadata backup <input type="file" accept=".json,application/json" disabled={!ready || backingUp || pruning} onchange={e => restoreBackup(e.currentTarget)}></label>
+        <button disabled={!ready || pruning || backingUp} onclick={prune}>{t('overview_btn_prune')}</button>
+        <section aria-label={t('overview_backup_title')}>
+          <h2>{t('overview_backup_title')}</h2>
+          <p>{t('overview_backup_desc')}</p>
+          <button disabled={!ready || backingUp || pruning} onclick={downloadBackup}>{t('overview_btn_export_backup')}</button>
+          <label>{t('overview_import_label')} <input type="file" accept=".json,application/json" disabled={!ready || backingUp || pruning} onchange={e => restoreBackup(e.currentTarget)}></label>
         </section>
       </div>
     </details>
-    <details class="storage-health">
-      <summary>Storage Health &amp; Diagnostics</summary>
+    <details class="storage-health" ontoggle={event => { if ((event.currentTarget as HTMLDetailsElement).open) void refreshHealth(); }}>
+      <summary>{t('overview_health_summary')}</summary>
       <div class="storage-content">
-        <p>{health?.usage !== undefined ? Math.round((health.usage ?? 0) / 1048576) + ' MiB used of ' + Math.round((health.quota ?? 0) / 1048576) + ' MiB. ' : ''}{health?.reelFrames ?? 0} reel-backed and {health?.rawFrames ?? 0} raw screenshot frame(s) across {health?.compactedSegments ?? 0} compacted segment(s){health?.persisted === false ? '. Storage is best-effort' : ''}.</p>
-        <p>{health?.lastMaintenance ? 'Last vault maintenance ' + new Date(health.lastMaintenance.completedAt).toLocaleString() + (health.lastMaintenance.stale ? ' (stale)' : '') + ' — ' + health.lastMaintenance.missingCount + ' missing payload(s).' : 'Vault maintenance has not run yet.'}</p>
-        <label><input type="checkbox" checked={autoPrune} onchange={e => void toggleStoragePref('autoPrune', e.currentTarget.checked)}> Prune old screenshots automatically (uses the retention setting)</label>
-        <label><input type="checkbox" checked={reclaimRaw} onchange={e => void toggleStoragePref('reclaimRaw', e.currentTarget.checked)}> Compact closed segments and reclaim raw screenshots</label>
-        <button onclick={() => void refreshHealth()}>Refresh storage health</button>
-        <button onclick={() => void requestPersistence()}>Request persistent storage</button>
-        <button onclick={() => void verifyRepair()}>Verify &amp; repair vault</button>
+        <p>{health?.usage !== undefined ? t('overview_health_usage', Math.round((health.usage ?? 0) / 1048576), Math.round((health.quota ?? 0) / 1048576)) + ' ' : ''}{t('overview_health_counts', health?.reelFrames ?? 0, health?.rawFrames ?? 0, health?.compactedSegments ?? 0)}{health?.persisted === false ? t('overview_health_best_effort') : ''}.</p>
+        <p>{health?.lastMaintenance ? t('overview_health_maint', new Date(health.lastMaintenance.completedAt).toLocaleString(), health.lastMaintenance.missingCount) + (health.lastMaintenance.stale ? t('overview_health_maint_stale') : '') : t('overview_health_no_maint')}</p>
+        <label><input type="checkbox" checked={autoPrune} onchange={e => void toggleStoragePref('autoPrune', e.currentTarget.checked)}> {t('overview_pref_autoprune')}</label>
+        <label><input type="checkbox" checked={reclaimRaw} onchange={e => void toggleStoragePref('reclaimRaw', e.currentTarget.checked)}> {t('overview_pref_reclaim')}</label>
+        <button onclick={() => void refreshHealth()}>{t('overview_btn_refresh_health')}</button>
+        <button onclick={() => void requestPersistence()}>{t('overview_btn_persist')}</button>
+        <button onclick={() => void verifyRepair()}>{t('overview_btn_repair')}</button>
       </div>
     </details>
   </div>
-  {#if missingFiles}<p role="alert">Some saved screenshot files are missing. Earlier has not removed any saved segments.</p>{/if}
-  {#if !ready}<p>Opening local storage…</p>
-  {:else if days.length === 0}<p>No saved moments yet.</p><a href="./welcome.html">Open setup</a>
+  {#if missingFiles}<p role="alert">{t('overview_alert_missing')}</p>{/if}
+  {#if !ready}<p>{t('overview_opening')}</p>
+  {:else if days.length === 0}<p>{t('overview_empty')}</p><a href="./welcome.html">{t('overview_open_setup')}</a>
   {:else}
     <div class="toolbar">
-      <label>Day <select aria-label="Day" value={day} onchange={e => selectDay(e.currentTarget.value)}>{#each days as date}<option value={date}>{date}</option>{/each}</select></label>
-      <button aria-pressed={!organized} onclick={() => {organized = false;}}>Timeline</button>
-      <button aria-pressed={organized} onclick={() => {organized = true;}}>Organized</button>
-      <label>Filter by site or label <input type="search" bind:this={searchInput} bind:value={query} oninput={() => {count = 24;}}></label>
-      <label><input type="checkbox" bind:checked={pinnedOnly}> Pinned</label>
-      <button aria-pressed={theater} onclick={() => { theater ? closeTheater() : startTheater(); }}>Theater</button>
-      <button onclick={() => void copyStandup()}>Copy Standup Markdown</button>
+      <label>{t('overview_day')} <select aria-label={t('overview_day')} value={day} onchange={e => selectDay(e.currentTarget.value)}>{#each days as date}<option value={date}>{date}</option>{/each}</select></label>
+      <button aria-pressed={!organized} onclick={() => {organized = false;}}>{t('overview_timeline')}</button>
+      <button aria-pressed={organized} onclick={() => {organized = true;}}>{t('overview_organized')}</button>
+      <label>{t('overview_filter_label')} <input type="search" bind:this={searchInput} bind:value={query} oninput={() => {count = 24;}}></label>
+      <label><input type="checkbox" bind:checked={pinnedOnly}> {t('overview_pinned')}</label>
+      <button aria-pressed={theater} onclick={() => { theater ? closeTheater() : startTheater(); }}>{t('overview_theater')}</button>
+      <button onclick={() => void copyStandup()}>{t('overview_btn_standup')}</button>
       {#if hidden.length}
         <details class="hidden-domains">
-          <summary>Hidden domains ({hidden.length})</summary>
-          {#each hidden as host (host)}<button onclick={() => void unhideDomain(host)}>Show {host}</button>{/each}
+          <summary>{t('overview_hidden_count', hidden.length)}</summary>
+          {#each hidden as host (host)}<button onclick={() => void unhideDomain(host)}>{t('overview_show_domain', host)}</button>{/each}
         </details>
       {/if}
     </div>
     {#if !query.trim()}
-      <div class="ribbon" role="group" aria-label="Day ribbon" onpointerdown={ribbonScrub} onpointermove={ribbonScrub}>
-        {#each matchingBlocks as b (b.id)}<button data-bucket={bucketSlug(bucketByBlock.get(b.id) ?? 'Media')} aria-label={time(b.start) + ' · ' + title(b)} aria-current={selected === b.id ? 'true' : undefined} style:left={Math.min(position(b.start), 99.6) + '%'} style:width={Math.min(width(b), 100-position(b.start)) + '%'} onclick={() => select(b, true)}></button>{/each}
+      <div class="ribbon" role="group" aria-label={t('overview_ribbon_aria')} onpointerdown={ribbonScrub} onpointermove={ribbonScrub}>
+        {#each matchingBlocks as b (b.id)}<button data-bucket={bucketSlug(bucketByBlock.get(b.id) ?? 'Media')} aria-label={t('overview_ribbon_item', time(b.start), title(b))} aria-current={selected === b.id ? 'true' : undefined} style:left={Math.min(position(b.start), 99.6) + '%'} style:width={Math.min(width(b), 100-position(b.start)) + '%'} onclick={() => select(b, true)}></button>{/each}
       </div>
-      <p class="keyboard-guide">← / → Step · Home / End Jump · Space Play · Alt + / Search · Alt + P Pin (in segment details)</p>
-      <p class="clock"><span>00:00</span><span>12:00</span><span>24:00</span></p>
+      <p class="keyboard-guide">{t('overview_keyboard_guide')}</p>
+      <p class="clock"><span>{t('overview_clock_0')}</span><span>{t('overview_clock_12')}</span><span>{t('overview_clock_24')}</span></p>
     {/if}
     <div class="grid">
       <div>
         {#if query.trim()}
-          <section aria-label="Search results">
-            <h2>Search results</h2>
-            {#if !crossDay.length}<p>{searching ? 'Searching saved moments…' : 'No matching moments.'}</p>{/if}
+          <section aria-label={t('overview_search_title')}>
+            <h2>{t('overview_search_title')}</h2>
+            {#if !crossDay.length}<p>{searching ? t('overview_searching') : t('overview_no_matches')}</p>{/if}
             {#each crossDay.slice(0, count) as row (row.id)}
               <button class="result" onclick={() => void jumpToResult(row)}>
-                <strong>{row.title || hostnameOf(row.url)}{row.score ? '' : ' · Imported visit'}</strong>
+                <strong>{row.title || hostnameOf(row.url)}{row.score ? '' : t('overview_imported_visit_suffix')}</strong>
                 <span>{row.day}{row.ts ? ' · ' + time(row.ts) : ''} · {safeOrigin(row.url)}</span>
                 <span class="snippet">{row.snippet}</span>
               </button>
             {/each}
-            {#if crossDay.length > count}<button onclick={() => {count += 24;}}>Show more</button>{/if}
+            {#if crossDay.length > count}<button onclick={() => {count += 24;}}>{t('overview_show_more')}</button>{/if}
           </section>
         {:else}
-          {#if !shown.length}<p>No matching segments.</p>{/if}
+          {#if !shown.length}<p>{t('overview_no_segments')}</p>{/if}
           {#snippet card(b: Block)}
             <button class="card" aria-pressed={selected === b.id} onclick={() => select(b, true)} onpointermove={e => scrub(e, b)}>
               <span class="thumbnail" aria-hidden="true">
@@ -808,10 +819,10 @@
                 {/if}
               </span>
               <span class="card-copy">
-                <strong>{title(b)}{isPinned(b) ? ' · Pinned' : ''}</strong>
-                <span>{hostnameOf(b.origin)} · {time(b.start)} · {b.moments.length} {b.moments.length === 1 ? 'moment' : 'moments'}</span>
+                <strong>{title(b)}{isPinned(b) ? t('overview_pinned_suffix') : ''}</strong>
+                <span>{hostnameOf(b.origin)} · {time(b.start)} · {t(b.moments.length === 1 ? 'overview_moment_count_one' : 'overview_moment_count_other', b.moments.length)}</span>
                 {#if b.detours.length}
-                  <span class="detours">+{b.detours.length} detour{b.detours.length === 1 ? '' : 's'}: {b.detours.map(d => d.title ?? hostnameOf(d.origin)).join(', ')}</span>
+                  <span class="detours">{t(b.detours.length === 1 ? 'overview_detours_one' : 'overview_detours_other', b.detours.length, b.detours.map(d => d.title ?? hostnameOf(d.origin)).join(', '))}</span>
                 {/if}
               </span>
             </button>
@@ -825,62 +836,62 @@
               </section>
             {/each}
           {:else}
-            <section><h2>Timeline</h2>
+            <section><h2>{t('overview_timeline')}</h2>
               {#each shown as b (b.id)}
                 {@render card(b)}
               {/each}
             </section>
           {/if}
-          {#if shown.length < matchingBlocks.length}<button onclick={() => {count += 24;}}>Show more</button>{/if}
+          {#if shown.length < matchingBlocks.length}<button onclick={() => {count += 24;}}>{t('overview_show_more')}</button>{/if}
         {/if}
       </div>
-      <section class="detail" bind:this={detail} tabindex="-1" aria-label="Segment details">
+      <section class="detail" bind:this={detail} tabindex="-1" aria-label={t('overview_details_aria')}>
         {#if active}
           {@const block = active}
-          <div class="detail-heading"><div><p class="kicker">SAVED SEGMENT</p><h2>{title(block)}</h2></div>
+          <div class="detail-heading"><div><p class="kicker">{t('overview_kicker_segment')}</p><h2>{title(block)}</h2></div>
             <p class="timecode">{time(block.moments[step]?.ts ?? block.start)}</p>
           </div>
           <div class="stage" class:stage-empty={!frame || Boolean(imageState)}>
-            <canvas bind:this={canvas} width="960" height="540" aria-label="Local screenshot"></canvas>
+            <canvas bind:this={canvas} width="960" height="540" aria-label={t('overview_canvas_aria')}></canvas>
             {#if imageState}<p>{imageState}</p>{/if}
             {#if theater}
               {#if theaterGapText}<p class="theater-gap" role="status">{theaterGapText}</p>{/if}
               <div class="theater-bar">
-                <b>{theaterCurrent ? title(theaterCurrent.block) : 'Idle gap'}</b>
+                <b>{theaterCurrent ? title(theaterCurrent.block) : t('overview_idle_gap_label')}</b>
                 <span>{theaterCurrent ? hostnameOf(theaterCurrent.block.origin) + ' · ' + time(theaterCurrent.moment.ts) : ''}</span>
                 {#if theaterCurrent}<span class="bucket-chip" data-bucket={bucketSlug(bucketByBlock.get(theaterCurrent.block.id) ?? 'Media')}>{bucketByBlock.get(theaterCurrent.block.id) ?? 'Media'}</span>{/if}
                 {#if theaterCurrent?.moment.snippet}<span class="snippet">{theaterCurrent.moment.snippet}</span>{/if}
-                <label>Speed <select onchange={e => setTheaterSpeed(Number(e.currentTarget.value))}>{#each [1, 2, 4, 8, 16] as rate}<option value={rate} selected={rate === theaterSpeed}>{rate}x</option>{/each}</select></label>
+                <label>{t('overview_speed')} <select onchange={e => setTheaterSpeed(Number(e.currentTarget.value))}>{#each [1, 2, 4, 8, 16] as rate}<option value={rate} selected={rate === theaterSpeed}>{t('overview_speed_x', rate)}</option>{/each}</select></label>
                 {#if theaterCurrent?.moment.scrollRatio !== undefined}
-                  <button onclick={() => { const m = theaterCurrent?.moment; if (m) void jumpBack(m); }}>Jump back</button>
+                  <button onclick={() => { const m = theaterCurrent?.moment; if (m) void jumpBack(m); }}>{t('overview_jump_back')}</button>
                 {/if}
-                <button onclick={closeTheater}>Exit theater</button>
+                <button onclick={closeTheater}>{t('overview_exit_theater')}</button>
               </div>
             {/if}
           </div>
           <div class="transport">
-          {#if block.moments.length > 1}<label>Moment <input aria-valuetext={time(block.moments[step]?.ts ?? block.start)} type="range" min="0" max={block.moments.length - 1} bind:value={step} oninput={stopPlayback}></label>
-            <button onclick={() => play(block)}>{playback === undefined ? 'Play saved moments' : 'Pause playback'}</button>
-            <label>Moments per second <select bind:value={speed} onchange={stopPlayback}>{#each [2, 4, 8, 16] as rate}<option value={rate}>{rate}</option>{/each}</select></label>
+          {#if block.moments.length > 1}<label>{t('overview_moment')} <input aria-valuetext={time(block.moments[step]?.ts ?? block.start)} type="range" min="0" max={block.moments.length - 1} bind:value={step} oninput={stopPlayback}></label>
+            <button onclick={() => play(block)}>{playback === undefined ? t('overview_play') : t('overview_pause')}</button>
+            <label>{t('overview_mps')} <select bind:value={speed} onchange={stopPlayback}>{#each [2, 4, 8, 16] as rate}<option value={rate}>{rate}</option>{/each}</select></label>
           {/if}
           </div>
           <div class="segment-actions">
           <form onsubmit={e => {e.preventDefault(); const value = new FormData(e.currentTarget).get('title'); if (typeof value === 'string') void edit(block, {title: value.trim().slice(0, 100)});}}>
-            <label>Label <input name="title" maxlength="100" value={title(block)}></label><button type="submit">Rename</button>
+            <label>{t('overview_label')} <input name="title" maxlength="100" value={title(block)}></label><button type="submit">{t('overview_rename')}</button>
           </form>
-          <button onclick={() => void togglePin(block)}>{isPinned(block) ? 'Unpin segment' : 'Pin segment'}</button>
-          {#if canEditGroups(block) && step > 0}<button onclick={e => void regroup(block, true, e.currentTarget)}>Split at selected moment</button>{/if}
-          {#if canEditGroups(block) && mergeNeighbor(block)}<button onclick={e => void regroup(block, false, e.currentTarget)}>Merge with next</button>{/if}
-          {#if block.moments[step]?.frame}<button class="danger" onclick={e => void deleteMoment(block, e.currentTarget)}>Delete selected screenshot</button>{/if}
+          <button onclick={() => void togglePin(block)}>{isPinned(block) ? t('overview_unpin') : t('overview_pin')}</button>
+          {#if canEditGroups(block) && step > 0}<button onclick={e => void regroup(block, true, e.currentTarget)}>{t('overview_split')}</button>{/if}
+          {#if canEditGroups(block) && mergeNeighbor(block)}<button onclick={e => void regroup(block, false, e.currentTarget)}>{t('overview_merge')}</button>{/if}
+          {#if block.moments[step]?.frame}<button class="danger" onclick={e => void deleteMoment(block, e.currentTarget)}>{t('overview_delete_selected')}</button>{/if}
           {#if canEditGroups(block) && block.moments.length >= 2 && block.moments.length <= 120}
-            <button disabled={packing} onclick={() => void exportReel(block)}>Export segment reel (.webm)</button>
-            {#if packing}<button onclick={() => reelAbort?.abort()}>Cancel reel export</button>{/if}
-            <p>Exported video is a separate copy on disk. Deleting captures in Earlier does not delete that copy.</p>
+            <button disabled={packing} onclick={() => void exportReel(block)}>{t('overview_export_reel')}</button>
+            {#if packing}<button onclick={() => reelAbort?.abort()}>{t('overview_cancel_reel')}</button>{/if}
+            <p>{t('overview_reel_note')}</p>
           {/if}
-          <button onclick={() => void openSite(block.origin)}>Open saved site</button>
-          <button onclick={e => void hideDomain(block, e.currentTarget)}>Hide {hostnameOf(block.origin)}</button>
+          <button onclick={() => void openSite(block.origin)}>{t('overview_open_site')}</button>
+          <button onclick={e => void hideDomain(block, e.currentTarget)}>{t('overview_hide', hostnameOf(block.origin))}</button>
           {#if active?.moments[step]?.scrollRatio !== undefined}
-            <button onclick={() => { const m = active?.moments[step]; if (m) void jumpBack(m); }}>Jump back to moment</button>
+            <button onclick={() => { const m = active?.moments[step]; if (m) void jumpBack(m); }}>{t('overview_jump_back_moment')}</button>
           {/if}
           <button onclick={() => void restoreSites(block)}>{t('overview_restore')}</button>
           {#if summariesOptIn && block.segment}
@@ -895,7 +906,7 @@
           {/if}
           </div>
         {:else}
-          <div class="empty-stage"><p class="kicker">LOCAL VIEWER</p><p>Select a segment to inspect its saved moments.</p></div>
+          <div class="empty-stage"><p class="kicker">{t('overview_kicker_empty')}</p><p>{t('overview_select_hint')}</p></div>
         {/if}
       </section>
     </div>

@@ -91,6 +91,28 @@ describe('Tier 2 scheduled sampling', () => {
     expect(nextLedger?.dwellMs).toBeGreaterThan(0);
   });
 
+  it('reports failure, saves no dHash and recovers when the vault write fails (T-32B regression)', async () => {
+    const fake = ports();
+    let failing = true;
+    // Mirrors the real relay: the vault write itself throws ('Unknown segment'
+    // before T-36B, quota or relay failure after).
+    fake.ports.put = async (frame, webp) => {
+      if (failing) throw new Error('Unknown segment');
+      fake.puts.push({ frame: frame as unknown as Record<string, unknown>, webp });
+    };
+    const sampler = createTier2Sampler(fake.ports);
+    expect(await sampler.sample('alarm')).toBe('unavailable');
+    expect(fake.puts).toHaveLength(0);
+    // Zero bytes written means zero fingerprint: the session must not hold the
+    // image dHash, or every retry would deduplicate against a phantom frame.
+    expect(fake.session.get('earlier-image-cache-v1')).toBeUndefined();
+    // Once storage works again the same view is reprocessed and stored.
+    failing = false;
+    expect(await sampler.sample('settled')).toBe('stored');
+    expect(fake.puts).toHaveLength(1);
+    expect(fake.session.get('earlier-image-cache-v1')).toBeDefined();
+  });
+
   it('never captures excluded or non-focused contexts', async () => {
     const excluded = ports({ excluded: ['fixture.example'] });
     expect(await createTier2Sampler(excluded.ports).sample('focus')).toBe('blocked');

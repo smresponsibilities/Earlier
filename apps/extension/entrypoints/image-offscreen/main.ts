@@ -27,8 +27,13 @@ browser.runtime.onMessage.addListener((message, sender, respond) => {
     // host the vault's module worker. The worker validates the full draft.
     void (async () => {
       const client = makeVaultClient();
+      const frame = message.frame as unknown as Draft;
       try {
-        await client.request({ kind: 'put', frame: message.frame as unknown as Draft, buffer: decodeBase64(message.webp) });
+        // A scheduled transition owns a fresh segmentId (T-32): ensureSegment
+        // lets the worker create it atomically with the first frame instead of
+        // throwing 'Unknown segment' and silently dropping every capture.
+        await client.request({ kind: 'put', frame, buffer: decodeBase64(message.webp),
+          ensureSegment: { id: frame.segment, day: frame.day, start: frame.ts } });
         return true;
       } finally { client.close(); }
     })().then(respond, () => respond({ error: 'Vault write failed' }));

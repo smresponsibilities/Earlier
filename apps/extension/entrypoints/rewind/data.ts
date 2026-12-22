@@ -85,7 +85,7 @@ export async function load(requestedDay?: string) {
     const moments: Moment[] = [];
     for (const f of frames) {
       const origin = safeOrigin(f.url);
-      if (origin && Number.isFinite(f.ts)) moments.push({ id: 'frame:' + f.id, ts: f.ts, origin, frame: f.id, segment: f.segment, ...(f.title ? {title:f.title} : {}), ...(f.scrollRatio !== undefined && f.scrollRatio > 0 ? {scrollRatio:f.scrollRatio} : {}), ...(f.visibleText ? {snippet:f.visibleText.replace(/\s+/g, ' ').trim().slice(0, 160)} : {}), ...(record?.groups?.[f.id] ? {group:record.groups[f.id]} : {}) });
+      if (origin && Number.isFinite(f.ts)) moments.push({ id: 'frame:' + f.id, ts: f.ts, origin, frame: f.id, segment: f.segment, ...(f.title ? {title:f.title} : {}), ...(f.scrollRatio !== undefined ? {scrollRatio:f.scrollRatio} : {}), ...(f.visibleText ? {snippet:f.visibleText.replace(/\s+/g, ' ').trim().slice(0, 160)} : {}), ...(record?.groups?.[f.id] ? {group:record.groups[f.id]} : {}) });
     }
     const seen = new Set(moments.map(m => m.origin + ':' + m.ts));
     for (const v of visits) {
@@ -182,11 +182,29 @@ export async function setSegmentPin(segment: string, pinned: boolean): Promise<v
     } finally { db.close(); }
   });
 }
-export async function localFrame(frame: string) {
+/**
+ * Reads a frame's pixels for Overview thumbnails and the detail viewer.
+ * Raw frames come straight from OPFS; raw-reclaimed frames (T-35, file === ''
+ * with a reel offset) decode the exact moment from the verified segment reel,
+ * so compaction + reclamation never breaks viewing (T-36B).
+ */
+export async function localFrame(frameId: string): Promise<Blob | undefined> {
   const db = await openVault();
   try {
+    const row = await readRequest<Frame | undefined>(db.transaction('frames').objectStore('frames').get(frameId));
+    if (!row) return undefined;
     const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(DIRECTORY);
-    return await readFrame(db, dir, frame);
+    if (row.file) return await readFrame(db, dir, frameId);
+    if (row.reelOffsetMs === null || row.reelOffsetMs === undefined) return undefined;
+    const compaction = await inspectReel(db, dir, row.segment);
+    const index = compaction?.snapshot.sources.findIndex((source: { id: string }) => source.id === row.id) ?? -1;
+    if (!compaction || index < 0) return undefined;
+    const at = compaction.offsets[index] ?? row.reelOffsetMs;
+    const reel = await (await (await dir.getDirectoryHandle('compactions')).getFileHandle(compaction.video.id)).getFile();
+    const { decodeReelMoments } = await import('../../../../packages/media/src/compaction');
+    const moments = await decodeReelMoments(reel, [row.id], [at / 1000],
+      { signal: new AbortController().signal, stillIdle: () => true });
+    return moments[0]?.webp;
   } finally { db.close(); }
 }
 

@@ -2,6 +2,7 @@ import { commit } from './vault.ts';
 import type { Frame } from './vault.ts';
 import { captureReelSnapshot, inspectReel, publishReel } from './compaction-vault.ts';
 import type { ReelCandidate } from './compaction-vault.ts';
+import type { IdlePermit } from '../../media/src/compaction.ts';
 
 // The media compaction module pulls in mediabunny; it is loaded lazily so the
 // vault worker's static graph (loaded on every storage request) stays small.

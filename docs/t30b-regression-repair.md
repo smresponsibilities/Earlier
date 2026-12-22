@@ -35,4 +35,8 @@ Docs `docs/tickets-next.md` and `docs/roadmap.md` were committed separately firs
 
 ## CI on the final commit
 
-`gh run list --commit 655633d6bcade057732a628f20d6d51d28ee73ca` — all workflows green (`Gate 1`, `Gate 2`, `Gate 3 Browser Storage`, `Gate 3 Browser Compaction`, `Gate 4 Image Bridge`, `Gate 7 Privacy and Soak`, `Gate 8 Supply Chain`, `Gate Optional Tab Capture`, `Playwright Native Capture`, `Windows Native History Consent`, `Windows Native Save As`).
+`gh run list --commit 0c2ebaef0752a9c854de8ad66a88b8f9b8e2dc23` — **all workflows green** on the exact final `T-30B` commit: `Gate 1 Static and Build`, `Gate 2 Pure Core`, `Gate 3 Browser Storage`, `Gate 3 Browser Compaction`, `Gate 4 Image Bridge` (including the real-Firefox BiDi suite `scripts/image-gate/firefox-extension.mjs`), `Gate 7 Privacy and Soak`, `Gate 8 Supply Chain`, `Gate Optional Tab Capture` (signed Chrome/Edge × allow/deny + acceptance), `Playwright Native Capture` (signed Chrome/Edge), `Windows Native History Consent`, `Windows Native Save As`.
+
+One disclosure: the `signed-edge-native-save-as` job failed once on `0c2ebae` (`native-input-failed` at the OS keystroke arm stage, `verifiedBrokerDialogCount: 0` — Windows runner UI-automation flake; the identical job passed on `655633d` and the popup/backup code is untouched by the Overview card change). `gh run rerun --failed` passed it. No code changes accompanied the rerun.
+
+Intermediate commit results: `39d8997` was 10/11 green (only the then-masked `title` vitest failure), `655633d` was 10/11 green (the `no-real-overview-card` failure that led to the card-origin fix above).

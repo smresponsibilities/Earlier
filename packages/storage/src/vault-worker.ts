@@ -158,12 +158,16 @@ async function putBatch(db: IDBDatabase, dir: FileSystemDirectoryHandle, items: 
       protectedSegments.add(before.segment);
       if (before.day.slice(0, 7) !== monthKey) changes.push({version:1,monthKey:before.day.slice(0,7),op:'delete',frameId:f.id});
     }
+    // The sanitized title must reach the stored frame row as well as the
+    // searchable copy: Overview cards render stored titles next to origins.
+    const title = safeText(f.title, 512);
     const draft: Draft = {
       id:f.id,ts:f.ts,day:f.day,segment:parent.id,domain:safeText(f.domain, 255),url:safeText(f.url, 4096),
       dpr:positive(f.dpr),zoomFactor:positive(f.zoomFactor),reelOffsetMs:offset(f.reelOffsetMs),stripIndex:offset(f.stripIndex),
       source:f.source === 'desktop' ? 'desktop' : 'browser',
+      ...(title ? {title} : {}),
     };
-    changes.push({version:1,monthKey,op:'upsert',payload:{id:draft.id,day:draft.day,url:draft.url,title:safeText(f.title, 512),
+    changes.push({version:1,monthKey,op:'upsert',payload:{id:draft.id,day:draft.day,url:draft.url,title,
       headings:Array.isArray(f.headings) ? f.headings.slice(0, 24).map(v => safeText(v, 256)) : undefined,
       visibleText:safeText(f.visibleText, 1200),bucket:safeText(f.bucket, 80),pinned:parent.pinned}});
     drafts.push({frame:draft,buffer});

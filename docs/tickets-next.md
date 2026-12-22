@@ -2,26 +2,28 @@
 
 Execution backlog from candidate `758d970` (`feat/t25-release-readiness`) to a Rewind-style local browser timeline with opt-in continuous auto-capture, scoped text indexing, cross-day search, idle compaction, and deep day-level review.
 
-Write and execute one ticket at a time against `main`. No ticket is done until the user-facing extension path works end-to-end in real Chrome, Edge, and Firefox builds, not only inside standalone `scripts/` test harnesses.
+Write and execute one ticket at a time against `main`. No ticket is done until the user-facing extension path works end-to-end in real Chrome, Edge, and Firefox builds, not only inside standalone `scripts/` test harnesses with mocked ports or seeded IDB.
 
-## Progress and regression audit at `c719868` (current `main`)
+## Progress and regression audit at `59a136d` + uncommitted `T-36`
 
-Commits `a2f0898`..`c719868` executed `T-26` through `T-30` on `main`. While `Gate 2 Pure Core`, `Gate 8 Supply Chain`, `Windows Native History Consent`, and `Windows Native Save As` pass on `c719868`, **six CI workflows fail on `c719868`** and real browser capture/compaction are currently broken:
+Since `c719868`, `T-30B` through `T-35` landed on `origin/main` (at `28bbf24`), local `main` (`59a136d`) merged `origin/feat/t18-companion-event-contract` (`38000f0`), and partial `T-36` work sits uncommitted in the working tree. All 11 GitHub Actions workflows passed on `origin/main` (`28bbf24`). However, because key tests mocked `VaultClient` writes or seeded IDB directly instead of running real browser flows end-to-end, real usage currently fails in several critical places:
 
-1. **`T-26` (mostly landed, 1 lint warning regressed).** `tabGroups` removed, Node `^24 || ^26` aligned, unmerged `T-13`–`T-17` branches merged, and `docs/t25-release-readiness.md` updated. `T-28` later re-introduced 1 `oxlint` warning (`readRequest` unused import in `packages/storage/src/search-sync.ts:3`).
-2. **`T-27` (demo landed; physical Windows smoke still `NOT RUN`).** `apps/demo-site/privacy.html` and `verify.html` added and `T-12` comparisons explicitly deferred in `docs/roadmap.md`. `tests/artifacts/smoke/windows-smoke-draft.md` is uncommitted in the working tree with browsers marked `OPENED; OWNER RESULT NOT RECORDED` and all 7 checklist rows `NOT RUN`.
-3. **`T-28` (core search landed; broke Gate 3 and Gate 7 runners + minor UI/sync bugs).**
-   - `packages/storage/src/index.ts` exports `./search-sync.ts`, which `scripts/storage-gate/test.mjs` and `scripts/compaction-gate/browser.mjs` do not serve, causing **`Gate 3 Browser Storage`, `Gate 3 Browser Compaction`, and `Gate 7 Privacy and Soak` to fail on both Linux and Windows** (`Failed to fetch dynamically imported module: .../search-sync.ts`).
-   - `Overview.svelte` `jumpToResult()` sets `step = 0` instead of jumping to the matching frame inside the block, and `shard-sync.ts` uses `edits[key]?.title ?? ...`, keeping an empty string `""` if a user clears a label instead of falling back.
-4. **`T-29` (broke both manual capture and bounded tabCapture on Chrome and Edge + broke Gate 4).**
-   - **`Playwright Native Capture` failed on Signed Chrome and Signed Edge** (`'Earlier could not prepare the screenshot. Nothing was saved.'`): `apps/extension/entrypoints/image-offscreen/main.ts` still calls `runImage(message)` (which discards the encoded WebP buffer) instead of returning bytes, and `browser.runtime.sendMessage` in Chromium JSON-serializes `ArrayBuffer` into `{}` anyway, failing `buffer instanceof ArrayBuffer` in `background.ts` and `projectManualImageReply()`.
-   - **`Gate Optional Tab Capture` failed on Signed Chrome and Signed Edge** (`startStage: 'media'`, `reason: 'capture-error'`): `foreground-background.ts` added `segmentId`, `zoomFactor`, and `title` to `foreground-offscreen/begin`, while `apps/extension/media/foreground-offscreen.ts:125` still enforces `isExactRecord(m, ['kind', 'id'], ['streamId', 'origin', 'expiresAt'])` and silently drops the message.
-   - **`Gate 4 Image Bridge` failed on Linux and Windows**: `manual-capture.ts` added `<button hidden>Save anyway</button>` inside `.manual-save`, breaking `locator('.manual-save button')` strict-mode matching in `scripts/image-gate/chromium-extension.mjs:90`.
-5. **`T-30` (idle compaction and sprite scrubbing are non-functional in real browser pages).**
-   - `apps/extension/entrypoints/rewind/compaction-queue.ts` runs `publishReel()` directly on the `Overview` window thread, where `FileSystemFileHandle.createSyncAccessHandle()` in `packages/storage/src/compaction-vault.ts` is unavailable (requires a Dedicated Worker such as `packages/storage/src/compaction-vault-worker.ts`).
-   - `apps/extension/entrypoints/rewind/data.ts` `loadCompactionStrip()` reads `row.sprite.id` from the root `earlier-vault-v1` directory instead of `dir.getDirectoryHandle('compactions')`, always throwing `NotFoundError`.
+1. **`T-26` to `T-30B` (landed on `origin/main`; `tests/artifacts/smoke/windows-smoke-draft.md` still uncommitted).** `T-30B` (`39d8997`..`c1a2d7e`) repaired manual save IPC, `foreground-offscreen`, worker compaction, Gate 3/4/7 scripts, and `oxlint`, restoring green CI on `28bbf24`. Physical Windows smoke in `windows-smoke-draft.md` remains unfinished and uncommitted.
+2. **`T-31` & `T-32` (landed `a0499f4`..`b60265f`, CI green, BUT Tier 2 auto-capture silently saves 0 frames and loses settings after onboarding).**
+   - **Silent write failure (`0` frames saved):** `apps/extension/media/tier2-capture.ts` (`transition()`, `createTier2Sampler`) generates a fresh `segmentId` (`crypto.randomUUID()`) per URL transition (`draft.segment`). Both Firefox (`apps/extension/entrypoints/background.ts`) and Chromium (`apps/extension/entrypoints/image-offscreen/main.ts`) call `client.request({ kind: 'put', frame, buffer })` without setting `ensureSegment`. In `packages/storage/src/vault-worker.ts`, `kind: 'put'` calls `putBatch(db, dir, [input], 'strict', undefined, undefined, input.ensureSegment)` with `authorize === undefined`, so any unknown `segment` executes `throw new Error('Unknown segment')`. In `apps/extension/entrypoints/background.ts`, `await browser.runtime.sendMessage({ route: 'tier2-put', frame, webp })` resolves to `{ error: 'Vault write failed' }` and ignores `.error`. `tier2-capture.ts` records the `dHash`, sets badge `REC`, and returns `'stored'` while writing zero frames to IDB/OPFS. `apps/extension/tests/tier2-capture.test.ts` mocked `ports.put` with an in-memory push and missed this completely.
+   - **Missing post-onboarding settings UI & Tier 1 alarm gating:** `apps/extension/entrypoints/welcome/Welcome.svelte` renders `<details class="auto-capture">` only in Step 3 before setup completes (`{#if record}` omits it). Once onboarding finishes, there is no Overview or Popup settings surface to toggle Tier 2, pick cadence (`5s`/`10s`/`30s`), switch allowlist-only mode, edit allowed domains, or inspect/revoke permissions. In `apps/extension/entrypoints/background.ts`, `runMaintenanceWhenIdle()` calls `browser.alarms.create` and `browser.idle.queryState`, which do not schedule when optional `alarms` and `idle` permissions are ungranted under Tier 1.
+3. **`T-33` (landed `1dc8b6a`; extracts top-of-DOM text instead of viewport text, and jump-back fails without Tier 2 hosts).**
+   - `apps/extension/media/page-context.ts` (`pageContextScript`) walks `document.body` from the top without checking `getBoundingClientRect()` viewport intersection, so scrolled pages index leading DOM text (600-1200 chars from top) instead of visible viewport text.
+   - `apps/extension/entrypoints/rewind/Overview.svelte` `jumpBack()` opens `origin` only (`tabs.create({ url: origin, active: true })`, dropping path/hash) and injects `browser.scripting.executeScript` on that new tab, which fails under Tier 1 because `tabs.create` does not grant `activeTab` unless Tier 2 host permissions are active. Also `apps/extension/entrypoints/rewind/data.ts` requires `f.scrollRatio !== undefined && f.scrollRatio > 0`, hiding jump-back on top-of-page captures (`scrollRatio === 0`).
+4. **`T-34` (landed `d13f3eb`; Day Scrubber, Theater mode, and SegmentEditor controls in place, subject to `T-33`/`T-35` runtime dependencies).**
+5. **`T-35` (landed `9636f26`..`28bbf24`; raw reclamation breaks thumbnails, Recovery strip, and WebM export, and Storage Health opens showing zeros).**
+   - `reclaimAfterPublish` (`packages/storage/src/reel-redact.ts`) deletes raw OPFS WebP files and sets `row.file = ''` with `reelOffsetMs` and `stripIndex` (leaving stale `row.bytes`). Once reclaimed, `Overview.svelte` (`thumbnailFrames` -> `localFrame` -> `readFrame`), `Popup` (`apps/extension/entrypoints/popup/Recovery.svelte` "Show active site screenshots" -> `readFrame`), and `apps/extension/entrypoints/rewind/reel.ts` (`exportSegmentReel` -> `dir.getFileHandle(row.file)`) all fail on `row.file === ''`. Detail stage only uses `stripFor()` for `>= 12`-frame segments whose 16-tile strip samples frames rather than storing every individual frame.
+   - `Overview.svelte` only loads `Storage Health & Diagnostics` values when clicking "Refresh storage health" (`refreshHealth()` does not run on mount or drawer open), so opening the drawer shows `0 reel-backed and 0 raw screenshot frame(s)` and `Vault maintenance has not run yet.` until refreshed manually.
+6. **`T-36` (uncommitted local refactor on top of unpushed `59a136d`; partial scope, intermittent Chrome clean-build race, and stray logs).**
+   - **Verified locally on current working tree:** `pnpm lint` (`0` warnings, `0` errors), `pnpm typecheck` (`0` errors, `0` warnings), `pnpm test:core` (`184` passed), `vitest run` (`19` files, `115` tests passed), and standalone `pnpm build:chrome && pnpm check:manifest` (`chrome` popup HTML+JS is `24242` gzip bytes against `25600` budget, `1358` bytes headroom). However, full `pnpm check:all` exited `1` at `scripts/check-build.mjs` because `wxt build -b chrome --mv3` hit a missing `chrome-mv3/background.js` `ENOENT` warning during sequential multi-browser builds over an existing `.output` directory.
+   - **Remaining `T-36` gaps:** `UI_STRINGS` (`packages/core/src/ui-strings.ts`) and `_locales/en/messages.json` define `welcome_*` and `overview_*` keys, but `Welcome.svelte` and most of `Overview.svelte` still use hardcoded English strings; `origin/feat/t18-companion-event-contract` (`packages/core/src/companion-events.ts`) merged without an Overview UI consumer or explicit deferral note for companion/Ollama; packaged `axe-core` and pseudo-RTL checks on the new Svelte 5 popup have not run on CI yet; and 10 untracked `*.log` files sit in the workspace root.
 
-**Rule going forward:** Complete `T-30B` to restore green CI and working real-browser capture/compaction on `main` **before** starting `T-31`. After `T-36`, complete `T-37` to run every user flow end-to-end.
+**Rule going forward:** Do not call `T-36` complete or run `T-37` until **`T-36B`** lands cleanly on `main`, fixes every broken runtime path above, passes `pnpm check:all` and CI, and leaves the repo clean. Then run every single step of **`T-37`** end-to-end as a real user.
 
 ---
 
@@ -297,134 +299,186 @@ Commits `a2f0898`..`c719868` executed `T-26` through `T-30` on `main`. While `Ga
 
 ---
 
-## Phase 5. Full end-to-end verification runbook
+### T-36B · Repair `T-32`/`T-33`/`T-35` runtime defects and finish `T-36`
 
-### T-37 · Foolproof step-by-step end-to-end verification of every flow (Chrome, Edge, Firefox)
+**Scope.** `apps/extension/entrypoints/background.ts`, `apps/extension/entrypoints/image-offscreen/main.ts`, `apps/extension/media/tier2-capture.ts`, `apps/extension/media/page-context.ts`, `apps/extension/entrypoints/welcome/Welcome.svelte`, `apps/extension/entrypoints/rewind/`, `apps/extension/entrypoints/popup/Recovery.svelte`, `packages/storage/src/vault-worker.ts`, `packages/storage/src/reel-redact.ts`, `scripts/check-build.mjs`, `apps/extension/tests/`.
 
-**Scope.** Whole workspace (`apps/extension`, `apps/demo-site`, `packages/*`, `scripts/*`), verified both in automated CI gates and by manually loading and clicking through every flow on physical Chrome, Edge, and Firefox.
+**Why this blocks `T-37`.** Auto-capture (`T-32`) currently discards every frame silently (`Unknown segment`), post-onboarding Tier 2 controls vanish, raw reclamation (`T-35`) breaks Overview thumbnails, Recovery frames, and WebM export, scoped text extraction (`T-33`) reads off-screen top-of-DOM text instead of viewport text, and `T-36` is still uncommitted with incomplete i18n and an intermittent WXT Chrome output race.
 
-**Why this ticket exists.** Earlier tickets passed unit tests while breaking real browser capture (`T-29`), bounded `tabCapture` (`T-29`), idle compaction (`T-30`), and CI storage gates (`T-28`). This ticket is a literal, zero-assumption checklist: follow every single step in order, record the exact SHA, browser version, and PASS/FAIL for every row, and fix any failure before closing.
-
-**Step 0. Clean build, static checks, and reproducible artifacts**
-1. Start from a clean `main` checkout (`git status` must be clean):
-   - Run `pnpm install --frozen-lockfile`.
-   - Run `pnpm check:all` and confirm 0 `oxlint` warnings/errors, 0 `svelte-check` errors/warnings, all core/extension unit tests passing, Chrome/Edge/Firefox/Demo builds succeeding, `check-build.mjs` passing, and Firefox ZIP + sources ZIP built.
-   - Run `pnpm release:packages -- --compare --expected-sha $(git rev-parse HEAD)` and confirm identical build-tree and manifest SHA-256 hashes across two clean `git archive` exports.
-   - Confirm every GitHub Actions workflow on that exact `HEAD` SHA is green (`gh run list --commit $(git rev-parse HEAD)`).
-
-**Step 1. Build and load the extension into real browsers (no Playwright mocks)**
-1. Start the local synthetic test fixture server (do not browse real private accounts during acceptance):
-   - Run `node scripts/smoke/windows-fixture-server.mjs` (or use `scripts/smoke/run-windows-smoke.ps1 -ExpectedSha <HEAD>`) and note the loopback `http://127.0.0.1:<port>/` URL.
-2. **Google Chrome (clean profile):**
-   - Open `chrome://extensions`.
-   - Turn **Developer mode** ON (top-right toggle).
-   - Click **Load unpacked** and select `apps/extension/.output/chrome-mv3`.
-   - Confirm zero install errors, inspect the **Service worker** link for zero console errors, open the toolbar puzzle-piece menu, and **Pin** Earlier to the toolbar.
-3. **Microsoft Edge (clean profile):**
-   - Open `edge://extensions`.
-   - Turn **Developer mode** ON (left sidebar toggle).
-   - Click **Load unpacked** and select `apps/extension/.output/edge-mv3`.
-   - Confirm zero install errors, inspect the service worker for zero console errors, and **Pin** Earlier to the toolbar.
-4. **Mozilla Firefox (clean profile):**
-   - Open `about:debugging#/runtime/this-firefox`.
-   - Click **Load Temporary Add-on...** and select `apps/extension/.output/firefox-mv3/manifest.json`.
-   - Confirm extension ID `earlier@shivammahajan.com`, open **Inspect** for zero console errors, and pin Earlier to the toolbar.
-
-**Step 2. Onboarding, sample timeline, exclusions, and optional History**
-Run in each of Chrome, Edge, and Firefox:
-1. Confirm `welcome.html` opens once on fresh install and **zero** frames or permissions are captured before completing setup.
-2. Step 1 (Preview): Scrub the 12-frame sample strip with mouse AND with keyboard (`Tab` to slider + `ArrowLeft`/`ArrowRight`). Confirm frame indicator updates 1..12.
-3. Step 2 (History): Click **Allow history and preview** -> **Deny** on the native browser prompt first; verify the UI reports denial gracefully and stays usable. Then test **Allow** on synthetic fixture visits -> verify day counts appear -> skip or use import -> click **Next**.
-4. Step 3 (Privacy): Add an exclusion (for example, `127.0.0.1` or `blocked.test`), test invalid input rejection, pick retention (`7`, `14`, or `30` days), click **Next**.
-5. Step 4 (Launch): Click **Start Visual Timeline** -> confirm summary view loads, click **Open full overview** -> confirm Overview loads with zero errors.
-6. History revocation check (where History was granted): Revoke History permission in browser extension settings (or delete synthetic visits in History) -> reopen Overview and confirm imported visits disappear immediately while saved screenshots remain intact.
-
-**Step 3. Tier 1 Manual Save, cross-popup dHash deduplication, Save anyway, and Policy denial**
-Run in each of Chrome, Edge, and Firefox:
-1. Open the loopback fixture `/article` in a normal tab.
-2. Click the Earlier toolbar icon -> verify status pill shows `Ready for manual saves` and the domain matches.
-3. Click **Save current tab**:
-   - Confirm status becomes `Screenshot saved in this browser.`, thumbnail preview renders inside the popup, and `Open in Overview` link appears.
-   - Verify no second automatic screenshot is taken.
-4. Without scrolling or changing the tab, click **Save current tab** again:
-   - Confirm status becomes `Already saved. This view hasn’t changed.` and the **Save anyway** button appears.
-5. Close the popup (`Esc` or click outside), reopen the popup from the toolbar without changing the tab, and click **Save current tab**:
-   - Confirm persistent `browser.storage.session` dHash STILL reports duplicate (only 1 WebP saved so far).
-6. Click **Save anyway**:
-   - Confirm a second frame saves (`2 moments` in Overview).
-7. Scroll down >40% on `/article`, reopen popup, click **Save current tab** -> confirm new distinct frame saves (`3 moments`).
-8. Test policy blocks (each must refuse and write 0 frames):
-   - Navigate to fixture `/login` and `/checkout`: confirm status shows `Protected page (cannot save)` and clicking Save writes 0 frames.
-   - Open an Incognito / InPrivate / Private window: confirm extension does not capture (`incognito: not_allowed`).
-   - Open `chrome://settings` / `edge://settings` / `about:config`: confirm popup shows `No eligible web tab` and writes 0 frames.
-   - Navigate to the domain excluded in Step 2 (or click **Exclude this site** in popup): confirm status shows `Excluded site` and writes 0 frames.
-
-**Step 4. Bounded Tab Capture (`tabCapture`, Chrome & Edge only)**
-1. Open an allowed fixture tab -> open Earlier popup -> under **Bounded tab session**, click **Allow tab capture** -> accept the native prompt.
-2. Open the fixture page in a **fresh tab** (to mint a new per-tab grant), open Earlier popup, and click **Start 10-minute tab session**.
-3. Verify:
-   - Toolbar badge changes to `REC`, popup shows `Recording this tab · X / 30 frames · MM:SS left`, and new scrolled frames save automatically at `>= 5s` intervals while static views skip via dHash.
-   - Open Overview in another window/tab **Wait—first test live rename without blurring**: verify renaming a running segment later in Overview does not split or orphan frames into a new segment (`T-29` session-owned segment).
-   - Switch tabs or navigate within the tab -> confirm recording stops immediately and revokes/clears `REC` badge.
-   - Start a fresh session, close/restart the browser -> confirm recording does **not** auto-resume on restart.
-   - Verify Firefox never shows `tabCapture` UI (`manifest.json` omits it).
-
-**Step 5. Tier 2 Opt-in Continuous Rewind Auto-Capture (Chrome, Edge, Firefox)**
-1. Open **Auto-Capture Consent & Guardrails** (Welcome/Settings), leave it OFF first and confirm zero background captures happen across tab switches.
-2. Enable Tier 2 via trusted user click and accept the browser's `optional_host_permissions` prompt.
-3. Test **Allowlist-only** mode: add one test domain to allowlist, browse a second allowed domain -> confirm only the allowlisted domain captures; switch back to standard blocklist mode.
-4. Browse across 5 allowed tabs/pages for 60+ seconds (scrolling and pausing):
-   - Confirm automatic captures appear on settle (`~900ms`) and periodic cadence, static views deduplicate via dHash, and toolbar badge reflects active/paused/blocked state accurately.
-   - Visit `/login`, `/checkout`, an excluded domain, and an Incognito/Private window -> confirm **0 frames** saved for all of them.
-   - Test **Idle / Lock pause** (wait for `idle` threshold or lock screen) -> confirm capture stops while idle/locked and resumes only when active.
-   - Test popup **Pause 15 min / Pause 1 hour / Pause today / Resume** -> confirm capture stops immediately on pause and resumes on click.
-   - Revoke site access permission in `chrome://extensions` / `edge://extensions` / `about:addons` -> confirm Tier 2 immediately turns OFF, clears alarms, and clears badge.
-
-**Step 6. Opt-in Scoped Page Context Extraction and Jump-Back**
-1. Keep "Index visible page text & scroll position" OFF -> capture a page -> inspect IndexedDB (`earlier-vault-v1` / `search_shards`) and confirm `visibleText` and `headings` are empty.
-2. Turn the toggle ON -> open a long scrollable article fixture containing `<input value="SECRET_FORM_VALUE">`, `<input type="password">`, `<h2>Target Section</h2>`, and unique mid-page body text -> scroll to ~55% -> trigger Save / auto-capture.
-3. Verify:
-   - Search in Overview for the unique mid-page body phrase -> confirm frame matches with highlighted snippet.
-   - Search for `SECRET_FORM_VALUE` -> confirm **0 results** (form/input/password fields excluded).
-   - Click **Jump back to moment** -> confirm the target page opens in a tab and scrolls within `±5%` of the ~55% captured scroll offset.
-
-**Step 7. Overview Timeline, Cross-Day Search, Topic Lanes, Theater & Edits**
-1. Verify Overview shows captured page titles (not bare hostnames) and real `dpr` / `zoomFactor` in IDB.
-2. Test **Cross-Day Search** (seed or capture across 2+ days/months):
-   - Search by page title, custom label, domain (`domain:127.0.0.1`), date bounds (`after:YYYY-MM-DD before:YYYY-MM-DD`), `pinned:true`, and `bucket:"Coding & Docs"`.
-   - Click a result from another day -> confirm Overview switches to that day AND selects the exact matching `step` moment.
-3. Switch **Timeline** <-> **Organized**:
-   - Verify 6 `TopicOrganizer` buckets (`Coding & Docs`, `Research`, `Design`, `Shopping`, `Comms`, `Media`), short Comms/Media detours collapsed inside parent blocks, and **Copy Standup Markdown** copies clean Markdown with labels, time ranges, durations, detours, and bare origins (no private query/path leaks).
-4. Test **Continuous Day Scrubber & Theater**:
-   - Drag across the full 24h Day Ribbon -> verify smooth scrubbing across segments.
-   - Play **Full-Day Theater** at `2x / 4x / 8x / 16x` -> verify sequential playback across segments with idle-gap banners, context bar, and Jump-back link.
-   - Test keyboard shortcuts (`ArrowLeft`, `ArrowRight`, `Space`, `Alt+/`, `Alt+P`, `Home`, `End`) and `prefers-reduced-motion: reduce`.
-5. Test **Rename, Pin, Split at selected moment, Merge with next, Hide Domain**:
-   - Reload Overview and verify all edits, pins, splits/merges, and hidden domains persist AND immediately reflect in cross-day search (`pinned:true`, renamed label).
-
-**Step 8. Idle Compaction, Hover Sprites, Safe Redaction, Backup & WebM Export**
-1. Create or wait for a closed `>= 12`-frame segment in Overview -> confirm idle compaction runs in a worker without freezing UI and creates valid entries in OPFS `earlier-vault-v1/compactions/`.
-2. Hover scrub across that compacted segment in Overview DevTools:
-   - Confirm sprite strip slices cleanly from `compactions/` with zero per-frame OPFS reads on `pointermove` and live `ImageBitmap` count `<= 28`.
-3. **Safe Redaction / Repack test** (with raw-reclamation enabled if `T-35` is active):
-   - Delete 1 middle frame (`Delete selected screenshot`), run **Forget 15m**, and run **Wipe domain** on compacted segments.
-   - Verify the deleted frame is gone from Overview, gone from cross-day search, and zero pixels of the deleted frame remain in the repacked reel/sprite.
-4. **WebM Export**: click **Export segment reel (.webm)** -> save file -> play the `.webm` in a browser tab or media player -> confirm all frames play smoothly and original screenshots in Overview remain untouched.
-5. **Metadata Backup + Windows Save As Hold**:
-   - Enable browser "Ask where to save each file before downloading" -> click **Export metadata backup** -> hold the native Save As dialog open for **> 2 seconds** -> save `earlier-metadata-v1.json`.
-   - Open the JSON -> verify exclusions, labels, and pins are present with **0 screenshots and 0 history**.
-   - Re-import into a profile (or after clearing a label/pin) -> verify matching labels/pins restore, `pinned:true` search immediately finds restored pins, and unmatched IDs are reported without fabricating captures.
-
-**Step 9. Popup Recovery, Tab Restore, Local AI, Maintenance, Demo Site, & Automated Gates**
-1. **Popup Recovery & Tab Restore / Parachute**:
-   - Import sample **OneTab text**, **Session Buddy JSON/CSV**, and **Toby JSON** files -> confirm preview counts, malformed-entry rejection, and origin-only storage.
-   - Click **Show active site screenshots** in popup -> scrub slider.
-   - Test confirmed **Restore saved sites in a new window** (including `> 12` tab confirmation) and user-confirmed **Sweep** (confirming recovery record persists before tabs close and pinned tabs are preserved).
-   - Test **Forget 15m** across a real local-midnight rollover boundary (`23:55` -> `00:05`) -> confirm search and Overview no longer return forgotten frames.
-2. **Optional Local AI (`T-18`)**: if supported on the browser/device, opt in to on-device `Summarizer` -> verify `Segment.aiSummary` generates from text metadata only and never runs when disabled.
-3. **Storage Health & 6h Maintenance**: open Storage Health drawer -> check `estimate()`/`persist()`, click **Verify & repair vault**, and run **Prune local screenshots** -> confirm unpinned old segments prune cleanly while pinned segments survive.
-4. **Demo Site (`apps/demo-site`)**: serve `apps/demo-site/dist`, click through `index.html`, `privacy.html`, and `verify.html` -> confirm zero console errors, zero external HTTP(S) requests, and working interactive demo scrub/pin/search.
-5. **Final Gate Sweep**: run `node scripts/network-gate/packaged.mjs` (zero extension-attributable outbound requests), `scripts/capture-gate/packaged-visual.mjs` (`axe-core` 0 serious/critical issues in light/dark), `scripts/compaction-gate/soak.mjs`, and `scripts/compaction-gate/crash-fixture.mjs`.
+**Requirements.**
+1. **Fix Tier 2 segment persistence and error propagation (`T-32`).**
+   - Pass explicit `ensureSegment` (`{ origin: frame.origin, startedAt: frame.ts, source: 'scheduled' }` or equivalent authorized payload) on Tier 2 writes in `background.ts` (Firefox) and `image-offscreen/main.ts` (`tier2-put`), or create the segment explicitly via `VaultClient` before calling `put`. Verify `putBatch` in `vault-worker.ts` persists every scheduled frame to IDB and OPFS.
+   - Check `{ error }` in `background.ts` after `browser.runtime.sendMessage({ route: 'tier2-put', ... })` and reject/throw on storage failure so `tier2-capture.ts` never records a `dHash`, sets badge `REC`, or returns `'stored'` when zero bytes were written.
+   - Add an integration test in `apps/extension/tests/` (and browser gate) exercising `createTier2Sampler` against real `vault-worker` / `putBatch` logic rather than mocking `put` with a bare array push.
+2. **Expose Tier 2 controls post-onboarding and guard Tier 1 maintenance (`T-31`/`T-32`/`T-35`).**
+   - Add a persistent **Auto-Capture Settings & Guardrails** section in Overview (or keep `<details class="auto-capture">` accessible inside Welcome's `{#if record}` summary view and link to it from Overview/Popup) so users can enable/disable Tier 2, change cadence (`5s`/`10s`/`30s`), edit allowlist domains, toggle allowlist-only mode, pause/resume, and revoke permissions after completing onboarding.
+   - Guard `runMaintenanceWhenIdle()` in `background.ts` cleanly when optional `alarms`/`idle` permissions are absent under Tier 1 (log explicit reason in storage health or trigger maintenance safely on Overview open / manual capture without silent no-ops), and call `refreshHealth()` on Overview mount and when opening `Storage Health & Diagnostics`.
+3. **Fix viewport text extraction and jump-back (`T-33`).**
+   - Update `pageContextScript` in `apps/extension/media/page-context.ts` so `visibleText` and priority headings filter to nodes intersecting the current viewport (`getBoundingClientRect()` within `[0, innerHeight]` / `[0, innerWidth]`), not top-of-DOM text when scrolled.
+   - Preserve `scrollRatio === 0` in `data.ts` and `Overview.svelte` so jump-back still works for top-of-page captures (open origin or sanitized canonical URL when opted in). When Tier 2 host permission is absent under Tier 1, disclose clearly before opening that scroll-injection requires Tier 2 host access or use optional `#:~:text=` heading/snippet fragment fallback.
+4. **Fix raw-reclaimed frame viewing, thumbnails, and WebM export (`T-35`).**
+   - Ensure `Overview.svelte` `localFrame()` / `thumbnailFrames`, `Recovery.svelte` ("Show active site screenshots"), and `apps/extension/entrypoints/rewind/reel.ts` (`exportSegmentReel`) handle frames with `row.file === ''` and `reelOffsetMs !== null`: either decode the exact frame/timestamp from the compacted reel via Mediabunny `VideoSampleSink` (or slice the strip thumbnail) or block `reclaimRaw` on frames needed by Recovery/export with accurate byte accounting in `reel-redact.ts`. Ensure zero unhandled `NotFoundError`/`TypeError` on `dir.getFileHandle('')`.
+5. **Finish and commit `T-36` cleanly.**
+   - Wire remaining `UI_STRINGS` (`welcome_*`, `overview_*`) across `Welcome.svelte` and `Overview.svelte` so Overview and Welcome participate in `_locales` i18n and pseudo-RTL checks.
+   - Clean up the WXT multi-target build output race (`build:chrome` dropping `background.js` on existing `.output` during sequential `pnpm build`) so `pnpm check:all` passes reliably from both clean and warm `.output` directories.
+   - Explicitly document the status of `packages/core/src/companion-events.ts` (keep schema-validated foundation behind `connect-src 'none'` until dedicated local companion/Ollama CSP review) in `docs/roadmap.md`.
+   - Remove the 10 untracked `*.log` files in repo root, commit and push `T-36` + `T-36B`, keep `tests/artifacts/smoke/windows-smoke-draft.md` clean or explicitly scoped, and verify all 11 CI workflows + `scripts/capture-gate/packaged-visual.mjs` pass on the pushed SHA.
 
 **Done when.**
-- A completed verification report (committed under `docs/` or `tests/artifacts/smoke/` without personal browsing data) records the exact `HEAD` commit SHA, Node/pnpm versions, Chrome/Edge/Firefox installed versions, and explicit **`PASS`** on every step from **Step 0** through **Step 9** across Chrome, Edge, and Firefox, with zero open P0/P1 bugs and all CI workflows green on `HEAD`.
+- `tier2-capture.ts` persists real frames into IDB/OPFS in Chrome, Edge, and Firefox across tab switches, and reports real storage failure if `putBatch` throws.
+- Turning on raw reclamation (`reclaimRaw`) leaves Overview thumbnails, detail inspection, Recovery strips, and `.webm` export working with zero `dir.getFileHandle('')` errors.
+- Searching a phrase visible mid-page (at ~55% scroll) finds that frame while top-of-page off-screen body text outside the viewport does not crowd it out.
+- Clean `main` passes `pnpm check:all`, `node scripts/capture-gate/packaged-visual.mjs`, and all GitHub Actions workflows with zero untracked log files.
+
+---
+
+## Phase 5. Full end-to-end verification runbook
+
+### T-37 · Step-by-step end-to-end user verification of every flow (Chrome, Edge, Firefox)
+
+**Scope.** Whole workspace (`apps/extension`, `apps/demo-site`, `packages/*`, `scripts/*`), verified in CI gates and by physically loading and testing every single user-facing flow from clean install on Chrome, Edge, and Firefox.
+
+**Why this ticket exists.** Earlier tickets passed unit tests while breaking manual capture (`T-29`), bounded `tabCapture` (`T-29`), idle compaction (`T-30`), Tier 2 DB writes (`T-32`), and raw-reclaimed reads (`T-35`). This ticket is a strict zero-assumption checklist: follow every step in exact order, test every real user control, record exact SHA, browser version, and `PASS`/`FAIL`, and do not sign off with skipped flows.
+
+**Step 0. Clean build, static checks, and reproducible packages**
+1. Verify clean checkout on `main` (`git status` shows no uncommitted source edits or stray `.log` files):
+   - Run `pnpm install --frozen-lockfile`.
+   - Clean stale `.output` if present, run `pnpm check:all`, and confirm `0` `oxlint` warnings/errors, `0` `svelte-check` errors/warnings, all core (`test:core`) and extension (`vitest run`) tests pass, Chrome/Edge/Firefox/Demo build cleanly, `check-build.mjs` passes (popup HTML+JS `< 25 KiB` gzip), and Firefox ZIP + sources ZIP exist.
+   - Run `pnpm release:packages -- --compare --expected-sha $(git rev-parse HEAD)` and confirm identical manifest and build-tree SHA-256 checksums across clean `git archive` exports.
+   - Confirm all GitHub Actions workflows on that exact `HEAD` SHA pass (`gh run list --commit $(git rev-parse HEAD)`).
+
+**Step 1. Build and Load Unpacked into real Chrome, Edge, and Firefox**
+1. Start the local synthetic test fixture server (never browse real private personal accounts during test verification):
+   - Run `node scripts/smoke/windows-fixture-server.mjs` (or `scripts/smoke/run-windows-smoke.ps1 -ExpectedSha <HEAD>`) and copy its `http://127.0.0.1:<port>/` base URL.
+2. **Google Chrome (clean profile, remove any older Earlier extension first):**
+   - Navigate to `chrome://extensions`.
+   - Switch **Developer mode** ON (top-right toggle).
+   - Click **Load unpacked**, browse to and select `d:\Earlier\apps\extension\.output\chrome-mv3` (must contain `manifest.json`).
+   - Verify no `Errors` button appears on the extension card. Click **service worker** inspect link and verify zero uncaught errors in DevTools Console.
+   - Click the toolbar puzzle-piece Extensions icon and **Pin** Earlier so the icon stays visible.
+3. **Microsoft Edge (clean profile, remove any older Earlier extension first):**
+   - Navigate to `edge://extensions`.
+   - Switch **Developer mode** ON (left sidebar toggle).
+   - Click **Load unpacked** and select `d:\Earlier\apps\extension\.output\edge-mv3`.
+   - Verify zero card errors, inspect the service worker for zero console errors, and pin Earlier to the toolbar.
+4. **Mozilla Firefox (clean profile, remove any temporary Earlier add-on first):**
+   - Navigate to `about:debugging#/runtime/this-firefox`.
+   - Click **Load Temporary Add-on...** and select `d:\Earlier\apps\extension\.output\firefox-mv3\manifest.json`.
+   - Verify ID `earlier@shivammahajan.com`, click **Inspect** and confirm zero console errors, and pin Earlier to the toolbar. (Note in receipt that Firefox temporary add-ons clear on full browser close unless reinstalled from `about:debugging`.)
+
+**Step 2. Onboarding (`welcome.html`), Sample Timeline, History, Exclusions, and Retention**
+Run in each of Chrome, Edge, and Firefox:
+1. Confirm `welcome.html` opens automatically once on fresh install, and inspect IndexedDB (`earlier-vault-v1`) + OPFS (`earlier-vault-v1`) to verify **0** frames and **0** granted optional/host permissions before finishing onboarding.
+2. **Step 1 (Preview):** Scrub the 12-frame sample strip by mouse AND by keyboard (`Tab` to slider, press `ArrowRight`, `ArrowLeft`, `Home`, `End`). Confirm frame indicator updates `1`..`12`.
+3. **Step 2 (Optional History):** Click **Allow history and preview** and click **Deny** on the browser prompt first. Verify the UI shows a non-fatal decline message and stays responsive. Then click **Allow history and preview** again -> **Allow** -> confirm synthetic fixture day counts appear -> click **Import** (or **Skip import**) -> **Next**.
+4. **Step 3 (Privacy & Auto-Capture Guardrails):**
+   - Add an exclusion (`blocked.test`), test an invalid exclusion rule and confirm validation error, select retention (`7`, `14`, or `30` days), leave Tier 2 OFF for Steps 3-4, click **Next**.
+5. **Step 4 (Finish):** Click **Start Visual Timeline** -> confirm summary view renders -> click **Open full overview** -> confirm `rewind.html` opens cleanly with zero console errors.
+6. **History revocation check:** Remove `history` permission (or clear test history in browser settings), reload Overview, and verify imported history counts vanish immediately while saved screenshots remain intact.
+
+**Step 3. Tier 1 Manual Save, Cross-Popup dHash Deduplication, Save Anyway, and Policy Blocks**
+Run in each of Chrome, Edge, and Firefox:
+1. Open loopback fixture `/article` in a normal tab.
+2. Click the Earlier toolbar icon -> verify popup opens via Svelte 5 UI cleanly, shows `Ready for manual saves` (or localized equivalent) and active domain `127.0.0.1`, and does not steal focus unexpectedly.
+3. Click **Save current tab**:
+   - Confirm status shows saved confirmation, preview thumbnail renders inside popup, and `Open in Overview` opens `rewind.html` showing `1 moment` with the real page title (not bare hostname) and non-zero `dpr`/`zoomFactor` in IDB.
+4. Click **Save current tab** again without scrolling or moving the page:
+   - Confirm status reports unchanged view (dHash distance `<= 4`) and reveals **Save anyway**.
+5. Close the popup (`Esc` or click page), reopen popup immediately without scrolling, and click **Save current tab**:
+   - Confirm `browser.storage.session` dHash STILL detects duplicate (`1 moment` still in Overview, **Save anyway** shown).
+6. Click **Save anyway** -> confirm second frame saves (`2 moments` in Overview).
+7. Scroll `/article` past 40%, reopen popup, click **Save current tab** -> confirm third frame saves (`3 moments`).
+8. **Policy deny matrix (every test must save 0 frames):**
+   - Navigate to fixture `/login`, `/signin`, and `/checkout`: popup must show protected-page warning and refuse to save (`0` frames added).
+   - Open an Incognito / InPrivate / Private window: confirm extension stays disabled (`incognito: not_allowed`) and stores `0` frames.
+   - Open `chrome://settings` / `edge://settings` / `about:config`: popup shows ineligible tab and stores `0` frames.
+   - Navigate to excluded host `blocked.test` (or click **Exclude this site** inside popup on a test host): popup shows excluded state, writes `0` frames, and immediately prevents further manual or auto saves on that host.
+
+**Step 4. Bounded Tab Capture (`tabCapture`, Chrome & Edge only)**
+1. Open an allowed fixture tab -> open popup -> under **Bounded tab session**, click **Allow tab capture** -> accept native prompt.
+2. Open fixture `/article` in a **fresh tab** (fresh `tabCapture` target), open popup, click **Start 10-minute tab session**.
+3. Verify live behavior:
+   - Toolbar badge shows `REC`, popup displays live timer and frame counter (`X / 30 frames`), and scrolling every `>= 5s` saves new frames automatically while idle/unchanged views deduplicate via dHash.
+   - Rename the running segment in Overview and confirm subsequent frames from the active tab stay inside that same segment (no split/orphaned segment).
+   - Switch tabs or navigate within the tab -> confirm session stops immediately and clears `REC` badge.
+   - Start another session, close and reopen the browser -> confirm recording does **not** resume on startup.
+4. Confirm Firefox popup and `manifest.json` omit `tabCapture` controls and `stop-session` command completely.
+
+**Step 5. Tier 2 Opt-In Continuous Auto-Capture (Post-Onboarding Settings, Multi-Tab, Allowlist, Idle, Revocation)**
+Run in each of Chrome, Edge, and Firefox:
+1. Before enabling Tier 2, switch across 3 fixture tabs for 15 seconds and verify **0** background frames are saved in IDB/OPFS.
+2. After onboarding is already complete, open the **Auto-Capture Settings & Guardrails** panel (from Welcome summary / Overview settings), click to turn Tier 2 ON, and accept the browser `optional_host_permissions` (`http://*/*`, `https://*/*`) + `alarms`/`idle` prompt.
+3. **Allowlist-only mode check:** Turn **Allowlist-only** ON with one host allowed (`localhost` vs `127.0.0.1`, or two distinct synthetic hostnames), visit both hosts, and verify ONLY the allowlisted host stores frames while the other saves `0`. Switch back to standard blocklist mode.
+4. **Cadence & real multi-tab persistence:** Set cadence to `5s`, switch across 5 distinct allowed fixture tabs/pages for 60+ seconds (scrolling on 3 tabs and pausing still on 2):
+   - Open `chrome://extensions` / `earlier` DevTools and IDB/OPFS (`frames` store + `earlier-vault-v1` OPFS directory) to confirm real WebP files and matching IDB rows are written automatically (not just `REC` badge updates!).
+   - Verify static tabs skip duplicates via dHash, `tabs.onUpdated` settle captures (~900 ms) save real page titles and `dwellMs` segment transitions, and rapidly switching tabs mid-capture discards mismatched tabs cleanly.
+5. **Exclusions, Protected Pages, Idle/Lock, Pause, and Revocation:**
+   - Visit `/login`, `/checkout`, excluded hosts, and Incognito/Private windows with Tier 2 ON -> verify **0** frames captured and badge displays blocked/inactive accurately.
+   - Trigger OS/browser idle or lock -> verify auto-capture pauses while idle/locked and resumes only after user activity returns.
+   - Click popup **Pause 15m**, **Pause 1h**, **Pause today**, and **Resume** -> confirm capture halts immediately during pause and resumes when unpaused.
+   - Revoke site host permissions directly in `chrome://extensions` / `edge://extensions` / `about:addons` -> verify `permissions.onRemoved` immediately turns Tier 2 OFF, clears background alarms, resets badge, and writes `0` more frames.
+
+**Step 6. Opt-In Scoped Page Context Extraction & Jump-Back (Tier 1 & Tier 2)**
+1. Keep **Index visible page text & scroll position** OFF -> capture a page -> check `frames` / `search_shards` in IDB and confirm `visibleText`, `headings`, and `scrollRatio` are unset/empty and zero content scripts run.
+2. Turn the toggle ON in popup -> open a long scrollable fixture containing text near the top (`TOP_OFFSCREEN_ONLY_TOKEN`), a mid-page section (`55%` scroll) with `<h2>Mid Target Section</h2>` + unique body phrase (`MID_VIEWPORT_TOKEN`), `<input value="SECRET_FORM_VALUE">`, and `<input type="password" value="SECRET_PASSWORD">`.
+3. Scroll down to ~55% so `TOP_OFFSCREEN_ONLY_TOKEN` is scrolled out above the viewport and `MID_VIEWPORT_TOKEN` is visible inside the viewport -> capture (manual and Tier 2):
+   - Search `MID_VIEWPORT_TOKEN` in Overview -> confirm exact moment matches with highlighted snippet.
+   - Search `SECRET_FORM_VALUE` and `SECRET_PASSWORD` -> confirm **0** results.
+   - Verify `visibleText` captured viewport content around the ~55% scroll mark rather than only leading top-of-DOM text.
+4. **Jump back to moment check:**
+   - Test both on a `~55%` scrolled frame AND a `0%` (`scrollRatio === 0`) top-of-page frame: clicking **Jump back to moment** must open the safe target page cleanly (and restore scroll within `±5%` when Tier 2 host access is active, or follow the disclosed fallback under Tier 1 without silent failure).
+
+**Step 7. Overview Timeline, Cross-Day Search, Topic Lanes, Scrubber, Theater, and Segment Edits**
+1. Populate captures across at least 2 days (or test seeded cross-month fixture + today's live captures).
+2. **Cross-Day Search & Jump-to-Frame:**
+   - Search by title, custom segment label, `domain:127.0.0.1`, `after:YYYY-MM-DD before:YYYY-MM-DD`, `pinned:true`, and `bucket:"Coding & Docs"`.
+   - Click a hit on a non-first frame inside a different day's segment -> confirm Overview switches day AND selects the exact matching `step` moment (`> 0`).
+3. **Timeline vs Organized & Standup Markdown:**
+   - Switch between **Timeline** and **Organized**, confirm `TopicOrganizer` renders the 6 buckets, short Comms/Media detours collapse inside parent segments, and **Copy Standup Markdown** produces clean Markdown with labels, durations, detours, and origin-only URLs (no private paths/queries).
+4. **24h Scrubber & Full-Day Theater:**
+   - Drag smoothly across the 00:00-24:00 Day Ribbon across multiple segments.
+   - Run **Full-Day Theater** at `1x`, `2x`, `4x`, `8x`, and `16x`: verify continuous transition across segments, explicit idle-gap banners (`Idle Xm`), live title/origin/bucket/snippet/Jump-back controls, keyboard navigation (`ArrowLeft`, `ArrowRight`, `Space`, `Alt+/`, `Alt+P`, `Home`, `End`), and `prefers-reduced-motion: reduce`.
+   - Test narrow Chromium side-panel width (~360px) and mobile width (~390px) for zero horizontal overflow or trapped focus.
+5. **Edits & Non-Destructive Hide:**
+   - Test **Rename** (and clearing a custom name falls back cleanly to title/host, not `""`), **Pin**, **Split at selected moment**, **Merge with next**, and **Hide domain from Overview**. Reload Overview and verify persistence, unhidden search integrity where applicable, and instant `pinned:true` / rename search sync.
+
+**Step 8. Idle Compaction, Raw Reclamation, Safe Redaction, Thumbnails/Recovery, WebM Export, and Metadata Backup**
+1. Capture or stage a closed `>= 12`-frame segment in Overview -> allow idle compaction to run -> verify UI stays responsive (worker-hosted), OPFS `earlier-vault-v1/compactions/` gains `.webm` reel + `<= 80 KiB` sprite strip, hover scrubbing makes zero per-frame OPFS reads after strip load, and live cached `ImageBitmap` count stays `<= 28`.
+2. **Pre-reclamation baseline:** verify segment card thumbnails, detail frame view, popup **Show active site screenshots**, and **Export segment reel (.webm)** all succeed and play cleanly in browser/media player while keeping captured frames intact.
+3. **Enable "Compact closed segments and reclaim raw screenshots" (`reclaimRaw`) and compact:**
+   - Verify raw `.webp` files for that compacted segment are removed cleanly without breaking:
+     - Overview segment card thumbnails (`localFrame`),
+     - Detail stage frame navigation (`1`..`N`),
+     - Popup Recovery **Show active site screenshots**,
+     - **Export segment reel (.webm)**.
+   - Confirm zero console errors or `dir.getFileHandle('')` `NotFoundError` exceptions across all four views.
+4. **Safe Redaction & Repack on raw-reclaimed segment:**
+   - Execute **Delete selected screenshot** (middle frame), **Forget 15m**, and **Wipe domain** against compacted/reclaimed segments.
+   - Verify deleted frames vanish immediately from Overview, cross-day search (`search_shards`/`search_deltas`), AND the repacked video reel/sprite strip (0 deleted pixels remain).
+5. **Metadata Backup + Windows Native Save As Hold:**
+   - Turn ON browser "Ask where to save each file before downloading" -> click **Export metadata backup** -> hold the OS Save As dialog open for **> 2 seconds** -> save `earlier-metadata-v1.json`.
+   - Inspect JSON: exclusions, labels, and pins exist with **0 screenshots** and **0 browsing history**.
+   - Clear a label/pin, import `earlier-metadata-v1.json` -> confirm matching labels/pins restore, `pinned:true` search finds them after reload, and unmatched IDs are reported honestly without fabricating screenshots.
+
+**Step 9. Popup Recovery Imports, Tab Restore & Sweep, Storage Health, Local AI, Midnight Rollover, Demo Site, and Final Gates**
+1. **Popup Recovery Imports (`OneTab`, `Session Buddy`, `Toby`):**
+   - Import sample OneTab text, Session Buddy JSON/CSV, and Toby JSON -> check preview counts, verify malformed lines reject cleanly without partial corruption, and verify origin-only storage.
+2. **Confirmed Window Restore & Sweep (`T-10`):**
+   - Test **Restore saved sites in a new window** both below and **above 12 tabs** -> confirm explicit confirmation prompt above 12 tabs, URL deduplication, and clean window launch.
+   - Test **Sweep** across normal + pinned tabs -> confirm recovery record persists and verifies in storage BEFORE any tab closes, and pinned tabs remain open/preserved.
+3. **Storage Health Drawer, Persistence, 6h Maintenance, & Prune:**
+   - Open `Storage Health & Diagnostics` in Overview -> verify real `estimate()`, `persisted()`, frame counts, and maintenance status display immediately **on first open** without clicking Refresh first.
+   - Click **Request persistence**, **Verify & repair vault**, and **Prune local screenshots** -> verify old unpinned frames prune while pinned segments survive; verify optional `autoPrune` setting state persists.
+4. **Real Local-Midnight Rollover + Forget 15m:**
+   - Capture frames just before local midnight (`23:55`) and after (`00:05`), or execute midnight rollover test -> click **Forget 15m** at `00:05` -> verify frames from both sides within 15 minutes are deleted cleanly from Overview, OPFS/reels, and search.
+5. **Optional Local AI Summarizer (`T-18`):**
+   - Verify disabled by default (`Segment.aiSummary` empty, zero requests, CSP `connect-src 'none'`). Where Chrome's on-device `Summarizer` is supported, opt in -> verify summary populates from text metadata only (never pixels).
+6. **Public Demo Site (`apps/demo-site/dist`):**
+   - Serve built `apps/demo-site/dist` -> inspect `index.html`, `privacy.html`, and `verify.html` -> confirm zero console errors, zero external HTTP(S) requests, interactive sample scrub/search/pin working, and privacy claims matching extension behavior.
+7. **Final Automated Acceptance Gates on clean `HEAD`:**
+   - `node scripts/network-gate/packaged.mjs` (`0` extension outbound HTTP(S) requests including during active Tier 2 capture),
+   - `node scripts/capture-gate/packaged-visual.mjs` (`0` serious/critical `axe-core` issues across Welcome, Overview, Popup, Demo in light/dark + pseudo-RTL),
+   - `node scripts/compaction-gate/soak.mjs` and `node scripts/compaction-gate/crash-fixture.mjs`.
+
+**Done when.**
+- Every flow from **Step 0** through **Step 9** has an observed **`PASS`** receipt recorded under `tests/artifacts/smoke/` (or `docs/`) for Chrome, Edge, and Firefox at the exact tested `HEAD` SHA, browser versions, and clean `pnpm check:all` + CI run links, with zero open P0/P1 defects.

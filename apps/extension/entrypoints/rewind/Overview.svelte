@@ -711,7 +711,7 @@
         </section>
       </div>
     </details>
-    <details class="storage">
+    <details class="storage-health">
       <summary>Storage Health &amp; Diagnostics</summary>
       <div class="storage-content">
         <p>{health?.usage !== undefined ? Math.round((health.usage ?? 0) / 1048576) + ' MiB used of ' + Math.round((health.quota ?? 0) / 1048576) + ' MiB. ' : ''}{health?.reelFrames ?? 0} reel-backed and {health?.rawFrames ?? 0} raw screenshot frame(s) across {health?.compactedSegments ?? 0} compacted segment(s){health?.persisted === false ? '. Storage is best-effort' : ''}.</p>
@@ -874,6 +874,9 @@
   .storage[open]{width:min(28rem,100%)}
   .storage summary{padding:.55rem .8rem;font-weight:675;cursor:pointer}
   .storage-content{padding:.25rem .8rem .8rem;display:grid;gap:.6rem}
+  .storage-health{border:1px solid var(--line);border-radius:.55rem;background:var(--surface);width:max-content;max-width:100%}
+  .storage-health[open]{width:min(28rem,100%)}
+  .storage-health summary{padding:.55rem .8rem;font-weight:675;cursor:pointer}
   .storage-content section{border-top:1px solid var(--line);padding-top:.55rem}
   .storage-content h2{font-size:1rem;margin:.2rem 0}
   .storage-content p{font-size:.86rem;line-height:1.45}

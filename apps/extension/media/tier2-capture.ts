@@ -1,0 +1,200 @@
+import { CaptureCoordinator, type CaptureResult } from './capture-coordinator';
+import { PolicyEngine, type CaptureContext } from '../../../packages/core/src/policy';
+import { projectImageMetadata, encodeBase64, type ImageReplyWire } from './protocol';
+import { dayKey } from '../entrypoints/rewind/model';
+import { safeTitle, readImageSession } from './session';
+import type { Draft } from '../../../packages/storage/src/vault';
+import type { AutoCaptureState, createAutoCaptureState } from './auto-capture';
+
+export const TIER2_LEDGER_KEY = 'earlier-tier2-transitions';
+export type Tier2Trigger = 'alarm' | 'activated' | 'settled' | 'focus' | 'idle';
+export type Tier2Badge = 'REC' | 'PAUSED' | 'BLOCKED' | '';
+
+export interface Tier2Window { windowId: number; focused: boolean }
+export interface Tier2Tab { id: number; url: string; incognito: boolean; title?: string; openerTabId?: number }
+export interface Tier2Transition { url: string; since: number; segmentId: string; generation: number; openerTabId?: number; dwellMs?: number }
+
+export interface Tier2Ports {
+  now(): number;
+  autoCapture: ReturnType<typeof createAutoCaptureState>;
+  privacy(): Promise<{ pauseUntil?: number; excludedDomains?: string[] }>;
+  window(): Promise<Tier2Window | null>;
+  activeTab(windowId: number): Promise<Tier2Tab | null>;
+  zoom(tabId: number): Promise<number | undefined>;
+  idle(): Promise<'active' | 'idle' | 'locked'>;
+  /** Acquires the visible tab of the window; returns the JPEG base64 payload. */
+  captureVisibleTab(windowId: number): Promise<string | null>;
+  /** Runs the shared image pipeline for this navigation identity (dedup included). */
+  process(navigation: { tabId: number; openerTabId: null; navigationId: string; url: string }, jpeg: string,
+    previousHash?: string): Promise<ImageReplyWire>;
+  /** Durable vault write of the encoded WebP; runs off the service worker thread. */
+  put(frame: Draft, webp: string): Promise<unknown>;
+  sessionGet(key: string): Promise<unknown>;
+  sessionSet(key: string, value: unknown): Promise<void>;
+  badge(text: Tier2Badge): Promise<void>;
+  /** Readable reason a sample did not run; test and diagnostic surface only. */
+  note?(reason: string): void;
+}
+
+function sanitizeLedger(stored: unknown): Record<string, Tier2Transition> {
+  if (!stored || typeof stored !== 'object') return {};
+  const out: Record<string, Tier2Transition> = {};
+  for (const [key, value] of Object.entries(stored as Record<string, unknown>)) {
+    const entry = value as Tier2Transition;
+    if (value && typeof value === 'object' && typeof entry.url === 'string' &&
+        typeof entry.since === 'number' && typeof entry.segmentId === 'string' &&
+        typeof entry.generation === 'number')
+      out[key] = entry;
+  }
+  return out;
+}
+
+async function badgeFor(ports: Tier2Ports, state: AutoCaptureState, privacy: { pauseUntil?: number },
+  idle: 'active' | 'idle' | 'locked'): Promise<Tier2Badge> {
+  if (!state.enabled) return '';
+  if (idle !== 'active' || (privacy.pauseUntil !== undefined && ports.now() < privacy.pauseUntil)) return 'PAUSED';
+  return 'REC';
+}
+
+/**
+ * Tier 2 scheduler core. Every trigger funnels into sample(): the policy runs
+ * fail-closed before and after captureVisibleTab, the shared image pipeline
+ * deduplicates per window+URL through session storage, and the durable write
+ * goes through the injected put port so the MV3 service worker never touches
+ * OPFS directly.
+ */
+export function createTier2Sampler(ports: Tier2Ports) {
+  let running: CaptureCoordinator<{ webp: string; hash: string; draft: Draft }> | undefined;
+  let lastCaptureAt: number | undefined;
+
+  /** Advances (or starts) this tab's URL transition; generations gate post-capture verification. */
+  async function transition(tabId: number, tab: Tier2Tab, now: number): Promise<Tier2Transition> {
+    const ledger = sanitizeLedger(await ports.sessionGet(TIER2_LEDGER_KEY));
+    const current = ledger[String(tabId)];
+    if (current && current.url === tab.url) return current;
+    const next: Tier2Transition = {
+      url: tab.url, since: now, segmentId: crypto.randomUUID(),
+      generation: (current?.generation ?? 0) + 1,
+      ...(tab.openerTabId !== undefined ? { openerTabId: tab.openerTabId } : {}),
+      ...(current ? { dwellMs: Math.max(0, now - current.since) } : {}),
+    };
+    await ports.sessionSet(TIER2_LEDGER_KEY, { ...ledger, [String(tabId)]: next });
+    return next;
+  }
+
+  async function refreshBadge(): Promise<Tier2Badge> {
+    const state = await ports.autoCapture.enforce();
+    const privacy = await ports.privacy();
+    const badge = await badgeFor(ports, state, privacy, await ports.idle());
+    await ports.badge(badge);
+    return badge;
+  }
+
+  async function sample(trigger: Tier2Trigger): Promise<CaptureResult> {
+    if (running) { ports.note?.('busy'); return 'busy'; }
+    const state = await ports.autoCapture.enforce();
+    const privacy = await ports.privacy();
+    const idle = await ports.idle();
+    await ports.badge(await badgeFor(ports, state, privacy, idle));
+    if (!state.enabled || idle !== 'active' ||
+        (privacy.pauseUntil !== undefined && ports.now() < privacy.pauseUntil)) {
+      ports.note?.(state.enabled ? `paused:${trigger}` : `disabled:${trigger}`);
+      return 'blocked';
+    }
+    const window = await ports.window();
+    if (!window) { ports.note?.(`no-window:${trigger}`); return 'blocked'; }
+    const tab = await ports.activeTab(window.windowId);
+    if (!tab) { ports.note?.(`no-tab:${trigger}`); return 'blocked'; }
+    const now = ports.now();
+    const transitionInfo = await transition(tab.id, tab, now);
+    const context: CaptureContext = {
+      url: tab.url, tabId: tab.id, windowId: window.windowId,
+      navigationGeneration: transitionInfo.generation,
+      consentGeneration: state.enabledAt ?? 0,
+      captureEnabled: true, foregroundGesture: false, scheduled: true,
+      focused: window.focused, incognito: tab.incognito,
+      idleState: idle, now,
+    };
+    const policy = new PolicyEngine({
+      ...(privacy.excludedDomains ? { block: privacy.excludedDomains } : {}),
+      ...(privacy.pauseUntil === undefined ? {} : { pauseUntil: privacy.pauseUntil }),
+      ...(state.allowlistOnly ? { allow: state.allow, allowlistOnly: true } : {}),
+    });
+    const coordinator = buildCoordinator(ports, context, policy, transitionInfo, tab, window);
+    running = coordinator;
+    try {
+      const result = await coordinator.capture();
+      if (result === 'stored') { lastCaptureAt = ports.now(); await ports.badge('REC'); }
+      return result;
+    } finally { running = undefined; }
+  }
+
+  return {
+    sample,
+    refreshBadge,
+    get busy() { return running !== undefined; },
+    get lastCaptureAtValue() { return lastCaptureAt; },
+  };
+}
+
+function canonicalHost(url: URL): string {
+  return url.hostname.replace(/\.$/, '').toLowerCase();
+}
+
+type Tier2Frame = { webp: string; hash: string; draft: Draft };
+
+function buildCoordinator(ports: Tier2Ports, context: CaptureContext, policy: PolicyEngine,
+  transitionInfo: Tier2Transition, tab: Tier2Tab, window: Tier2Window):
+  CaptureCoordinator<Tier2Frame> {
+  return new CaptureCoordinator<Tier2Frame>({
+    now: () => performance.now(),
+    policy: () => policy,
+    snapshot: async () => {
+      const freshWindow = await ports.window();
+      const freshTab = freshWindow ? await ports.activeTab(freshWindow.windowId) : null;
+      if (!freshWindow || !freshTab) return null;
+      return {
+        ...context, url: freshTab.url, tabId: freshTab.id, windowId: freshWindow.windowId,
+        focused: freshWindow.focused, incognito: freshTab.incognito,
+        idleState: await ports.idle(), now: ports.now(),
+        captureEnabled: true, foregroundGesture: false, scheduled: true,
+        navigationGeneration: transitionInfo.generation, consentGeneration: context.consentGeneration,
+        focusGeneration: transitionInfo.generation,
+      };
+    },
+    acquire: async windowId => {
+      const jpeg = await ports.captureVisibleTab(windowId);
+      if (typeof jpeg !== 'string' || !jpeg.startsWith('data:image/jpeg;base64,')) throw new Error('Unexpected capture encoding');
+      return Uint8Array.from(atob(jpeg.slice('data:image/jpeg;base64,'.length)), c => c.charCodeAt(0));
+    },
+    prepare: async jpeg => {
+      const navigation = { tabId: tab.id, openerTabId: null as null, navigationId: 'w' + window.windowId, url: tab.url };
+      const session = await readImageSession({
+        get: async keys => ({ [keys]: await ports.sessionGet(keys) }),
+        set: async items => { for (const [key, value] of Object.entries(items)) await ports.sessionSet(key, value); },
+      }, navigation).catch(() => undefined);
+      const reply = await ports.process(navigation, 'data:image/jpeg;base64,' + encodeBase64(jpeg), session?.hash);
+      const metadata = projectImageMetadata(reply.metadata);
+      if (!metadata.duplicate && session) await session.save(metadata.hash);
+      if (metadata.duplicate) return null;
+      if (typeof reply.webp !== 'string' || !reply.webp) throw new Error('Image processing unavailable');
+      const zoom = await ports.zoom(tab.id).catch(() => undefined);
+      const origin = new URL(tab.url);
+      const title = safeTitle(tab.title, tab.url);
+      // dpr is unknowable from a service worker; writeFrame records the 1
+      // default while zoomFactor carries the real tab zoom.
+      const draft: Draft = {
+        id: crypto.randomUUID(), segment: transitionInfo.segmentId, day: dayKey(context.now), ts: context.now,
+        domain: canonicalHost(origin), url: origin.origin + '/',
+        zoomFactor: typeof zoom === 'number' && Number.isFinite(zoom) && zoom > 0 ? zoom : 1,
+        ...(title ? { title } : {}),
+      };
+      return { webp: reply.webp, hash: metadata.hash, draft };
+    },
+    commit: async (frame, authorize) => {
+      if (!await authorize()) return false;
+      await ports.put(frame.draft, frame.webp);
+      return true;
+    },
+  });
+}

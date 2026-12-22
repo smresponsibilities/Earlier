@@ -3,13 +3,13 @@ import { AUTO_CAPTURE_ORIGINS, AUTO_CAPTURE_KEY, createAutoCaptureState, validAl
 
 function fakePort(options: { grant?: boolean; holdsOrigins?: boolean } = {}) {
   const store = new Map<string, unknown>();
-  const requested: string[][] = [];
+  const requested: { origins: string[]; permissions: string[] }[] = [];
   let alarmClears = 0;
   const port: AutoCapturePort = {
     get: async key => store.get(key),
     set: async (key, value) => { store.set(key, value); },
-    request: async origins => {
-      requested.push([...origins]);
+    request: async grant => {
+      requested.push({ origins: [...grant.origins], permissions: [...grant.permissions] });
       return options.grant === true;
     },
     contains: async () => options.holdsOrigins !== false,
@@ -37,7 +37,7 @@ describe('Tier 2 auto-capture consent state', () => {
     expect(enabled.allowlistOnly).toBe(true);
     expect(enabled.allow).toEqual(['work.example.org']);
     expect(typeof enabled.enabledAt).toBe('number');
-    expect(fake.requested).toEqual([['http://*/*', 'https://*/*']]);
+    expect(fake.requested).toEqual([{ origins: ['http://*/*', 'https://*/*'], permissions: ['alarms', 'idle'] }]);
     expect(fake.clears()).toBe(0);
     expect(fake.store.get(AUTO_CAPTURE_KEY)).toMatchObject({ enabled: true });
   });

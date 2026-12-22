@@ -31,6 +31,31 @@ does not grant it or start recording. Firefox stays manual-only.
   pinned ones) and its searchable text through the vault's `forget` path;
   imported history visits and settings stay.
 
+## Tier 2 scheduler (T-32)
+
+- The background coordinator funnels every trigger — the cadence alarm
+  (`periodInMinutes` floors at Chromium's 30-second minimum; activation,
+  900 ms-settled navigation and focus events cover the finer 5/10 s
+  cadences), `browser.idle` state changes, and pause changes — into one
+  `sample()` that runs the shared `CaptureCoordinator`: fail-closed
+  `PolicyEngine` context before `captureVisibleTab`, re-verified tab/window/
+  URL/focus identity after acquire and prepare, and a final authorization
+  check immediately before the durable write.
+- Frames deduplicate per window+URL through the same `browser.storage.session`
+  dHash ledger the manual pipeline uses (Hamming distance ≤ 4 skips), encode
+  through the shared `ImageProcessor` path, and persist through a vault
+  client hosted in the Chromium offscreen document (`tier2-put` relay) or the
+  Firefox event page, so the MV3 service worker never touches OPFS.
+- Each tab/URL transition starts a new segment and records `openerTabId` plus
+  the finalized `dwellMs` in a session-scoped ledger
+  (`earlier-tier2-transitions`); `PolicyEngine.decide` accepts a
+  `scheduled` context as presence evidence instead of a gesture, with every
+  other rule (focus, incognito, stores, sensitive routes, blocklist,
+  allowlist, pause) unchanged and fail-closed.
+- The badge reflects `REC`, `PAUSED` (idle/locked or paused) or clears when
+  Tier 2 is off; policy and consent changes reschedule or tear down the alarm
+  immediately.
+
 ## Boundaries
 
 - Manual Save remains a separate, deliberate action. A recording session

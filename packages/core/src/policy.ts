@@ -6,6 +6,8 @@ export interface CaptureContext {
   readonly consentGeneration: number;
   readonly captureEnabled: boolean;
   readonly foregroundGesture: boolean;
+  /** Tier 2 scheduled sampling: no gesture exists, so presence evidence is the verified grant instead. */
+  readonly scheduled?: boolean;
   readonly focused: boolean;
   readonly incognito: boolean;
   readonly idleState: 'active' | 'idle' | 'locked';
@@ -153,7 +155,7 @@ export class PolicyEngine {
   decide(ctx: CaptureContext): Decision {
     if (ctx.incognito !== false) return 'private';
     if (ctx.captureEnabled !== true || ctx.idleState !== 'active') return 'inactive';
-    if (ctx.foregroundGesture !== true || ctx.focused !== true ||
+    if ((ctx.foregroundGesture !== true && ctx.scheduled !== true) || ctx.focused !== true ||
         !validId(ctx.tabId) || !validId(ctx.windowId) || !validId(ctx.navigationGeneration) ||
         !validId(ctx.consentGeneration) || !Number.isFinite(ctx.now) || ctx.now < 0) return 'context';
     if (ctx.now < this.pauseUntil) return 'paused';

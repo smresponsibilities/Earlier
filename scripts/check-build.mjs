@@ -59,20 +59,22 @@ for (const browser of ['chrome', 'edge', 'firefox']) {
   for (const script of scripts) {
     const bytes = await readFile(new URL(script, folder));
     const source = bytes.toString();
-    assert.doesNotMatch(source, /captureVisibleTab|registerContentScripts|permissions\.request/);
-    // Tier 2 host access is requested only from a trusted gesture on a package
-    // page (the Welcome consent panel), never from the background.
+    // Tier 2 (T-32) captures the visible tab from the background under the
+    // optional host grant; grants are still requested only on package pages.
+    assert.doesNotMatch(source, /registerContentScripts|permissions\.request/);
     const welcomeEntry = await readFile(new URL('welcome.html', folder), 'utf8')
       .then(html => [...html.matchAll(/src="([^"]+\.js)"/g)].map(match => match[1]), () => []);
     const welcomeSource = (await Promise.all(welcomeEntry.map(src => readFile(new URL(src.replace(/^\.?\//, ''), folder))
       .then(bytes => bytes.toString(), () => '')))).join('\n');
     assert.match(welcomeSource, /permissions\.request/, browser + ': Welcome must own the Tier 2 runtime permission request');
     // Chromium may watch one tab-update stream to invalidate an explicitly
-    // started session. Firefox remains manual-only with no passive watcher.
+    // started session, and one more for the Tier 2 900 ms settle sampling.
+    // Firefox's opt-in Tier 2 needs exactly the settle watcher; anything more
+    // than that is a passive listener regression.
     tabUpdates += Array.from(source.matchAll(/onUpdated\.addListener/g)).length;
     gzip += gzipSync(bytes).length;
   }
-  assert(tabUpdates <= (firefox ? 0 : 1), browser + ': unexpected tab-update listeners');
+  assert(tabUpdates <= (firefox ? 1 : 2), browser + ': unexpected tab-update listeners');
   assert(gzip <= maxBackgroundBytes);
   assert(await stat(new URL(manifest.action.default_popup, folder)));
   const dirs = await readdir(folder);

@@ -1,12 +1,26 @@
-import { toImageReplyWire, validImageRequest } from '../../media/protocol';
+import { toImageReplyWire, validImageRequest, validTier2Put, decodeBase64 } from '../../media/protocol';
 import { isPackageSender } from '../../media/sender';
 import { browser } from 'wxt/browser';
 import { runImageWithBuffer } from '../../media/worker-client';
+import { makeVaultClient } from '../../media/vault-client';
+import type { Draft } from '../../../../packages/storage/src/vault';
 import { registerForegroundOffscreen } from '../../media/foreground-offscreen';
 registerForegroundOffscreen();
 browser.runtime.onMessage.addListener((message, sender, respond) => {
-  if (!isPackageSender(sender, browser.runtime.id, browser.runtime.getURL(''), 'background') ||
-      !validImageRequest(message) || message.route !== 'offscreen-image') return;
+  const trusted = isPackageSender(sender, browser.runtime.id, browser.runtime.getURL(''), 'background');
+  if (trusted && validTier2Put(message)) {
+    // Tier 2 writes are relayed here because the MV3 service worker cannot
+    // host the vault's module worker. The worker validates the full draft.
+    void (async () => {
+      const client = makeVaultClient();
+      try {
+        await client.request({ kind: 'put', frame: message.frame as unknown as Draft, buffer: decodeBase64(message.webp) });
+        return true;
+      } finally { client.close(); }
+    })().then(respond, () => respond({ error: 'Vault write failed' }));
+    return true;
+  }
+  if (!trusted || !validImageRequest(message) || message.route !== 'offscreen-image') return;
   // The encoded WebP must reach the background as base64: Chromium
   // JSON-serializes ArrayBuffer into {} across runtime.sendMessage.
   void runImageWithBuffer(message).then(

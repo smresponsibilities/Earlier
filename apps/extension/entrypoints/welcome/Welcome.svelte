@@ -136,7 +136,7 @@
   const autoCapture = createAutoCaptureState({
     get: key => browser.storage.local.get(key).then(map => map[key]),
     set: (key, value) => browser.storage.local.set({ [key]: value }).then(() => undefined),
-    request: origins => browser.permissions.request({ origins: [...origins] }).then(result => result === true),
+    request: grant => browser.permissions.request({ origins: [...grant.origins], permissions: [...grant.permissions] as ('alarms' | 'idle')[] }).then(result => result === true),
     contains: origins => browser.permissions.contains({ origins: [...origins] }),
     clearAlarms: async () => { await browser.alarms?.clearAll().catch(() => undefined); },
   });

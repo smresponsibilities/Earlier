@@ -3,6 +3,9 @@ import { validExclusion } from '../entrypoints/welcome/history';
 export const AUTO_CAPTURE_KEY = 'earlier-auto-capture-v1';
 /** Tier 2 runs only on explicit runtime-granted host access; nothing is mandatory. */
 export const AUTO_CAPTURE_ORIGINS = ['http://*/*', 'https://*/*'] as const;
+/** Scheduling surfaces: alarms drive the cadence, idle pauses on inactivity or lock. */
+export const AUTO_CAPTURE_PERMISSIONS = ['alarms', 'idle'] as const;
+export const AUTO_CAPTURE_GRANT = { origins: AUTO_CAPTURE_ORIGINS, permissions: AUTO_CAPTURE_PERMISSIONS } as const;
 
 export type AutoCaptureCadence = 5 | 10 | 30;
 
@@ -23,7 +26,7 @@ export interface AutoCapturePort {
   get(key: string): Promise<unknown>;
   set(key: string, value: unknown): Promise<void>;
   /** Only package pages may hold this; the background never requests grants. */
-  request?(origins: readonly string[]): Promise<boolean>;
+  request?(grant: { origins: readonly string[]; permissions: readonly string[] }): Promise<boolean>;
   contains(origins: readonly string[]): Promise<boolean>;
   clearAlarms(): Promise<void>;
 }
@@ -62,7 +65,7 @@ export function createAutoCaptureState(port: AutoCapturePort) {
     async enable(preferences: Partial<Pick<AutoCaptureState, 'cadenceSeconds' | 'allowlistOnly' | 'allow'>> = {}):
       Promise<{ state: AutoCaptureState; granted: boolean }> {
       if (!port.request) throw new Error('Tier 2 can only be enabled from a package page');
-      const granted = await port.request(AUTO_CAPTURE_ORIGINS) === true;
+      const granted = await port.request({ origins: AUTO_CAPTURE_ORIGINS, permissions: AUTO_CAPTURE_PERMISSIONS }) === true;
       const current = await read();
       const state: AutoCaptureState = {
         enabled: granted,
@@ -102,7 +105,7 @@ export function createAutoCaptureState(port: AutoCapturePort) {
       const origins = removed.origins?.map(String) ?? [];
       const permissions = removed.permissions?.map(String) ?? [];
       const relevant = origins.some(origin => (AUTO_CAPTURE_ORIGINS as readonly string[]).includes(origin)) ||
-        permissions.some(name => name === 'alarms' || name === 'idle');
+        permissions.some(name => (AUTO_CAPTURE_PERMISSIONS as readonly string[]).includes(name));
       if (!relevant) return undefined;
       return this.disable();
     },

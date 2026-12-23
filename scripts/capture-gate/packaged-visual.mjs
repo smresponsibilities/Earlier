@@ -100,6 +100,10 @@ try {
     await page.getByRole('slider').press('Home');
     await check(page,'welcome-1',theme,channel,[390,1440]);
     await checkPseudoLocale(page,'welcome-1',[390]);
+    // checkPseudoLocale rewrites every text node in place; reload so the flow
+    // drives real, unmutated labels again (T-36B).
+    await page.reload();
+    await page.getByRole('heading',{name:'Find the moment you remember.'}).waitFor();
     for (const [i,button] of ['Next','Skip import','Next','Start Visual Timeline'].entries()) {
       if (i > 0) await check(page,'welcome-'+(i+1),theme,channel,[390,1440]);
       await page.getByRole('button',{name:button,exact:button==='Next'}).press('Enter');

@@ -1,0 +1,136 @@
+name: E2E Real Auto-Capture Matrix (T-37D)
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - '.github/actions/pnpm-store-cache/**'
+      - '.github/workflows/e2e-real-capture.yml'
+      - 'apps/extension/**'
+      - 'packages/**'
+      - 'scripts/smoke/**'
+      - 'scripts/bounded-session-gate/windows-input.ps1'
+      - 'scripts/bounded-session-gate/firefox-consent.ps1'
+      - 'pnpm-lock.yaml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: earlier-e2e-real-capture-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+jobs:
+  real-capture-chrome:
+    if: github.repository == 'smresponsibilities/Earlier' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: ./.github/actions/pnpm-store-cache
+      - run: pnpm install --frozen-lockfile
+      - name: Build shipped Chrome bundle
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:EXPECTED_SHA) { throw 'Exact candidate mismatch' }
+          pnpm build:chrome
+      - name: Run the real Tier 2 capture matrix in signed Chrome
+        shell: pwsh
+        env:
+          EARLIER_WALKTHROUGH_BROWSER: chrome
+          EARLIER_WALKTHROUGH_SHA: ${{ env.EXPECTED_SHA }}
+        run: node scripts/smoke/t37-real-capture.mjs
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: earlier-t37-real-capture-chrome
+          path: tests/artifacts/smoke/t37-real-capture-chrome.json
+          if-no-files-found: warn
+          retention-days: 14
+  real-capture-edge:
+    if: github.repository == 'smresponsibilities/Earlier' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: ./.github/actions/pnpm-store-cache
+      - run: pnpm install --frozen-lockfile
+      - name: Build shipped Edge bundle
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:EXPECTED_SHA) { throw 'Exact candidate mismatch' }
+          pnpm build:edge
+      - name: Run the real Tier 2 capture matrix in signed Edge
+        shell: pwsh
+        env:
+          EARLIER_WALKTHROUGH_BROWSER: edge
+          EARLIER_WALKTHROUGH_SHA: ${{ env.EXPECTED_SHA }}
+        run: node scripts/smoke/t37-real-capture.mjs
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: earlier-t37-real-capture-edge
+          path: tests/artifacts/smoke/t37-real-capture-edge.json
+          if-no-files-found: warn
+          retention-days: 14
+  real-capture-firefox:
+    if: github.repository == 'smresponsibilities/Earlier' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      EARLIER_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.EARLIER_EXPECTED_SHA }}
+          persist-credentials: false
+      - name: Verify exact candidate and locate signed Firefox
+        shell: pwsh
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EARLIER_EXPECTED_SHA) { throw 'Firefox candidate SHA mismatch.' }
+          $path = Join-Path $env:ProgramFiles 'Mozilla Firefox\firefox.exe'
+          if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'The hosted Windows image did not supply Mozilla Firefox.' }
+          $signature = Get-AuthenticodeSignature -LiteralPath $path
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O=Mozilla Corporation(?:,|$)') {
+            throw 'Expected an installed, Authenticode-verified Mozilla Firefox executable.'
+          }
+          "EARLIER_FIREFOX_EXECUTABLE=$path" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: ./.github/actions/pnpm-store-cache
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:firefox
+      - name: Run the real Tier 2 capture matrix in signed Firefox
+        shell: pwsh
+        env:
+          EARLIER_WALKTHROUGH_SHA: ${{ env.EARLIER_EXPECTED_SHA }}
+        run: node scripts/smoke/t37-real-capture-firefox.mjs
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: earlier-t37-real-capture-firefox
+          path: tests/artifacts/smoke/t37-real-capture-firefox.json
+          if-no-files-found: warn
+          retention-days: 14
+
+

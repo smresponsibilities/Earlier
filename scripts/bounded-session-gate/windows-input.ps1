@@ -33,6 +33,11 @@ public static class EarlierSessionInput {
   }
   private delegate bool Callback(IntPtr hwnd, IntPtr param);
   [DllImport("user32.dll")] private static extern bool EnumWindows(Callback fn, IntPtr param);
+  [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] private static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   public static IntPtr[] SameOwnerWindows(uint pid, IntPtr ownerRoot) {
     var found = new System.Collections.Generic.List<IntPtr>();
     EnumWindows((hwnd,_) => {
@@ -43,6 +48,52 @@ public static class EarlierSessionInput {
       return true;
     }, IntPtr.Zero);
     return found.ToArray();
+  }
+  // Top-level visible window owned by pid (its own root, not a child window).
+  public static IntPtr MainWindowOf(uint pid) {
+    IntPtr main = IntPtr.Zero;
+    EnumWindows((hwnd,_) => {
+      uint p;
+      GetWindowThreadProcessId(hwnd,out p);
+      if (p == pid && IsWindowVisible(hwnd) && GetAncestor(hwnd,3) == hwnd) { main = hwnd; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return main;
+  }
+  // AttachThreadInput foreground hand-off for shared desktops where the
+  // launcher cannot otherwise move the OS foreground to the browser window.
+  public static bool ActivateMainWindow(uint pid, string expectedBinary) {
+    IntPtr main = IntPtr.Zero;
+    string pathNote = "no-process";
+    try {
+      var candidate = System.Diagnostics.Process.GetProcessById((int)pid);
+      if (candidate == null) { Diagnose(pid, "no-process"); return false; }
+      pathNote = candidate.MainModule.FileName;
+      if (!string.Equals(pathNote, expectedBinary, StringComparison.OrdinalIgnoreCase)) { Diagnose(pid, "path:" + pathNote); return false; }
+    } catch (Exception error) { Diagnose(pid, "path-error:" + error.Message); return false; }
+    main = MainWindowOf(pid);
+    if (main == IntPtr.Zero) { Diagnose(pid, "no-main-window"); return false; }
+    ShowWindow(main, 9); // SW_RESTORE
+    uint ignoredPid = 0;
+    uint foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), out ignoredPid);
+    uint ownThread = GetCurrentThreadId();
+    bool attached = foregroundThread != 0 && AttachThreadInput(ownThread, foregroundThread, true);
+    try {
+      // A synthetic Alt tap lifts the foreground lock so SetForegroundWindow
+      // is honored on shared desktops; the key event goes to the current
+      // console context and never reaches the browser window itself.
+      keybd_event(0x12, 0, 0, UIntPtr.Zero);
+      SetForegroundWindow(main);
+      keybd_event(0x12, 0, 2, UIntPtr.Zero);
+    } finally { if (attached) AttachThreadInput(ownThread, foregroundThread, false); }
+    IntPtr after = GetForegroundWindow();
+    uint afterPid = 0;
+    GetWindowThreadProcessId(after, out afterPid);
+    Diagnose(pid, "main=" + main + " after=" + after + " afterPid=" + afterPid);
+    return afterPid == pid;
+  }
+  private static void Diagnose(uint pid, string note) {
+    try { Console.Error.WriteLine("EARLIER_ACTIVATE pid=" + pid + " " + note); } catch { }
   }
 }
 '@
@@ -77,6 +128,18 @@ if ($Mode -in @('toolbar','close','popup-enter')) {
     [Windows.Forms.SendKeys]::SendWait($(if ($Mode -eq 'close') {'{ESC}'} else {'^+y'}))
   }
   exit 0
+}
+if ($Mode -eq 'grant') {
+  # Grant mode runs on shared desktops where the process that launched the
+  # signed browser may not own the Windows foreground (the native prompt only
+  # lands in the foreground of the browser process). Activate the verified
+  # browser main window through the AttachThreadInput workaround; every later
+  # check still fails closed on the exact pid + binary attestation, and the
+  # helper throws if activation does not hand the foreground to that process.
+  $activation = [EarlierSessionInput]::ActivateMainWindow([uint32]$ExpectedPid, $ExpectedBinary)
+  if (-not $activation) { throw 'host-consent:browser-window-activation-refused' }
+  $hwnd = Get-ExactForeground
+  if ($hwnd -eq [IntPtr]::Zero) { throw 'host-consent:foreground-not-test-pid-after-activation' }
 }
 function Normalize-Warning([string]$label) {
   return (($label -replace '^[\s\u2022\u25cf]+','') -replace '\s+',' ').Trim()
@@ -239,23 +302,68 @@ if ($null -eq $prompt) {
   throw 'host-consent:unique-native-host-prompt-not-found'
 }
 $key = if ($Mode -eq 'grant') {'Allow'} else {'Deny'}
-$target = $prompt[$key]
-$target.SetFocus()
-$root = $element::FromHandle($hwnd)
-$recheck = Get-PromptCandidate $root
-$focused = $element::FocusedElement
-$actualForeground=Get-ExactForeground
-$foregroundMatches=$actualForeground -eq $hwnd
-if ($Engine -eq 'edge') {
-  $foregroundMatches=$actualForeground -ne [IntPtr]::Zero -and
-    [EarlierSessionInput]::GetAncestor($actualForeground,3) -eq $edgeOwner -and (Get-ExactEdgeTitle $root)
-}
-if (-not $foregroundMatches -or $null -eq $recheck -or $null -eq $focused -or
-    -not $focused.Current.HasKeyboardFocus -or -not [System.Windows.Automation.Automation]::Compare($target,$focused) -or
-    -not [System.Windows.Automation.Automation]::Compare($target,$recheck[$key])) {
-      [Console]::Error.WriteLine('EARLIER_CONSENT_FOCUS_CHANGED')
-      throw 'host-consent:prompt-action-not-focused'
+# Shared desktops can steal focus back between the prompt search, the button
+# focus and the recheck. Retry the focus-and-attest sequence a bounded number
+# of times before failing closed; every attempt re-derives the prompt from the
+# live UIA tree so a re-rendered dialog is re-attested, never assumed.
+$clicked = $false
+for ($attempt = 0; $attempt -lt 3 -and -not $clicked; $attempt++) {
+  if ($attempt -gt 0) {
+    if (-not [EarlierSessionInput]::ActivateMainWindow([uint32]$ExpectedPid, $ExpectedBinary)) {
+      throw 'host-consent:browser-window-activation-refused'
     }
-[Windows.Forms.SendKeys]::SendWait(' ')
+    Start-Sleep -Milliseconds 300
+  }
+  $prompt = $null
+  $deadline = [DateTime]::UtcNow.AddSeconds(5)
+  do {
+    $hwnd = Get-ExactForeground
+    if ($hwnd -ne [IntPtr]::Zero) {
+      if ($Engine -eq 'edge') {
+        $roots = @([EarlierSessionInput]::SameOwnerWindows([uint32]$ExpectedPid, [EarlierSessionInput]::GetAncestor($hwnd,3)))
+        foreach ($peer in $roots) {
+          try {
+            $peerRoot = $element::FromHandle($peer)
+            $candidate = Get-PromptCandidate $peerRoot
+            if ($null -ne $candidate -and (Get-ExactEdgeTitle $peerRoot)) { $prompt = $candidate; break }
+          } catch [System.Windows.Automation.ElementNotAvailableException] {}
+        }
+      } else {
+        $root = $element::FromHandle($hwnd)
+        try { $prompt = Get-PromptCandidate $root } catch [System.Windows.Automation.ElementNotAvailableException] {}
+      }
+    }
+    if ($null -eq $prompt) { Start-Sleep -Milliseconds 150 }
+  } while ($null -eq $prompt -and [DateTime]::UtcNow -lt $deadline)
+  if ($null -eq $prompt) { continue }
+  $target = $prompt[$key]
+  $target.SetFocus()
+  $root = $element::FromHandle($hwnd)
+  $recheck = Get-PromptCandidate $root
+  $focused = $element::FocusedElement
+  $actualForeground=Get-ExactForeground
+  # Get-ExactForeground already attests that the foreground window is owned by
+  # the verified browser process with the exact signed binary. Chrome 159's
+  # permission prompt is its own top-level window, so compare owners, not
+  # hwnd identity between two reads.
+  $foregroundMatches=$actualForeground -ne [IntPtr]::Zero
+  if ($Engine -eq 'edge') {
+    $foregroundMatches=$actualForeground -ne [IntPtr]::Zero -and
+      [EarlierSessionInput]::GetAncestor($actualForeground,3) -eq $edgeOwner -and (Get-ExactEdgeTitle $root)
+  }
+  if (-not $foregroundMatches -or $null -eq $recheck -or $null -eq $focused -or
+      -not $focused.Current.HasKeyboardFocus -or -not [System.Windows.Automation.Automation]::Compare($target,$focused) -or
+      -not [System.Windows.Automation.Automation]::Compare($target,$recheck[$key])) {
+        $diag = 'fg=' + $foregroundMatches + ' recheck=' + ($null -ne $recheck) + ' focused=' + ($null -ne $focused)
+        if ($focused) { $diag += ' focusedName=[' + $focused.Current.Name + '] hasKb=' + $focused.Current.HasKeyboardFocus }
+        if ($recheck) { $diag += ' recheckCompare=' + [System.Windows.Automation.Automation]::Compare($target,$recheck[$key]) }
+        [Console]::Error.WriteLine('EARLIER_CONSENT_FOCUS_CHANGED attempt=' + $attempt + ' ' + $diag)
+        continue
+      }
+  [Windows.Forms.SendKeys]::SendWait(' ')
+  $clicked = $true
+}
+if (-not $clicked) { throw 'host-consent:prompt-action-not-focused' }
 '{"nativeWarningAndTwoActions":true,"exactPromptActionFocused":true,"nativeDecisionKey":true}'
+
 

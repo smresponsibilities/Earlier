@@ -597,11 +597,11 @@
     };
     requestDay();
     compaction = startIdleCompaction();
-    // Storage Health opens populated instead of at zero (T-36B), and Tier 1
-    // installs pull vault maintenance from here because the optional
-    // alarms/idle permissions may never be granted.
+    // Storage Health opens populated instead of at zero (T-36B). Vault
+    // maintenance on Overview open is owned by the startup check in
+    // main.ts (start()); a second trigger here would race it and flip the
+    // reported state from 'completed' to 'throttled'.
     void refreshHealth();
-    void browser.runtime.sendMessage({ route: 'vault-maintenance-if-due' }).catch(() => undefined);
     const clearImports = () => {
       moments = moments.filter(m => m.frame);
       requestDay(day);

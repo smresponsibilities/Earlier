@@ -217,12 +217,6 @@ export default defineBackground(() => {
   });
   browser.runtime.onMessage.addListener((message, sender, respond) => {
     const packagePage = isPackageSender(sender, browser.runtime.id, browser.runtime.getURL(''), 'page');
-    // Overview-open trigger (T-36B): under Tier 1 the optional alarms/idle
-    // permissions may be absent, so vault maintenance is pulled from here.
-    if (packagePage && (message as { route?: unknown } | null | undefined)?.route === 'vault-maintenance-if-due') {
-      void runMaintenanceIfDue().then(() => respond({ ok: true }), () => respond({ error: 'Vault maintenance failed' }));
-      return true;
-    }
     const synthetic = packagePage && validSyntheticRequest(message);
     const manual = packagePage && validManualImageRequest(message);
     if (!synthetic && !manual) return;

@@ -8,3 +8,4 @@ allowBuilds:
 overrides:
   svelte: 5.55.7
   esbuild: 0.28.1
+  htmlparser2: 12.0.0

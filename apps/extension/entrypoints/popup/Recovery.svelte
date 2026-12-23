@@ -278,6 +278,7 @@
     {/each}
   </div>
   <p>{preview}</p>
+  <button type="button" disabled={busy || confirmDisabled} onclick={() => void run(confirmAction)}>{t('popup_confirm')}</button>
   {#if sweepTabs}
     <ul aria-label={t('popup_sweep_list_aria')}>
       {#each sweepTabs.close as site (site)}<li>{site}</li>{/each}

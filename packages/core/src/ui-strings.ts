@@ -264,6 +264,16 @@ const OVERVIEW_MAIN_STRINGS = {
   overview_health_no_maint: 'Vault maintenance has not run yet.',
   overview_pref_autoprune: 'Prune old screenshots automatically (uses the retention setting)',
   overview_pref_reclaim: 'Compact closed segments and reclaim raw screenshots',
+  // T-37C full-day video player.
+  overview_scrub_aria: 'Full-day timeline scrubber: hover to preview, click or drag to seek',
+  overview_player_aria: 'Full-day video player transport',
+  overview_skip_gaps: 'Skip idle gaps',
+  overview_frame_xy: 'Frame {0} of {1}',
+  overview_jump_back10: 'Jump back 10 seconds',
+  overview_jump_fwd10: 'Jump forward 10 seconds',
+  overview_prev_frame: 'Previous frame',
+  overview_next_frame: 'Next frame',
+  overview_library_summary: 'Segments, topic lanes & search',
   // T-37B in-app Tier 2 settings and decision log.
   overview_tier2_summary: 'Auto-capture settings & live status',
   overview_tier2_on: 'Tier 2 auto-capture is on ({0}s cadence).',

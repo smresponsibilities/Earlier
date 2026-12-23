@@ -315,7 +315,7 @@
     }
     return pending;
   }
-  onDestroy(() => { closeTheater(); for (const bitmap of bitmaps.values()) bitmap.close(); bitmaps.clear(); });
+  onDestroy(() => { closeTheater(); cancelAnimationFrame(raf); cancelAnimationFrame(hoverFrame); for (const bitmap of bitmaps.values()) bitmap.close(); bitmaps.clear(); });
   // Keep thumbnail work bounded, even when Show more reveals the rest of the day.
   const thumbnailFrames = $derived.by(() => {
     const candidates = new Map<string, string>();
@@ -447,19 +447,9 @@
   let imageState = $state('');
   let raf = 0;
   let playback = $state<number | undefined>();
-  let speed = $state(4);
   function stopPlayback() {
     if (playback !== undefined) window.clearInterval(playback);
     playback = undefined;
-  }
-  function play(block: Block) {
-    if (playback !== undefined) { stopPlayback(); return; }
-    if (step >= block.moments.length - 1) step = 0;
-    playback = window.setInterval(() => {
-      if (selected !== block.id || step >= block.moments.length - 1) { stopPlayback(); return; }
-      step += 1;
-      if (step === block.moments.length - 1) stopPlayback();
-    }, 1000 / speed);
   }
   function timelineKeys(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -474,21 +464,30 @@
     if (event.altKey && event.key.toLowerCase() === 'p') {
       event.preventDefault();
       void togglePin(active);
-    } else if (!event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+    } else if (!event.altKey && (event.key === 'ArrowLeft' || event.key === ',' )) {
       event.preventDefault();
-      stopPlayback();
-      step = Math.min(active.moments.length - 1,Math.max(0,step + (event.key === 'ArrowLeft' ? -1 : 1)));
+      playerStep(-1);
+    } else if (!event.altKey && (event.key === 'ArrowRight' || event.key === '.')) {
+      event.preventDefault();
+      playerStep(1);
+    } else if (!event.altKey && (event.key === 'j' || event.key === 'J')) {
+      event.preventDefault();
+      playerJump(-10_000);
+    } else if (!event.altKey && (event.key === 'l' || event.key === 'L')) {
+      event.preventDefault();
+      playerJump(10_000);
+    } else if (!event.altKey && (event.key === 'k' || event.key === 'K')) {
+      event.preventDefault();
+      togglePlayerPlay();
     } else if (!event.altKey && event.key === 'Home') {
       event.preventDefault();
-      stopPlayback();
-      step = 0;
+      seekToEntry(playerMoments[0]);
     } else if (!event.altKey && event.key === 'End') {
       event.preventDefault();
-      stopPlayback();
-      step = active.moments.length - 1;
-    } else if (!event.altKey && event.key === ' ' && target === detail && active.moments.length > 1) {
+      seekToEntry(playerMoments.at(-1));
+    } else if (!event.altKey && event.key === ' ') {
       event.preventDefault();
-      play(active);
+      togglePlayerPlay();
     }
   }
   function canEditGroups(b: Block) { return b.moments.every(m => m.frame && m.segment === b.segment); }
@@ -571,11 +570,25 @@
   function theaterTick() {
     const next = theaterPos + 1;
     if (next >= theaterSteps.length) { closeTheater(); return; }
-    theaterPos = next;
     const entry = theaterSteps[next];
-    if (entry && 'gap' in entry) { theaterGapText = entry.gap; return; }
-    theaterGapText = '';
-    if (entry) { select(entry.block, false); step = entry.index; }
+    if (entry && 'gap' in entry) {
+      theaterGapText = entry.gap;
+      if (!skipGaps) {
+        // Skip-idle-gaps off: hold on the gap banner for a bounded beat, then
+        // advance past the gap exactly once so the hold cannot re-arm itself
+        // on the same entry forever.
+        if (theaterGapHold === undefined)
+          theaterGapHold = window.setTimeout(() => {
+            theaterGapHold = undefined;
+            theaterPos = next;
+            theaterGapText = '';
+            theaterTick();
+          }, 2000);
+        return;
+      }
+    } else theaterGapText = '';
+    theaterPos = next;
+    if (entry && !('gap' in entry)) { select(entry.block, false); step = entry.index; }
   }
   function startTheater() {
     stopPlayback();
@@ -589,6 +602,7 @@
   function closeTheater() {
     if (theaterTimer !== undefined) window.clearInterval(theaterTimer);
     theaterTimer = undefined;
+    if (theaterGapHold !== undefined) { window.clearTimeout(theaterGapHold); theaterGapHold = undefined; }
     theater = false;
     theaterGapText = '';
   }
@@ -599,27 +613,140 @@
       theaterTimer = window.setInterval(theaterTick, 1000 / rate);
     }
   }
-  // Continuous day scrubbing: dragging anywhere on the ribbon walks blocks and
-  // moments by wall-clock position, never leaving the viewer.
-  function ribbonScrub(event: PointerEvent) {
-    // Drag only: hover moves must not walk the day.
-    if (event.type === 'pointermove' && !(event.buttons & 1)) return;
-    if (playback !== undefined || !day) return;
-    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    if (!box.width) return;
-    const minute = Math.max(0, Math.min(1439, (event.clientX - box.left) / box.width * 1440));
+  // T-37C hero video player: the whole filtered day plays and scrubs like one
+  // continuous recording. playerMoments flattens every matching block into a
+  // time-ordered program; the unified scrub bar seeks by wall clock, the
+  // floating filmstrip preview rides sprite strips + the 28-bitmap LRU, and
+  // the transport drives Space/K, J/L (±10s) and ,/. (frame step).
+  let skipGaps = $state(true);
+  let theaterGapHold: number | undefined;
+  type PlayerEntry = { block: Block; index: number; moment: Moment };
+  const playerMoments = $derived.by(() => {
+    const list: PlayerEntry[] = [];
+    for (const b of matchingBlocks) for (const [index, moment] of b.moments.entries()) list.push({ block: b, index, moment });
+    return list.sort((a, b) => a.moment.ts - b.moment.ts || (a.moment.id < b.moment.id ? -1 : 1));
+  });
+  const playerIndex = $derived.by(() => {
+    const current = active?.moments[step];
+    return current ? Math.max(0, playerMoments.findIndex(entry => entry.moment === current)) : -1;
+  });
+  const dayBounds = $derived.by(() => {
+    if (!day) return { start: 0, end: 86_400_000 };
     const [y, m, d] = day.split('-').map(Number);
-    const ts = new Date(y!, (m ?? 1) - 1, (d ?? 1)!, 0, minute).getTime();
-    let target = blocks.find(b => ts >= b.start && ts <= b.end) ?? blocks.find(b => b.start > ts) ?? blocks.at(-1);
-    if (!target) return;
-    let best = 0, bestDiff = Infinity;
-    for (const [i, moment] of target.moments.entries()) {
-      const diff = Math.abs(moment.ts - ts);
-      if (diff < bestDiff) { bestDiff = diff; best = i; }
+    const start = new Date(y!, (m ?? 1) - 1, (d ?? 1)!, 0, 0, 0, 0).getTime();
+    return { start, end: start + 86_400_000 };
+  });
+  const dayPosition = (ts: number) => Math.max(0, Math.min(99.8, ((ts - dayBounds.start) / (dayBounds.end - dayBounds.start)) * 100));
+  const playerClock = $derived.by(() => {
+    const ts = active?.moments[step]?.ts;
+    return ts ? new Date(ts).toLocaleTimeString(undefined, { hour12: false }) : '--:--:--';
+  });
+  const playerGaps = $derived.by(() => {
+    const marks: { at: number; minutes: number }[] = [];
+    let previous: Moment | undefined;
+    for (const entry of playerMoments) {
+      if (previous && entry.moment.ts - previous.ts >= 120000)
+        marks.push({ at: dayPosition((previous.ts + entry.moment.ts) / 2), minutes: Math.max(1, Math.round((entry.moment.ts - previous.ts) / 60000)) });
+      previous = entry.moment;
     }
+    return marks;
+  });
+  function seekToEntry(entry: PlayerEntry | undefined) {
+    if (!entry) return;
+    stopPlayback();
     cancelAnimationFrame(raf);
-    raf = requestAnimationFrame(() => { selected = target!.id; step = best; });
+    selected = entry.block.id;
+    step = entry.index;
   }
+  function playerStep(delta: number) {
+    if (!playerMoments.length) return;
+    const next = Math.max(0, Math.min(playerMoments.length - 1, (playerIndex < 0 ? 0 : playerIndex) + delta));
+    seekToEntry(playerMoments[next]);
+  }
+  function playerJump(deltaMs: number) {
+    const current = active?.moments[step];
+    if (!current) return;
+    const target = current.ts + deltaMs;
+    let best: PlayerEntry | undefined;
+    let bestDiff = Infinity;
+    for (const entry of playerMoments) {
+      const diff = Math.abs(entry.moment.ts - target);
+      if (diff < bestDiff) { bestDiff = diff; best = entry; }
+    }
+    seekToEntry(best);
+  }
+  function togglePlayerPlay() { if (theater) closeTheater(); else startTheater(); }
+  // Hover filmstrip preview: floating frame + exact timecode + title + domain
+  // + topic chip above the cursor; compacted segments slice the cached sprite
+  // strip (zero extra OPFS reads) and raw frames ride the shared LRU.
+  let playerHover = $state<{ x: number; entry: PlayerEntry } | undefined>();
+  let hoverEpoch = 0;
+  let hoverCanvas: HTMLCanvasElement | undefined = $state();
+  let hoverFrame = 0;
+  function nearestEntry(fraction: number): PlayerEntry | undefined {
+    const ts = dayBounds.start + fraction * 86_400_000;
+    let nearest: PlayerEntry | undefined;
+    let bestDiff = Infinity;
+    for (const entry of playerMoments) {
+      const diff = Math.abs(entry.moment.ts - ts);
+      if (diff < bestDiff) { bestDiff = diff; nearest = entry; }
+    }
+    return nearest;
+  }
+  function playerHoverMove(event: PointerEvent) {
+    if (event.buttons & 1) return;
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    if (!box.width || !playerMoments.length) return;
+    const fraction = Math.max(0, Math.min(0.9999, (event.clientX - box.left) / box.width));
+    const epoch = ++hoverEpoch;
+    const at = fraction * 100;
+    cancelAnimationFrame(hoverFrame);
+    hoverFrame = requestAnimationFrame(() => {
+      const nearest = nearestEntry(fraction);
+      if (epoch !== hoverEpoch || !nearest) return;
+      playerHover = { x: at, entry: nearest };
+    });
+  }
+  function playerHoverLeave() { hoverEpoch++; playerHover = undefined; }
+  function playerScrub(event: PointerEvent) {
+    // Drag or click seeks to the nearest captured moment; plain hover only
+    // opens the floating preview.
+    if (event.type === 'pointermove' && !(event.buttons & 1)) { playerHoverMove(event); return; }
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    if (!box.width || !playerMoments.length) return;
+    const fraction = Math.max(0, Math.min(0.9999, (event.clientX - box.left) / box.width));
+    seekToEntry(nearestEntry(fraction));
+  }
+  $effect(() => {
+    const node = hoverCanvas;
+    const hover = playerHover;
+    if (!node || !hover) return;
+    const ctx = node.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, node.width, node.height);
+    let current = true;
+    void (async () => {
+      const block = hover.entry.block;
+      const stepInBlock = block.moments.indexOf(hover.entry.moment);
+      if (block.segment && block.moments.length >= 12) {
+        const strip = await stripFor(block.segment);
+        if (!current || !strip) return;
+        let tile = 0;
+        for (let i = 0; i < strip.tiles.length; i++) if ((strip.tiles[i] ?? 0) <= stepInBlock) tile = i;
+        ctx.drawImage(strip.bitmap, tile * 320, 0, 320, 200, 0, 0, node.width, node.height);
+        return;
+      }
+      const id = hover.entry.moment.frame;
+      if (!id) return;
+      const bitmap = await bitmapFor('frame:' + id, () => localFrame(id));
+      if (!current || !bitmap) return;
+      const scale = Math.min(node.width / bitmap.width, node.height / bitmap.height);
+      ctx.drawImage(bitmap, (node.width - bitmap.width * scale) / 2, (node.height - bitmap.height * scale) / 2, bitmap.width * scale, bitmap.height * scale);
+    })().catch(() => undefined);
+    return () => { current = false; };
+  });
+  // Continuous day scrubbing lives on the unified player scrub bar (T-37C);
+  // the legacy ribbon scrubber was folded into playerScrub().
 
   onMount(() => {
     let alive = true;
@@ -684,9 +811,15 @@
     const block = active;
     if (!node) return;
     const ctx = node.getContext('2d');
-    ctx?.clearRect(0, 0, node.width, node.height);
-    imageState = id ? t('overview_loading_image') : t('overview_no_screenshot');
-    if (!id || !ctx) return;
+    if (!id || !ctx) {
+      ctx?.clearRect(0, 0, node.width, node.height);
+      imageState = id ? '' : t('overview_no_screenshot');
+      return;
+    }
+    // The previous frame stays on the canvas while the next one decodes, and
+    // each new frame paints in one raster, so playback never flashes an empty
+    // stage between moments (T-37C seamless cross-segment transitions).
+    imageState = '';
     let current = true;
     void (async () => {
       // Compacted segments scrub from the cached sprite strip: after the one
@@ -698,17 +831,17 @@
           let tile = 0;
           for (let i = 0; i < strip.tiles.length; i++) if ((strip.tiles[i] ?? 0) <= step) tile = i;
           ctx.drawImage(strip.bitmap, tile * 320, 0, 320, 200, 0, 0, node.width, node.height);
-          imageState = '';
           return;
         }
       }
       const bitmap = await bitmapFor('frame:' + id, () => localFrame(id));
       if (!current) return;
       if (!bitmap) { imageState = t('overview_image_unavailable'); return; }
+      ctx.fillStyle = getComputedStyle(node).backgroundColor || '#111';
+      ctx.fillRect(0, 0, node.width, node.height);
       const scale = Math.min(node.width / bitmap.width, node.height / bitmap.height);
       const w = bitmap.width * scale, h = bitmap.height * scale;
       ctx.drawImage(bitmap, (node.width - w) / 2, (node.height - h) / 2, w, h);
-      imageState = '';
     })();
     return () => { current = false; };
   });
@@ -879,14 +1012,92 @@
       {/if}
     </div>
     {#if !query.trim()}
-      <div class="ribbon" role="group" aria-label={t('overview_ribbon_aria')} onpointerdown={ribbonScrub} onpointermove={ribbonScrub}>
-        {#each matchingBlocks as b (b.id)}<button data-bucket={bucketSlug(bucketByBlock.get(b.id) ?? 'Media')} aria-label={t('overview_ribbon_item', time(b.start), title(b))} aria-current={selected === b.id ? 'true' : undefined} style:left={Math.min(position(b.start), 99.6) + '%'} style:width={Math.min(width(b), 100-position(b.start)) + '%'} onclick={() => select(b, true)}></button>{/each}
+      <div class="player-scrub-wrap">
+        <div class="player-scrub" role="group" aria-label={t('overview_scrub_aria')} onpointerdown={playerScrub} onpointermove={playerScrub} onpointerleave={playerHoverLeave}>
+          {#each matchingBlocks as b (b.id)}<button class="chapter" data-bucket={bucketSlug(bucketByBlock.get(b.id) ?? 'Media')} aria-label={t('overview_ribbon_item', time(b.start), title(b))} aria-current={selected === b.id ? 'true' : undefined} style:left={Math.min(position(b.start), 99.6) + '%'} style:width={Math.min(width(b), 100-position(b.start)) + '%'} onclick={() => select(b, true)}></button>{/each}
+          {#each playerGaps as gap, gi (gi)}<span class="player-gapmark" style:left={gap.at + '%'} title={t('overview_idle_gap', gap.minutes)} aria-hidden="true"></span>{/each}
+          {#if active}<span class="player-head" style:left={dayPosition(active.moments[step]?.ts ?? active.start) + '%'} aria-hidden="true"></span>{/if}
+        </div>
+        <p class="player-ticks" aria-hidden="true"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></p>
+        {#if playerHover}
+          <div class="hover-card" style:left={'clamp(6.9rem, ' + playerHover.x + '%, calc(100% - 6.9rem))'} aria-hidden="true">
+            <canvas bind:this={hoverCanvas} width="192" height="120"></canvas>
+            <p><b>{time(playerHover.entry.moment.ts)}</b> {title(playerHover.entry.block)}</p>
+            <p>{hostnameOf(playerHover.entry.block.origin)} <span class="bucket-chip" data-bucket={bucketSlug(bucketByBlock.get(playerHover.entry.block.id) ?? 'Media')}>{bucketByBlock.get(playerHover.entry.block.id) ?? 'Media'}</span></p>
+          </div>
+        {/if}
       </div>
-      <p class="keyboard-guide">{t('overview_keyboard_guide')}</p>
-      <p class="clock"><span>{t('overview_clock_0')}</span><span>{t('overview_clock_12')}</span><span>{t('overview_clock_24')}</span></p>
     {/if}
-    <div class="grid">
-      <div>
+    <section class="detail" bind:this={detail} tabindex="-1" aria-label={t('overview_details_aria')}>
+      {#if active}
+        {@const block = active}
+        <div class="detail-heading"><div><p class="kicker">{t('overview_kicker_segment')}</p><h2>{title(block)}</h2></div>
+          <p class="timecode"><span class="player-clock">{playerClock}</span> {time(block.moments[step]?.ts ?? block.start)}</p>
+        </div>
+        <div class="stage" class:stage-empty={!frame || Boolean(imageState)}>
+          <canvas bind:this={canvas} width="960" height="540" aria-label={t('overview_canvas_aria')}></canvas>
+          {#if imageState}<p>{imageState}</p>{/if}
+          {#if theater}
+            {#if theaterGapText}<p class="theater-gap" role="status">{theaterGapText}</p>{/if}
+            <div class="theater-bar">
+              <b>{theaterCurrent ? title(theaterCurrent.block) : t('overview_idle_gap_label')}</b>
+              <span>{theaterCurrent ? hostnameOf(theaterCurrent.block.origin) + ' · ' + time(theaterCurrent.moment.ts) : ''}</span>
+              {#if theaterCurrent}<span class="bucket-chip" data-bucket={bucketSlug(bucketByBlock.get(theaterCurrent.block.id) ?? 'Media')}>{bucketByBlock.get(theaterCurrent.block.id) ?? 'Media'}</span>{/if}
+              {#if theaterCurrent?.moment.snippet}<span class="snippet">{theaterCurrent.moment.snippet}</span>{/if}
+              {#if theaterCurrent?.moment.scrollRatio !== undefined}
+                <button onclick={() => { const m = theaterCurrent?.moment; if (m) void jumpBack(m); }}>{t('overview_jump_back')}</button>
+              {/if}
+              <button onclick={closeTheater}>{t('overview_exit_theater')}</button>
+            </div>
+          {/if}
+        </div>
+        <div class="player-transport" aria-label={t('overview_player_aria')}>
+          <button aria-pressed={theater} onclick={togglePlayerPlay}>{theater ? t('overview_pause') : t('overview_play')}</button>
+          <button onclick={() => playerStep(-1)} aria-label={t('overview_prev_frame')}>⏮</button>
+          <button onclick={() => playerStep(1)} aria-label={t('overview_next_frame')}>⏭</button>
+          <button onclick={() => playerJump(-10_000)} aria-label={t('overview_jump_back10')}>J−10s</button>
+          <button onclick={() => playerJump(10_000)} aria-label={t('overview_jump_fwd10')}>L+10s</button>
+          <label>{t('overview_speed')} <select value={theaterSpeed} onchange={e => setTheaterSpeed(Number(e.currentTarget.value))}>{#each [1, 2, 4, 8, 16] as rate}<option value={rate} selected={rate === theaterSpeed}>{t('overview_speed_x', rate)}</option>{/each}</select></label>
+          <label><input type="checkbox" bind:checked={skipGaps}> {t('overview_skip_gaps')}</label>
+          <span class="player-readout">{t('overview_frame_xy', playerIndex + 1, playerMoments.length)}</span>
+          <button onclick={() => { const m = active?.moments[step]; if (m) void jumpBack(m); }}>{t('overview_jump_back_moment')}</button>
+          <button onclick={() => void copyStandup()}>{t('overview_btn_standup')}</button>
+        </div>
+        <div class="segment-actions">
+          <form onsubmit={e => {e.preventDefault(); const value = new FormData(e.currentTarget).get('title'); if (typeof value === 'string') void edit(block, {title: value.trim().slice(0, 100)});}}>
+            <label>{t('overview_label')} <input name="title" maxlength="100" value={title(block)}></label><button type="submit">{t('overview_rename')}</button>
+          </form>
+          <button onclick={() => void togglePin(block)}>{isPinned(block) ? t('overview_unpin') : t('overview_pin')}</button>
+          {#if canEditGroups(block) && step > 0}<button onclick={e => void regroup(block, true, e.currentTarget)}>{t('overview_split')}</button>{/if}
+          {#if canEditGroups(block) && mergeNeighbor(block)}<button onclick={e => void regroup(block, false, e.currentTarget)}>{t('overview_merge')}</button>{/if}
+          {#if block.moments[step]?.frame}<button class="danger" onclick={e => void deleteMoment(block, e.currentTarget)}>{t('overview_delete_selected')}</button>{/if}
+          {#if canEditGroups(block) && block.moments.length >= 2 && block.moments.length <= 120}
+            <button disabled={packing} onclick={() => void exportReel(block)}>{t('overview_export_reel')}</button>
+            {#if packing}<button onclick={() => reelAbort?.abort()}>{t('overview_cancel_reel')}</button>{/if}
+            <p>{t('overview_reel_note')}</p>
+          {/if}
+          <button onclick={() => void openSite(block.origin)}>{t('overview_open_site')}</button>
+          <button onclick={e => void hideDomain(block, e.currentTarget)}>{t('overview_hide', hostnameOf(block.origin))}</button>
+          <button onclick={() => void restoreSites(block)}>{t('overview_restore')}</button>
+          {#if summariesOptIn && block.segment}
+            {#if summarizerReady}
+              <button disabled={summarizing} onclick={() => void summarizeBlock(block)}>{t('overview_summarize_btn')}</button>
+            {:else if summarizerState !== 'checking'}
+              <p>{t('overview_summarizer_unavailable')}</p>
+            {/if}
+            {#if summaries[block.segment]}
+              <p class="ai-summary"><b>{t('overview_summary_label')}:</b> {summaries[block.segment]}</p>
+            {/if}
+          {/if}
+        </div>
+      {:else}
+        <div class="empty-stage"><p class="kicker">{t('overview_kicker_empty')}</p><p>{t('overview_select_hint')}</p></div>
+      {/if}
+    </section>
+    <details class="library" open>
+      <summary>{t('overview_library_summary')}</summary>
+      <div class="grid">
+        <div>
         {#if query.trim()}
           <section aria-label={t('overview_search_title')}>
             <h2>{t('overview_search_title')}</h2>
@@ -937,71 +1148,8 @@
           {#if shown.length < matchingBlocks.length}<button onclick={() => {count += 24;}}>{t('overview_show_more')}</button>{/if}
         {/if}
       </div>
-      <section class="detail" bind:this={detail} tabindex="-1" aria-label={t('overview_details_aria')}>
-        {#if active}
-          {@const block = active}
-          <div class="detail-heading"><div><p class="kicker">{t('overview_kicker_segment')}</p><h2>{title(block)}</h2></div>
-            <p class="timecode">{time(block.moments[step]?.ts ?? block.start)}</p>
-          </div>
-          <div class="stage" class:stage-empty={!frame || Boolean(imageState)}>
-            <canvas bind:this={canvas} width="960" height="540" aria-label={t('overview_canvas_aria')}></canvas>
-            {#if imageState}<p>{imageState}</p>{/if}
-            {#if theater}
-              {#if theaterGapText}<p class="theater-gap" role="status">{theaterGapText}</p>{/if}
-              <div class="theater-bar">
-                <b>{theaterCurrent ? title(theaterCurrent.block) : t('overview_idle_gap_label')}</b>
-                <span>{theaterCurrent ? hostnameOf(theaterCurrent.block.origin) + ' · ' + time(theaterCurrent.moment.ts) : ''}</span>
-                {#if theaterCurrent}<span class="bucket-chip" data-bucket={bucketSlug(bucketByBlock.get(theaterCurrent.block.id) ?? 'Media')}>{bucketByBlock.get(theaterCurrent.block.id) ?? 'Media'}</span>{/if}
-                {#if theaterCurrent?.moment.snippet}<span class="snippet">{theaterCurrent.moment.snippet}</span>{/if}
-                <label>{t('overview_speed')} <select onchange={e => setTheaterSpeed(Number(e.currentTarget.value))}>{#each [1, 2, 4, 8, 16] as rate}<option value={rate} selected={rate === theaterSpeed}>{t('overview_speed_x', rate)}</option>{/each}</select></label>
-                {#if theaterCurrent?.moment.scrollRatio !== undefined}
-                  <button onclick={() => { const m = theaterCurrent?.moment; if (m) void jumpBack(m); }}>{t('overview_jump_back')}</button>
-                {/if}
-                <button onclick={closeTheater}>{t('overview_exit_theater')}</button>
-              </div>
-            {/if}
-          </div>
-          <div class="transport">
-          {#if block.moments.length > 1}<label>{t('overview_moment')} <input aria-valuetext={time(block.moments[step]?.ts ?? block.start)} type="range" min="0" max={block.moments.length - 1} bind:value={step} oninput={stopPlayback}></label>
-            <button onclick={() => play(block)}>{playback === undefined ? t('overview_play') : t('overview_pause')}</button>
-            <label>{t('overview_mps')} <select bind:value={speed} onchange={stopPlayback}>{#each [2, 4, 8, 16] as rate}<option value={rate}>{rate}</option>{/each}</select></label>
-          {/if}
-          </div>
-          <div class="segment-actions">
-          <form onsubmit={e => {e.preventDefault(); const value = new FormData(e.currentTarget).get('title'); if (typeof value === 'string') void edit(block, {title: value.trim().slice(0, 100)});}}>
-            <label>{t('overview_label')} <input name="title" maxlength="100" value={title(block)}></label><button type="submit">{t('overview_rename')}</button>
-          </form>
-          <button onclick={() => void togglePin(block)}>{isPinned(block) ? t('overview_unpin') : t('overview_pin')}</button>
-          {#if canEditGroups(block) && step > 0}<button onclick={e => void regroup(block, true, e.currentTarget)}>{t('overview_split')}</button>{/if}
-          {#if canEditGroups(block) && mergeNeighbor(block)}<button onclick={e => void regroup(block, false, e.currentTarget)}>{t('overview_merge')}</button>{/if}
-          {#if block.moments[step]?.frame}<button class="danger" onclick={e => void deleteMoment(block, e.currentTarget)}>{t('overview_delete_selected')}</button>{/if}
-          {#if canEditGroups(block) && block.moments.length >= 2 && block.moments.length <= 120}
-            <button disabled={packing} onclick={() => void exportReel(block)}>{t('overview_export_reel')}</button>
-            {#if packing}<button onclick={() => reelAbort?.abort()}>{t('overview_cancel_reel')}</button>{/if}
-            <p>{t('overview_reel_note')}</p>
-          {/if}
-          <button onclick={() => void openSite(block.origin)}>{t('overview_open_site')}</button>
-          <button onclick={e => void hideDomain(block, e.currentTarget)}>{t('overview_hide', hostnameOf(block.origin))}</button>
-          {#if active?.moments[step]?.scrollRatio !== undefined}
-            <button onclick={() => { const m = active?.moments[step]; if (m) void jumpBack(m); }}>{t('overview_jump_back_moment')}</button>
-          {/if}
-          <button onclick={() => void restoreSites(block)}>{t('overview_restore')}</button>
-          {#if summariesOptIn && block.segment}
-            {#if summarizerReady}
-              <button disabled={summarizing} onclick={() => void summarizeBlock(block)}>{t('overview_summarize_btn')}</button>
-            {:else if summarizerState !== 'checking'}
-              <p>{t('overview_summarizer_unavailable')}</p>
-            {/if}
-            {#if summaries[block.segment]}
-              <p class="ai-summary"><b>{t('overview_summary_label')}:</b> {summaries[block.segment]}</p>
-            {/if}
-          {/if}
-          </div>
-        {:else}
-          <div class="empty-stage"><p class="kicker">{t('overview_kicker_empty')}</p><p>{t('overview_select_hint')}</p></div>
-        {/if}
-      </section>
-    </div>
+      </div>
+    </details>
   {/if}
   <p role="status">{status}</p>
 </main>
@@ -1038,20 +1186,10 @@
   button,select,input:not([type=checkbox]):not([type=range]){padding:.5rem;border:1px solid var(--line);border-radius:.45rem;background:var(--surface);color:var(--ink)}
   button{cursor:pointer}button:disabled{opacity:.65;cursor:not-allowed}
   button[aria-pressed=true]{background:var(--primary-bg);color:var(--primary-fg)}
-  .ribbon{position:relative;height:1.15rem;background:var(--line);border-radius:.4rem;overflow:hidden}
-  .ribbon button{position:absolute;height:100%;background:var(--ok);border:0;padding:0;border-radius:2px}
-  .ribbon button[data-bucket=coding-docs]{background:#7fa3d1}
-  .ribbon button[data-bucket=research]{background:#9c8fd1}
-  .ribbon button[data-bucket=design]{background:#d18fa8}
-  .ribbon button[data-bucket=shopping]{background:#d1b07f}
-  .ribbon button[data-bucket=comms]{background:#7fd1a4}
-  .ribbon button[data-bucket=media]{background:#d17f7f}
-  .ribbon button[aria-current=true]{background:var(--accent);min-width:.4rem;z-index:1}
-  .ribbon button:focus-visible{outline:2px solid var(--dark-ink);outline-offset:-2px;z-index:1}
   .theater-bar{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;flex-wrap:wrap;gap:.4rem .7rem;padding:.45rem .6rem;background:color-mix(in srgb, var(--dark) 82%, transparent);color:var(--dark-ink);font-size:.82rem}
   .theater-bar b{overflow-wrap:anywhere}
   .theater-bar .snippet{flex-basis:100%;overflow-wrap:anywhere;color:var(--dark-ink);opacity:.9}
-  .theater-bar select,.theater-bar button{min-height:1.8rem;padding:.15rem .45rem;font-size:.78rem}
+  .theater-bar button{min-height:1.8rem;padding:.15rem .45rem;font-size:.78rem}
   .theater-gap{position:absolute;inset:0;display:grid;place-items:center;margin:0;font:750 1.2rem var(--ui);color:var(--dark-ink);background:color-mix(in srgb, var(--dark) 55%, transparent)}
   .bucket-chip{padding:.1rem .45rem;border-radius:999px;font-size:.72rem;font-weight:700;background:var(--accent-soft);color:var(--ink)}
   .bucket-chip[data-bucket=coding-docs]{background:#7fa3d1}
@@ -1063,10 +1201,35 @@
   .hidden-domains{display:inline-block}
   .hidden-domains summary{cursor:pointer;font-size:.82rem}
   .hidden-domains button{margin:.2rem .25rem .2rem 0;font-size:.78rem}
-  .keyboard-guide{font-size:.78rem;color:var(--ink-muted);margin:.35rem 0}.clock{display:flex;justify-content:space-between;font-size:.75rem;margin:.3rem 0 .8rem}
-  .grid{display:grid;grid-template-columns:minmax(12rem,1fr) minmax(0,2fr);gap:1rem;align-items:start}
+  /* T-37C hero video player: unified scrub bar, playhead, gap marks, ticks. */
+  .player-scrub-wrap{position:relative;margin:0 0 .4rem}
+  .player-scrub{position:relative;height:1.6rem;background:var(--line);border-radius:.45rem;overflow:visible;touch-action:none}
+  .player-scrub .chapter{position:absolute;top:0;height:100%;background:var(--ok);border:0;padding:0;border-radius:2px}
+  .player-scrub .chapter[data-bucket=coding-docs]{background:#7fa3d1}
+  .player-scrub .chapter[data-bucket=research]{background:#9c8fd1}
+  .player-scrub .chapter[data-bucket=design]{background:#d18fa8}
+  .player-scrub .chapter[data-bucket=shopping]{background:#d1b07f}
+  .player-scrub .chapter[data-bucket=comms]{background:#7fd1a4}
+  .player-scrub .chapter[data-bucket=media]{background:#d17f7f}
+  .player-scrub .chapter[aria-current=true]{background:var(--accent);min-width:.4rem;z-index:1}
+  .player-scrub .chapter:focus-visible{outline:2px solid var(--dark-ink);outline-offset:-2px;z-index:1}
+  .player-gapmark{position:absolute;top:-3px;bottom:-3px;width:3px;border-radius:2px;background:repeating-linear-gradient(45deg,var(--ink-muted),var(--ink-muted) 2px,transparent 2px,transparent 5px);z-index:1}
+  .player-head{position:absolute;top:-6px;bottom:-6px;width:3px;border-radius:2px;background:var(--accent);box-shadow:0 0 0 1px var(--paper);z-index:2}
+  .player-ticks{display:flex;justify-content:space-between;font-size:.72rem;margin:.25rem 0 .8rem;color:var(--ink-muted)}
+  .hover-card{position:absolute;bottom:calc(100% + .5rem);transform:translateX(-50%);z-index:4;display:grid;gap:.25rem;padding:.45rem;border:1px solid var(--line);border-radius:.5rem;background:var(--surface);box-shadow:0 6px 18px rgba(0,0,0,.18);max-width:13rem;pointer-events:none}
+  .hover-card canvas{width:100%;height:auto;border-radius:.35rem;background:var(--dark)}
+  .hover-card p{margin:0;font-size:.74rem;line-height:1.35;overflow-wrap:anywhere}
+  .hover-card .bucket-chip{font-size:.66rem}
+  .player-transport{display:flex;align-items:center;flex-wrap:wrap;gap:.45rem .6rem;margin:.6rem 0 .2rem}
+  .player-transport button,.player-transport select{min-height:2rem;padding:.25rem .55rem;font-size:.82rem}
+  .player-readout{font-size:.8rem;color:var(--ink-muted);font-variant-numeric:tabular-nums}
+  .player-clock{font-variant-numeric:tabular-nums}
+  .library{border:1px solid var(--line);border-radius:.75rem;background:var(--surface);margin-top:1rem}
+  .library summary{padding:.6rem .85rem;font-weight:675;cursor:pointer}
+  .library .grid{padding:0 .85rem .85rem;margin:0}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(15rem,1fr));gap:.75rem;align-items:start}
   .grid h2{overflow-wrap:anywhere}
-  .detail{position:sticky;top:5.05rem;scroll-margin-top:5.05rem;border:1px solid var(--line);border-radius:.75rem;padding:1rem;background:var(--surface);min-width:0}
+  .detail{position:relative;scroll-margin-top:5.05rem;border:1px solid var(--line);border-radius:.75rem;padding:1rem;background:var(--surface);min-width:0;box-shadow:0 10px 26px rgba(0,0,0,.08)}
   .detail-heading{display:flex;align-items:start;justify-content:space-between;gap:.5rem;margin-bottom:.65rem}
   .detail-heading h2{margin:.26rem 0 0}
   .timecode{margin:0;flex-shrink:0;font:small ui-monospace,monospace}
@@ -1080,21 +1243,18 @@
   .thumbnail{position:relative;width:3.5rem;height:2.25rem;display:grid;place-items:center;border-radius:.3rem;overflow:hidden;background:var(--dark);color:var(--dark-ink);font:700 .95rem ui-monospace,monospace}
   .thumbnail canvas:not([hidden]){position:absolute;inset:0;display:block;width:100%;height:100%}
   .stage,.empty-stage{position:relative;border-radius:.5rem;background:var(--dark);color:var(--dark-ink);overflow:hidden}
-  .stage canvas{display:block;width:100%;height:auto}
+  .stage canvas{display:block;width:100%;height:auto;background:var(--dark)}
   .stage>p{position:absolute;inset:0;display:grid;place-items:center;text-align:center;margin:0;padding:1rem}
   .stage-empty canvas{opacity:0}
   .empty-stage{display:grid;place-content:center;min-height:9rem;text-align:center;padding:1rem}
   .empty-stage p{margin:.3rem 0}
-  .transport,.segment-actions{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;margin-top:.7rem}
-  .transport:empty{display:none}
-  .transport>label:has(input[type=range]){display:grid;gap:.24rem;flex:1 0 8rem}
-  .transport input[type=range]{width:100%;accent-color:var(--accent)}
+  .segment-actions{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;margin-top:.7rem}
   .segment-actions p,.segment-actions form{flex-basis:100%;margin:0}
   .segment-actions p{font-size:.82rem}
   .segment-actions .ai-summary{font-size:.82rem;border-inline-start:2px solid var(--accent);padding-inline-start:.5rem;overflow-wrap:anywhere}
   .segment-actions .danger{border-color:var(--danger);color:var(--danger)}
   :focus-visible{outline:3px solid var(--focus);outline-offset:3px}
   @media(max-width:760px){.overview-tools{grid-template-columns:minmax(0,1fr)}.overview-tools>.storage,.overview-tools>.storage-health{width:100%;min-width:0}.grid{grid-template-columns:minmax(0,1fr)}.detail{position:static}.overview-tools{gap:.5rem}}
-  @media(max-width:480px){main{padding:0 .6rem 1.5rem}.ribbon{height:1.4rem}.theater-bar{gap:.3rem .5rem;font-size:.76rem}.segment-actions .danger{flex-basis:100%}}
+  @media(max-width:480px){main{padding:0 .6rem 1.5rem}.theater-bar{gap:.3rem .5rem;font-size:.76rem}.segment-actions .danger{flex-basis:100%}}
   @media(max-width:340px){.privacy-note{display:none}.page-header{min-height:3.75rem}}
 </style>

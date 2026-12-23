@@ -734,6 +734,33 @@
   "overview_pref_reclaim": {
     "message": "Compact closed segments and reclaim raw screenshots"
   },
+  "overview_scrub_aria": {
+    "message": "Full-day timeline scrubber: hover to preview, click or drag to seek"
+  },
+  "overview_player_aria": {
+    "message": "Full-day video player transport"
+  },
+  "overview_skip_gaps": {
+    "message": "Skip idle gaps"
+  },
+  "overview_frame_xy": {
+    "message": "Frame $1 of $2"
+  },
+  "overview_jump_back10": {
+    "message": "Jump back 10 seconds"
+  },
+  "overview_jump_fwd10": {
+    "message": "Jump forward 10 seconds"
+  },
+  "overview_prev_frame": {
+    "message": "Previous frame"
+  },
+  "overview_next_frame": {
+    "message": "Next frame"
+  },
+  "overview_library_summary": {
+    "message": "Segments, topic lanes & search"
+  },
   "overview_tier2_summary": {
     "message": "Auto-capture settings & live status"
   },

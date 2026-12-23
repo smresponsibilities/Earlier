@@ -8,7 +8,7 @@ const icons = { 16: 'icons/icon-16.png', 32: 'icons/icon-32.png', 48: 'icons/ico
 export default defineConfig({
   zip: {
     sourcesRoot: fileURLToPath(new URL('../..', import.meta.url)),
-    includeSources: ['LICENSE', 'TRADEMARKS.md', 'THIRD_PARTY_NOTICES.md', 'README.md', 'docs/roadmap.md', 'scripts/assets/generate-icons.mjs', 'scripts/supply-chain/rendered-packages.ts', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
+    includeSources: ['LICENSE', 'TRADEMARKS.md', 'THIRD_PARTY_NOTICES.md', 'README.md', 'docs/roadmap.md', 'scripts/assets/generate-icons.mjs', 'scripts/assets/clean-wxt-output.mjs', 'scripts/supply-chain/rendered-packages.ts', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
       'apps/extension/{entrypoints,public,media}/**', 'apps/extension/*.{json,ts}',
       'apps/demo-site/{src/**,public/**,*.html,*.json,*.ts}', 'packages/*/{package.json,src/**}'],
   },

@@ -769,6 +769,22 @@ try{
   result.error=message.slice(0,400);
   console.log('Bounded session stopped:',result.phase,result.code);
   console.log('Bounded session detail:',result.error);
+  try {
+    const popupTargetsNow=(await targets()).filter(t=>t.url===launched.origin+'/popup.html'&&t.type!=='service_worker');
+    if(popupTargetsNow.length){
+      const handle=await attach(popupTargetsNow[0].targetId);
+      result.popupAtStop=await handle.send('Runtime.evaluate',{expression:`JSON.stringify({
+        section:Boolean(document.querySelector('#popup-foreground-session')),
+        sectionHidden:Boolean(document.querySelector('#popup-foreground-session')?.hidden),
+        text:document.querySelector('#popup-foreground-session')?.textContent??null,
+        buttons:[...document.querySelectorAll('#popup-foreground-session button')].map(b=>({text:b.textContent.trim(),disabled:b.disabled,hidden:b.hidden,rendered:Boolean(b.getClientRects().length)})),
+        focused:document.hasFocus(),visibility:document.visibilityState,
+        popupViews:(chrome.extension?.getViews?.({type:'popup'})??[]).length,
+        startStage:document.querySelector('#popup-foreground-session')?.dataset.startStage??null
+      })`}).then(r=>JSON.parse(r.result.value));
+      console.log('Bounded session popup at stop:',JSON.stringify(result.popupAtStop));
+    } else result.popupAtStop={popups:0};
+  } catch(dumpError){ result.popupAtStop={dumpError:String(dumpError?.message??dumpError).slice(0,200)}; }
   process.exitCode=1;
 }finally{
   clearInterval(activeMonitor);for(const stop of stopWatchers)stop();

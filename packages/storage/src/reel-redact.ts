@@ -102,7 +102,7 @@ export async function redactReel(
       return { repacked: true };
     }
   }
-  if (!kept.length) {
+  if (!keptEntries.length) {
     await commit(db, ['settings'], tx => tx.objectStore('settings').delete(compactionKey(segmentId)));
     return { dropped: true };
   }

@@ -13,8 +13,11 @@
   // bounded-session control only exists on Chromium builds.
   const chromium = import.meta.env.BROWSER === 'chrome' || import.meta.env.BROWSER === 'edge';
 
-  let scope: ActiveTab | null = null;
-  let active: ActiveTab | null = null;
+  // scope/active must be reactive: startDisabled and the hint message derive
+  // from them inside $effect updates, and plain variables would leave the
+  // grant button permanently disabled after mount (T-36B gate regression).
+  let scope: ActiveTab | null = $state(null);
+  let active: ActiveTab | null = $state(null);
   let snapshot = $state<SessionReply | null>(null);
   let operation: 'grant' | 'start' | 'stop' | null = $state(null);
   let granted: boolean | null = $state(null);

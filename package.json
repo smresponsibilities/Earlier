@@ -22,7 +22,8 @@
     "check:all": "pnpm lint && pnpm typecheck && pnpm test:unit && pnpm build && pnpm check:manifest && pnpm zip:firefox",
     "test:core": "node --test packages/core/tests/capture-policy.test.ts packages/core/tests/foreground-session-dry-run.test.ts packages/core/tests/bounded-capture-session.test.ts packages/core/tests/chaptering-search.test.ts packages/core/tests/companion-events.test.ts packages/storage/tests/maintenance.test.ts packages/storage/tests/vault-hardening.test.ts",
     "inspect:dhash": "node scripts/inspect-dhash.mjs",
-    "inspect:segments": "node scripts/inspect-segments.mjs"
+    "inspect:segments": "node scripts/inspect-segments.mjs",
+    "smoke:local-capture": "node scripts/smoke/local-capture.mjs"
   },
   "devDependencies": {
     "oxlint": "1.62.0"

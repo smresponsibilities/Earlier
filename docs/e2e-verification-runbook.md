@@ -140,6 +140,34 @@ A completed verification report (committed under `docs/` or
 explicit **PASS** on every step above across Chrome, Edge, and Firefox, with
 zero open P0/P1 bugs and all CI workflows green on `HEAD`.
 
+## Step 10 — T-37B..T-37F addendum: sub-30s cadence, Video Player, real-capture CI, and the local soak
+
+These rows extend the checklist after T-37B landed. Automated coverage lives in
+`.github/workflows/e2e-real-capture.yml` (T-37D), `.github/workflows/e2e-real-capture-day.yml`
+(T-37E), and `pnpm smoke:local-capture` (T-37F); the rows below are the physical,
+zero-assumption counterparts.
+
+| # | Action | Expected | Chrome | Edge | Firefox |
+|---|---|---|---|---|---|
+| 10.1 | Overview → **Auto-capture settings & live status** → Enable → accept the browser's native permission prompt | prompt lists host origins + `alarms`/`idle`; drawer flips to "Tier 2 auto-capture is on"; badge shows `REC` | native dialog | native dialog | doorhanger Allow |
+| 10.2 | Stay on one scrolling tab with cadence `5s` for 60s | distinct `dHash`-filtered frames at ~5s intervals without switching tabs; decision log records `sample alarm` + `result stored` | | | |
+| 10.3 | SPA page: `history.pushState` route + title change | settled capture within ~1s of the 900ms debounce | | | |
+| 10.4 | Scroll > 40% viewport on an allowed tab | 1200ms-debounced settle capture throttled to the 4s cooldown; `scrollRatio` stored | | | |
+| 10.5 | Popup toggle **Store URL path (strip query & tokens)** | new frames store `origin + pathname`; off = origin-only | | | |
+| 10.6 | Rename a segment and watch a transition | segment `end`/`dwellMs` flushed durably (segment row shows `end`) | | | |
+| 10.7 | Leave the browser idle (or lock the OS) ≥ 15s | badge `PAUSED`, 0 new frames; resumes on activity | | | |
+| 10.8 | Close Overview; keep Tier 2 running 10+ minutes; reopen Overview | closed segments compacted in the background with valid WebM reels + ≤ 80 KiB sprite strips (Storage Health shows reel-backed counts) | | | |
+| 10.9 | T-37C Video Player: drag the full-day scrub bar, hover the filmstrip, chapters, Skip idle gaps toggle | hover preview shows frame + timecode + title + domain + topic chip with zero per-frame OPFS reads on compacted segments; Space/K/J/L/Arrow keys drive the transport; ≤ 28 live bitmaps | | | |
+| 10.10 | Play the day at 1x–16x across raw + compacted segments | no black-frame flicker; idle-gap banners; speed selector applies instantly | | | |
+| 10.11 | Export segment reel (.webm) and play it in the browser player | valid VP9 WebM handed to the browser; plays in Firefox too | | | |
+| 10.12 | `pnpm smoke:local-capture -- --browser <chrome\|edge\|firefox>` | live soak completes with per-30s samples (frames, OPFS bytes, heap trend), compaction check, and `tests/artifacts/smoke/local-capture-<browser>.json`; the OPERATOR rows in the receipt are filled by hand | | | |
+| 10.13 | CI sign-off on the exact SHA | `E2E Real Auto-Capture Matrix` and `E2E Real-Capture Multi-Persona Fast-Forward Day` workflows green with zero synthetic blobs and zero extension-attributable outbound requests | | | |
+
+Rules carried over: never seed frames via `vault-worker` in any acceptance run;
+the only sanctioned mutation is the documented test-only timestamp aging of
+already-captured genuine frames (`ageTimestamps` in `scripts/smoke/t37-capture-lib.mjs`).
+
+
 
 
 

@@ -25,7 +25,7 @@
   <ul>
     <li>No analytics, telemetry, crash reporting, favicons from the network, remote code, CDN assets or cloud sync.</li>
     <li>Every packaged build declares a strict content security policy: <code>script-src 'self'; object-src 'self'; worker-src 'self'; connect-src 'none'</code>. Extension pages and workers cannot make network requests at all.</li>
-    <li>No site access is granted on fresh install. The manifest declares optional HTTP and HTTPS host permissions; Tier 2 requests them at runtime only after you explicitly opt in. Manual Save uses <code>activeTab</code>. Chromium tab sessions separately use optional <code>tabCapture</code>.</li>
+    <li>No standing website access is granted on fresh install. A toolbar action gives Manual Save temporary access to its current tab through <code>activeTab</code>. The manifest declares optional HTTP and HTTPS host permissions; Tier 2 requests them at runtime only after you explicitly opt in. Manual Save uses <code>activeTab</code>. Chromium tab sessions separately use optional <code>tabCapture</code>.</li>
   </ul>
 
   <h2>Manual Save</h2>

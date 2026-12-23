@@ -766,7 +766,9 @@ try{
 }catch(error){
   const message=String(error?.message??'');
   result.code=/^[a-z][a-z0-9-]{2,100}$/.test(message)?message:'fixture-or-transport-assertion';
+  result.error=message.slice(0,400);
   console.log('Bounded session stopped:',result.phase,result.code);
+  console.log('Bounded session detail:',result.error);
   process.exitCode=1;
 }finally{
   clearInterval(activeMonitor);for(const stop of stopWatchers)stop();

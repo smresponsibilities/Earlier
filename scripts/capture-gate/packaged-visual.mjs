@@ -44,6 +44,8 @@ async function checkPseudoLocale(page, surface, widths) {
     await page.setViewportSize({width, height: 900});
     const geometry = await page.evaluate(() => ({
       width: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth,
+      wide: [...document.querySelectorAll('body *')].filter(n => n.getBoundingClientRect().right > document.documentElement.clientWidth + 1)
+        .slice(0, 6).map(n => (n.id ? '#' + n.id : n.tagName + (typeof n.className === 'string' && n.className ? '.' + n.className.split(' ')[0] : ''))),
     }));
     if (geometry.scroll > geometry.width) violations.push({surface: surface + '-pseudo-rtl', width, rule: 'horizontal-overflow', geometry});
     const axeResult = await page.evaluate(async () => {

@@ -996,7 +996,7 @@
   .segment-actions .ai-summary{font-size:.82rem;border-inline-start:2px solid var(--accent);padding-inline-start:.5rem;overflow-wrap:anywhere}
   .segment-actions .danger{border-color:var(--danger);color:var(--danger)}
   :focus-visible{outline:3px solid var(--focus);outline-offset:3px}
-  @media(max-width:760px){.overview-tools,.grid{grid-template-columns:1fr}.detail{position:static}.overview-tools{gap:.5rem}}
+  @media(max-width:760px){.overview-tools{grid-template-columns:minmax(0,1fr)}.overview-tools>.storage,.overview-tools>.storage-health{width:100%;min-width:0}.grid{grid-template-columns:minmax(0,1fr)}.detail{position:static}.overview-tools{gap:.5rem}}
   @media(max-width:480px){main{padding:0 .6rem 1.5rem}.ribbon{height:1.4rem}.theater-bar{gap:.3rem .5rem;font-size:.76rem}.segment-actions .danger{flex-basis:100%}}
   @media(max-width:340px){.privacy-note{display:none}.page-header{min-height:3.75rem}}
 </style>

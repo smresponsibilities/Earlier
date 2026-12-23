@@ -9,7 +9,8 @@ import stat
 from zipfile import ZipFile, BadZipFile
 
 DEFAULTS = ("LICENSE", "TRADEMARKS.md", "THIRD_PARTY_NOTICES.md", "package.json",
-            "pnpm-lock.yaml", "pnpm-workspace.yaml", "apps/extension/wxt.config.ts")
+            "pnpm-lock.yaml", "pnpm-workspace.yaml", "apps/extension/wxt.config.ts",
+            "scripts/assets/clean-wxt-output.mjs")
 
 def digest(path):
     with path.open("rb") as f:

@@ -4,7 +4,7 @@ This is the literal, zero-assumption checklist for verifying every user flow on
 physical Chrome, Edge, and Firefox. Follow the steps in order, record the exact
 SHA, browser version, and PASS/FAIL for every row, and fix any failure before
 closing T-37. Companion evidence for the automated portions lives in
-`tests/artifacts/smoke/t36-t37-verification-receipt.md`.
+`docs/t37-walkthrough-receipt.md` (raw JSON outputs in `tests/artifacts/smoke/`).
 
 **Rules.**
 

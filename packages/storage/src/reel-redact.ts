@@ -57,15 +57,17 @@ export async function redactReel(
   if (!row || !Array.isArray(row.offsets) || !Array.isArray(row.spriteFrames) ||
     !row.snapshot || !Array.isArray(row.snapshot.sources)) throw new Error('Compaction unavailable for redaction');
   const deleted = new Set(deletedIds);
-  const kept = row.snapshot.sources.filter(source => !deleted.has(source.id));
-  if (kept.length === row.snapshot.sources.length) return { unchanged: true };
+  const keptEntries = row.snapshot.sources
+    .map((source, index) => ({ source, atSeconds: (row.offsets[index] ?? index * 250) / 1000 }))
+    .filter(({ source }) => !deleted.has(source.id));
+  if (keptEntries.length === row.snapshot.sources.length) return { unchanged: true };
   const { compactMoments, decodeReelMoments } = await loadCompaction();
   const directory = await vault.getDirectoryHandle('compactions');
   const reel = await (await directory.getFileHandle(row.video.id)).getFile();
-  const moments = kept.length
-    ? await decodeReelMoments(reel, kept.map(source => source.id), row.offsets.map(ms => ms / 1000), permit)
+  const moments = keptEntries.length
+    ? await decodeReelMoments(reel, keptEntries.map(entry => entry.source.id), keptEntries.map(entry => entry.atSeconds), permit)
     : [];
-  if (kept.length >= 12) {
+  if (keptEntries.length >= 12) {
     // Re-encode and republish. If no codec verifies in this browser, fall
     // through to restoring raw stills so the delete can still complete.
     const compaction = await compactMoments(moments, permit).catch(() => undefined);
@@ -77,11 +79,13 @@ export async function redactReel(
         reel: await compaction.media.arrayBuffer(),
         strip: await compaction.sprite.arrayBuffer(),
         deltas: [...compaction.deltas],
-        offsets: compaction.offsets.map(seconds => seconds * 1000),
+        // compaction.offsets is already in milliseconds (INTERVAL / 1000 = 250).
+        offsets: [...compaction.offsets],
         spriteFrames: [...compaction.spriteFrames],
       };
-      // The caller holds the DIRECTORY Web Lock for the whole swap.
-      await publishReel(db, vault, candidate, permit.signal);
+      // The caller holds the DIRECTORY Web Lock; ignore the frame IDs about
+      // to be deleted atomically in purge() right after redactReel() returns.
+      await publishReel(db, vault, candidate, permit.signal, deleted);
       await commit(db, ['frames'], tx => {
         const store = tx.objectStore('frames');
         for (const [index, source] of candidate.snapshot.sources.entries()) {

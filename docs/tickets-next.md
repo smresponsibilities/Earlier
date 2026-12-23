@@ -1,4 +1,4 @@
-# Earlier next engineering tickets (T-26 to T-37)
+# Earlier next engineering tickets (T-26 to T-39)
 
 Execution backlog from candidate `758d970` (`feat/t25-release-readiness`) to a Rewind-style local browser timeline with opt-in continuous auto-capture, scoped text indexing, cross-day search, idle compaction, and deep day-level review.
 
@@ -39,7 +39,7 @@ Every defect above was repaired with regression coverage:
 
 **T-36B is complete.** Follow-up gate-repair commits on top of the T-36B code: `c79134a` (serve `client.ts` from the Gate 3 fixture servers), `1d65ea3` (ForegroundSession `scope`/`active` must be `$state` — the Svelte 5 rewrite left the grant button permanently disabled), `9c40de5` + `dcf0228` (packaged-visual pseudo-RTL pass made reload-safe; overview tool panels clamped at narrow widths; fixed-width popup clips horizontal bleed), plus the restored Recovery confirm button.
 
-**T-37 status:** Step 0 automated gates all PASS (receipts above + `gh run list --commit dcf0228` all green). A first automated user walkthrough ran on real installed Edge 159.0.4402.72 (headful, fixture server, real extension load) — onboarding, sample scrub, privacy persistence and Storage Health auto-load PASS; the Tier 1 manual-save rows are BLOCKED for automation because Edge rejects gestureless `chrome.action.openPopup()` (these exact flows pass in CI's native-input gates); full row table in `docs/t37-walkthrough-receipt.md`, driver committed at `scripts/smoke/t37-user-walkthrough.mjs` (also runnable on installed Chrome with `EARLIER_WALKTHROUGH_EXECUTABLE`). Physical Chrome/Firefox rows and long-wall-clock rows (midnight rollover, soak) remain for the human pass.
+**T-37 status:** Initial walkthrough harness ([t37-user-walkthrough.mjs](file:///d:/Earlier/scripts/smoke/t37-user-walkthrough.mjs)), fast-forward harness ([t37-fastforward-day.mjs](file:///d:/Earlier/scripts/smoke/t37-fastforward-day.mjs)), and [.github/workflows/e2e-user-walkthrough.yml](file:///d:/Earlier/.github/workflows/e2e-user-walkthrough.yml) caught and fixed four storage/compaction/sweep defects (`compaction-queue.ts` OPFS MIME & `* 1000` scaling, `reel-redact.ts` offset/excluding pairs, `Recovery.svelte` `activeTab.id`, `Overview.svelte` `theaterTick()`), and passed `8 PASS / 0 FAIL` on synthetic storage replay (`16 PASS / 2 FAIL` on latest shared-desktop Chrome walkthrough). **However, `t37-fastforward-day.mjs` still seeded frames via `vault-worker` instead of real browser auto-capture, `Overview.svelte` renders a card list + ribbon strip rather than a Rewind-style full-day video player, and sub-30s continuous Tier 2 cadence + SPA/scroll triggers + multi-browser CI real capture remain incomplete.** Execute **T-37B** through **T-37F** before **T-38** release sign-off.
 
 ---
 
@@ -498,3 +498,164 @@ Run in each of Chrome, Edge, and Firefox:
 
 **Done when.**
 - Every flow from **Step 0** through **Step 9** has an observed **`PASS`** receipt recorded under `tests/artifacts/smoke/` (or `docs/`) for Chrome, Edge, and Firefox at the exact tested `HEAD` SHA, browser versions, and clean `pnpm check:all` + CI run links, with zero open P0/P1 defects.
+
+---
+
+### T-37B · Real Auto-Capture Fidelity: True 5s/10s Cadence, SPA/Scroll Settle, In-App Settings & Background Compaction
+
+**Implementation status (this branch).** All five requirement groups landed:
+
+1. **True sub-30s cadence.** `background.ts` now runs an active in-worker `setInterval` timer at the selected `5s`/`10s` cadence while Tier 2 stays enabled (each tick keeps the MV3 service worker alive), on top of the existing 30s-floor repeating alarm. Every tick re-checks enablement, pause window, and `idle.queryState(15)` and only then calls `tier2.sample('alarm')`, which itself fails closed on unfocused windows — so unfocused/idle/locked/paused states stop sampling cleanly. Toggling off disables the timer immediately.
+2. **SPA & scroll settle.** `tabs.onUpdated` now debounces the 900 ms settle on `info.url` or `info.title` changes (SPA `pushState`/title transitions), not only `status === 'complete'`. After each settle a tiny idempotent scroll reporter is injected (`scripting.executeScript`, Tier 2 host access only) that forwards `>40%` scroll deltas over `chrome.runtime.sendMessage`; the worker debounces a 1200 ms settle sample throttled to the shared 4s per-tab cooldown (`PAGE_CONTEXT_COOLDOWN_MS`).
+3. **Scoped path preference & durable dwell flush.** New opt-in **Store URL path (strip query & tokens)** toggle in the popup (`storePaths` in `earlier-privacy-v1`, default off = origin-only); when on, Tier 2 drafts store `origin + pathname` (pathname can never contain query, hash, or credentials). On every URL transition the sampler flushes the finalized segment's `end`, `dwellMs`, and `openerTabId` through a new `segmentEnd` vault request (`background.ts` direct on Firefox, offscreen relay `tier2-segment-end` on Chromium; `vault-worker.ts` read-modify-writes the live segment row without touching compaction/pin fields; `Segment` gained optional `end`/`dwellMs`/`openerTabId`).
+4. **In-app Tier 2 controls & decision log.** Overview gained an **Auto-capture settings & live status** drawer (enable via the real `permissions.request` gesture, disable, cadence select, allowlist-only, allowlist editor, host-permission health check, and the last 50 privacy decision reasons read from the `earlier-capture-log` session ring buffer — origins only, never paths or queries; `scrubOrigin()` in `tier2-capture.ts`). Popup gained a live Tier 2 status line (`REC · Ns cadence` / `PAUSED` / `BLOCKED` / `OFF`) plus the storePaths toggle. 25 new `overview_tier2_*`/`popup_tier2_*` catalog keys synced into `_locales/en/messages.json` (392 keys).
+5. **Background idle compaction.** The compaction pass was extracted into shared `apps/extension/media/idle-compaction.ts` (candidate scan → encode → publish via the dedicated compaction vault worker; `compaction-queue.ts` now delegates to it). On Chromium the idle maintenance path relays `tier2-idle-compaction` to the offscreen document (bounded to 2 segments per pass); on Firefox the background spawns the shared `idle-compaction-worker.ts` dedicated worker. Both run only when `idle !== 'active'` and only touch segments closed longer than `CLOSED_AFTER_MS` (10m), so live recordings are never compacted and the vault `DIRECTORY` lock serializes with Overview operations.
+
+**T-37B local gate receipts:** `pnpm exec oxlint apps packages scripts` 0 warnings / 0 errors; `pnpm typecheck` 0 errors / 0 warnings (extension + demo svelte-check); `sync-locales` 392 keys; full `pnpm check:all` green including `check-build.mjs` (which now asserts *any* emitted `vault-worker-*.js` asset is referenced by a loader chunk — Vite emits one worker asset per importing entry, and the previous readdir-order assertion misfired on that legitimate duplication).
+
+**Scope.** `apps/extension/entrypoints/background.ts`, `apps/extension/media/tier2-capture.ts`, `apps/extension/media/auto-capture.ts`, `apps/extension/media/page-context.ts`, `apps/extension/entrypoints/rewind/Overview.svelte`, `apps/extension/entrypoints/rewind/compaction-queue.ts`, `apps/extension/entrypoints/popup/Popup.svelte`, `packages/storage/src/vault-worker.ts`.
+
+**Why this exists.** Real continuous auto-capture currently drops fidelity compared to Rewind-style capture in five specific places:
+1. `background.ts` clamps repeating `chrome.alarms` to `Math.max(0.5, state.cadenceSeconds / 60)` (`30` seconds minimum), so staying on one active tab with `5s` or `10s` cadence selected never samples at `5s` or `10s`.
+2. `background.ts` (`tabs.onUpdated`) triggers a settle sample only when `info.status === 'complete'`. Single-page apps (`history.pushState`, URL/title transitions) and viewport scrolling (`>40%` scroll delta without switching tabs) do not trigger capture.
+3. `tier2-capture.ts` writes `url: origin.origin + '/'` unconditionally, discarding sanitized paths even when the user wants exact subpage Jump-back, and keeps segment `dwellMs` transitions in `TIER2_LEDGER_KEY` session storage instead of flushing segment end timestamps durably into `vault-worker`.
+4. Post-onboarding Tier 2 controls live only inside `welcome.html` (`Overview.svelte` only renders `<a href="./welcome.html">`), and Overview/Popup do not expose recent `ports.note` capture/skip diagnostics.
+5. `compaction-queue.ts` only runs inside `rewind.html` while Overview is open, leaving all-day background captures uncompacted until the user opens Overview.
+
+**Requirements.**
+1. **True sub-30s active cadence (`5s` / `10s` / `30s`):** When Tier 2 is enabled, `idle === 'active'`, and `window.focused === true`, run an active foreground timer (alarm-backed wakeup plus active loop while window/offscreen stays alive, stopping cleanly when unfocused, paused, or idle) so `5s` and `10s` cadences actually invoke `tier2.sample('alarm')` at the selected cadence without violating MV3 sleep safety.
+2. **SPA & scroll settle triggers:** Update `background.ts` `tabs.onUpdated` to fire a debounced `900 ms` settle on `info.url` or `info.title` changes (guarded by `PolicyEngine`), and trigger a debounced `1200 ms` settle capture when scroll position shifts `>40%` on an already-allowed tab (throttled to the `4s` per-tab cooldown).
+3. **Scoped path preference & durable dwell flush:** Add an opt-in "Store URL path (strip query & tokens)" toggle alongside `pageTextIndexing` (default off / origin-only). When off, save `origin.origin + '/'`; when on, store sanitized `origin + pathname` (never query strings, hashes, or credentials). Flush finalized segment timestamps/dwell (`dwellMs`) and `openerTabId` into `vault-worker` on transitions.
+4. **In-app Tier 2 controls & decision log:** Embed an **Auto-Capture Settings & Live Status** drawer directly inside `Overview.svelte` (enable/disable Tier 2, cadence `5s`/`10s`/`30s`, allowlist-only switch, allowlist editor, host-permission health check, and last 50 privacy decision reasons via `ports.note` with URLs scrubbed to origin/reason only) plus live Tier 2 status + Pause/Resume summary inside `Popup.svelte`. Keep optional `permissions.request` scoped strictly to a direct user gesture inside extension pages.
+5. **Background idle compaction:** Invoke bounded idle compaction (`compactMoments` + `publishReel`) from the periodic idle worker when `idle !== 'active'` and closed segments exceed `CLOSED_AFTER_MS`, cancelling immediately via `AbortController` if the user resumes activity, pauses capture, or opens deletion/prune flows.
+
+**Done when.**
+- Staying on one scrolling tab with Tier 2 `5s` cadence stores distinct `dHash`-filtered frames at ~5s intervals without switching tabs, and SPA `pushState` navigation captures within `~1s` of settle.
+- Toggling Tier 2, cadence, and allowlist rules directly inside Overview persists across browser restarts, and Popup reflects `REC` / `PAUSED` / `BLOCKED` accurately.
+- Background idle compaction produces valid `.webm` reels and `<= 80 KiB` strips even when `rewind.html` stays closed all day.
+
+---
+
+### T-37C · Rewind-Style Full-Day Video-Player Timeline UI (Continuous Scrubber, Hover Filmstrip Preview & Seamless Playback)
+
+**Scope.** `apps/extension/entrypoints/rewind/Overview.svelte`, `apps/extension/entrypoints/rewind/data.ts`, `apps/extension/entrypoints/rewind/model.ts`, `packages/ui/src/i18n.ts`, `apps/extension/_locales/en/messages.json`.
+
+**Why this exists.** Overview currently treats the day as a two-column sidebar card list + narrow `.ribbon` sliver + isolated per-segment range slider (`0..N-1`). That feels like a gallery inspector, not Rewind's video-player timeline where the entire day plays and scrubs seamlessly like one continuous video recording.
+
+**Requirements.**
+1. **Video-player-first Overview layout:** Make the primary **Day Video Player stage** (`canvas` + continuous transport) the hero center of `Overview.svelte`, rather than burying playback behind individual cards. Keep the card timeline / `Organized` topic lanes and cross-day search in a clean collapsible side drawer or panel so users can still inspect segments, search hits, and Storage Health without crowding the video stage.
+2. **Continuous full-day video scrubber bar:** Replace the disconnected top `.ribbon` + per-card slider model with one unified **Video-Player Timeline Scrubber** spanning every captured moment across the selected day:
+   - Render color-coded app/topic segments along the scrubber track with clickable chapter dividers and timestamp ticks (`00:00`..`24:00` or active span).
+   - **Live Filmstrip Hover Preview:** Moving the pointer across any point on the scrubber bar opens a floating preview frame + exact timecode + page title + domain + topic chip right above the cursor, using cached 16-tile compaction sprite strips (`inspectReel()`) for compacted segments and the 28-entry `ImageBitmap` LRU cache (`0` extra OPFS reads on hover over compacted reels).
+   - Clicking or dragging the playhead seeks directly to the nearest captured moment across any segment of the day, displaying idle-gap markers and offering a **"Skip idle gaps"** toggle during continuous playback.
+3. **Full video-player transport & keyboard controls:**
+   - Transport bar pinned under the video stage: **Play / Pause** (`Space` or `K`), **Previous / Next frame** (`ArrowLeft` / `ArrowRight` or `,` / `.`), **Jump backward / forward chapter or 10s** (`J` / `L`), variable speed selector (`1x`, `2x`, `4x`, `8x`, `16x`), live `HH:MM:SS` and `frame X / Y` readout, **"Jump to page"**, **"Copy Standup Markdown"**, and compact segment actions (**Rename**, **Pin**, **Split**, **Merge**, **Delete current frame**, **Hide domain**, **Export WebM reel**).
+   - Smooth cross-segment transitions pulling frames seamlessly from both compacted `.webm` reels (`VideoSampleSink`) and raw `.webp` frames without black-frame flicker or leaked `ImageBitmap` handles (`<= 28` active bitmaps ceiling preserved).
+4. **Responsive, accessible & zero-slop visual polish:** Verify dark/light themes, `prefers-reduced-motion: reduce`, narrow Chromium side-panel width (`~360px`) / mobile (`390px`), `axe-core` (0 serious/critical issues), and pseudo-RTL overflow gates cleanly.
+
+**Done when.**
+- Opening Overview on a multi-segment day shows a working full-day Video Player + scrubbable timeline bar with live hover preview thumbnails, variable-speed continuous playback across segments and compacted reels, keyboard shortcuts (`Space`/`J`/`K`/`L`/`ArrowLeft`/`ArrowRight`), and collapsible chapter/search drawer.
+- `scripts/capture-gate/packaged-visual.mjs` passes (`0` `axe-core` serious/critical violations, `0` horizontal overflow in standard and side-panel widths).
+
+---
+
+### T-37D · Real Auto-Capture CI Matrix (Chrome, Edge & Firefox Unpacked + Native Permission Grant + Zero Seeded Capture)
+
+**Scope.** `.github/workflows/e2e-real-capture.yml`, `scripts/smoke/t37-real-capture.mjs`, `scripts/bounded-session-gate/windows-input.ps1`, `scripts/image-gate/firefox-extension.mjs`, `scripts/network-gate/packaged.mjs`.
+
+**Why this exists.** Seeded IDB/OPFS tests (`vault-worker` `putBatch` scripts) only test storage/UI math, not whether the real extension captures real browser tabs on Chrome, Edge, and Firefox without console errors, dropped frames, or permission leaks. CI must test genuine `browser.tabs.captureVisibleTab` capture end-to-end with zero local machine dependencies.
+
+**Requirements.**
+1. **Unpacked CI launch + genuine native Tier 2 permission grant:**
+   - Run on `windows-latest` (signed Chrome + Edge) and `ubuntu-24.04` (Firefox WebDriver BiDi).
+   - Install unpacked `chrome-mv3`, `edge-mv3`, and temporary `firefox-mv3`. Do **not** alter manifests to pre-grant host permissions (`host_permissions` remains banned by `check-build.mjs`).
+   - Automate enabling Tier 2 directly inside Overview's new settings UI and accepting Chrome/Edge's real native Windows permission dialog (`optional_host_permissions` `http://*/*`, `https://*/*` + `alarms` + `idle`) via `windows-input.ps1` UIAutomation (plus BiDi runtime grant / explicit consent flow on Firefox).
+2. **Real multi-tab capture verification (no synthetic blobs):**
+   - Serve an interactive multi-page fixture app (static documentation page, long scrollable article with headings + offscreen top + `<input type="password">`, SPA with `history.pushState` routes, rapid design update page, `/login`, `/checkout`, excluded host).
+   - Drive real tab switches (`activated`), initial loads (`settled`), SPA route updates, viewport scrolls (`>40%`), and `5s` timer ticks:
+     - Assert **real** WebP files in OPFS + IDB `frames` rows are created exclusively by `tier2-capture` / `manual-capture` (verify genuine pixel `dHash` differences, `zoomFactor`, `title`, viewport `visibleText`, and `scrollRatio`; fail if `visibleText` contains any form/password input).
+     - Assert static idle frames skip via `dHash` (`<= 4`) with zero duplicate writes.
+     - Assert rapid tab switches mid-capture trigger `verifyAfterCapture` mismatch and discard cleanly (`0` wrong-URL/pixel pairs persisted).
+     - Assert `/login`, `/checkout`, excluded host, incognito window, Popup **Pause 15m/1h/today**, **Allowlist-only** misses, and host-permission revocation (`permissions.onRemoved` via `chrome://extensions` / API test hook) produce **0** captured frames.
+3. **Edge popup persistence & zero-network assertion:**
+   - Resolve the Edge `3.3` popup resize auto-close and `windows-edge-key.ps1` timeout flakiness so Edge and Chrome pass every popup and Tier 2 check reliably.
+   - Measure outbound extension traffic during active Tier 2 capture via `scripts/network-gate/packaged.mjs` (`0` external requests allowed).
+
+**Done when.**
+- `.github/workflows/e2e-real-capture.yml` runs on `push` to `main` and passes end-to-end on Chrome, Edge, and Firefox with real `captureVisibleTab` frames, native permission consent, zero mocked `putBatch` calls, and zero outbound network requests.
+
+---
+
+### T-37E · CI & Local Fast-Forward Full-Day Multi-Persona Real-Capture Suite (24h+ Lifecycle Without Fake Blobs)
+
+**Scope.** `scripts/smoke/t37-real-capture-day.mjs`, `.github/workflows/e2e-real-capture-day.yml`, `scripts/smoke/t37-fastforward-day.mjs` (retire seeded-only simulation once replaced).
+
+**Why this exists.** Full-day replay testing (`Alex`, `Maya`, `Sam`) previously seeded synthetic blobs straight into `vault-worker`, bypassing `captureVisibleTab`, `tier2-capture`, `pageContextScript`, `dHash`, `PolicyEngine`, and real browser focus transitions. Both CI and local runs need a true **fast-forward 24h+ user simulation** where **every single frame originates from real browser pixel capture** and only inter-session wall clocks / retention ages fast-forward cleanly after capture.
+
+**Requirements.**
+1. **Strict Zero-Fake-Capture contract:** Every retained screenshot in the fast-forward run MUST originate from genuine Chromium `captureVisibleTab` through `background.ts` -> `image-offscreen` -> `tier2-capture` / `manual-capture` while personas browse live rendered HTML/SPA tabs. Any synthetic `putBatch` frame seeding is forbidden in this suite. After each real-captured work session completes, a documented test-only timestamp-aging step advances `ts`/`day`/`start`/`end` of those already-captured genuine rows in IDB + search shards so 24h+ intervals, midnight crossings, 10m segment closure for compaction, and 35-day retention boundaries execute in under 4 minutes.
+2. **Three realistic end-to-end browsing personas:**
+   - **Persona 1: Alex (Developer Workday, simulated `09:05 -> 17:30`):**
+     - Browses documentation tabs, performs SPA `pushState` navigations across repository routes, switches briefly (`<90s`) to a live chat fixture tab (`slack` analog) so `SegmentClusterer` collapses the Comms detour into the parent Coding block, scrolls a design review tab, and visits a protected `/login` route (`0` leaked frames).
+     - Ages captured morning segments past `CLOSED_AFTER_MS` (`>10m`), verifies real worker-hosted idle compaction + `reclaimRaw` (`file === ''`), scrubs the **Rewind Video Player (`T-37C`)** continuously across raw + reclaimed segments at `1x`–`16x`, verifies `Organized` lanes `[Coding & Docs, Research, Design]`, exports a working `.webm` reel, and deletes a middle frame verifying live reel repack (`redactReel`) + `Verify & repair vault` (`0 missing payload(s)`).
+   - **Persona 2: Maya (Researcher & Multi-Tab Restorer, Cross-Month + Imports):**
+     - Captures a long scrollable article at `0%`, `55%`, and `90%` scroll with `pageContextScript` active, verifying offscreen top-of-DOM text never appears in the `55%` capture and Jump-back restores scroll within `±5%`.
+     - Ages earlier captured research session to the prior month (`2026-11`), verifies cross-month `before:` / `after:` / `pinned:` search jumps to exact frame index `step > 0` in the Video Player, tests non-destructive `Hide domain` / `Show domain`, imports Session Buddy CSV (`14`) + Toby JSON (`1`), confirms `>12`-origin Window Restore, and runs a **real `>12`-tab Tab Sweep** across open fixture tabs verifying pinned and active tabs remain open while swept tabs are persisted before closing.
+   - **Persona 3: Sam (Privacy-Strict & Night Owl Midnight Rollover):**
+     - Enables **Allowlist-only** mode across two hosts (`127.0.0.1` allowed vs `localhost` ignored), visits `/checkout` and an incognito window (`0` frames), toggles **Pause 15m** (verifying `0` new frames while scrolling) and **Resume**, captures live frames aged to local midnight (`23:55` and `00:05`) -> triggers **Forget 15m** deleting genuine captured frames on both sides of midnight, runs **Prune local screenshots** (`35d` unpinned evicted, `35d` pinned preserved), runs **Wipe domain**, and exports/imports **Metadata Backup JSON** validating label/pin/exclusion round-trips with zero image payloads.
+3. **CI & local portability:** Wire `scripts/smoke/t37-real-capture-day.mjs` into `.github/workflows/e2e-real-capture-day.yml` on `windows-latest` (`chrome` & `edge`) plus Linux/local execution flags (`pnpm smoke:ff-day`) uploading JSON receipts + failure screenshots/traces as GitHub Actions artifacts.
+
+**Done when.**
+- `.github/workflows/e2e-real-capture-day.yml` runs on every `main` push and passes all 3 real-capture personas (`Alex`, `Maya`, `Sam`) with 100% `captureVisibleTab`-originated frames, Video-Player scrubbing/playback across compacted reels, safe redaction, Tab Sweep, midnight rollover Forget 15m, and zero console/network errors.
+
+---
+
+### T-37F · Local Physical Browser Verification & Live Continuous Capture Soak (`pnpm smoke:local-capture`)
+
+**Scope.** `docs/e2e-verification-runbook.md`, `scripts/smoke/local-capture.mjs`, `package.json`.
+
+**Why this exists.** Even with full CI coverage, maintainers need a repeatable local command and manual/physical checklist to validate real websites, real OS idle/lock behavior, real `chrome://extensions` UI toggles, Firefox **Load Temporary Add-on**, and native Windows Save As dialogs on Chrome, Edge, and Firefox without guessing steps.
+
+**Requirements.**
+1. **One-command local runner (`pnpm smoke:local-capture -- --browser chrome|edge|firefox`):**
+   - Builds the target bundle, prints exact manual/semi-automated verification prompts (`Load unpacked` / `Load Temporary Add-on`, pin icon, native host grant, incognito toggle, idle lock, Windows Save As `>2s` hold), runs a local fixture server + live 10+ minute continuous capture soak (`5s`/`10s` cadence, scroll changes, tab switches, compaction verification), tracks OPFS byte growth, `ImageBitmap` ceiling (`<= 28`), and JS heap trend, and writes `tests/artifacts/smoke/local-capture-<browser>.json`.
+2. **Literal physical runbook (`docs/e2e-verification-runbook.md`):**
+   - Keep zero-assumption step-by-step instructions for human operators across Chrome, Edge, and Firefox (including local-only checks: Windows OS sleep/lock idle pause, real host-permission revocation in browser settings, Video-Player 60 fps scrub smoothness, Firefox WebM reel export + playback, and Chrome built-in `Summarizer` where hardware/model supports it).
+
+**Done when.**
+- Running `pnpm smoke:local-capture` locally on Chrome, Edge, and Firefox completes the live continuous capture soak and physical checklist with zero console errors, healthy compaction ratios, stable heap/bitmap metrics, and an exact-SHA receipt saved under `docs/`.
+
+---
+
+## Phase 6. Release launch and v0.2 backlog
+
+### T-38 · Owner release sign-off, GitHub Pages demo deploy, and Chrome/Edge/Firefox store submission
+
+**Scope.** `docs/t25-release-readiness.md`, `docs/store-listing-v0.1.md`, `apps/demo-site/`, `.github/workflows/demo-pages.yml`, `.github/workflows/launch-evidence.yml`, and store upload bundles.
+
+**Prerequisites.** `T-37B` through `T-37F` are complete and signed off on the release-candidate `HEAD` SHA with all GitHub Actions workflows (including `e2e-real-capture.yml` and `e2e-real-capture-day.yml`) green and Chrome/Edge/Firefox local receipts recorded. Do not tag, deploy Pages, or upload store packages until the repository owner explicitly confirms release launch.
+
+**Requirements.**
+1. Run `pnpm release:packages -- --compare --expected-sha $(git rev-parse HEAD)` on the clean release-candidate commit and update `docs/t25-release-readiness.md` with the final `HEAD` SHA and output SHA-256 digests (`chrome.zip`, `edge.zip`, `firefox.zip`, `sources.zip`).
+2. Deploy `apps/demo-site/dist` via `.github/workflows/demo-pages.yml` and confirm public routes (`/` demo, `/privacy.html`, `/verify.html`) match every URL and privacy disclosure in `docs/store-listing-v0.1.md`.
+3. Create and push the annotated release tag (`v0.1.0`) after explicit owner confirmation, verify `.github/workflows/launch-evidence.yml` publishes reproducible package checksums (`SHA256SUMS`) and CycloneDX SBOM, and submit packages to Chrome Web Store, Microsoft Edge Add-ons, and Mozilla AMO (including `earlierextension-0.1.0-sources.zip` and build steps).
+
+**Done when.**
+- `docs/t25-release-readiness.md` matches the tagged `v0.1.0` commit SHA and `SHA256SUMS`.
+- Public demo, privacy, and verify-locally URLs resolve cleanly with zero external tracker/network requests.
+- Chrome Web Store, Edge Add-ons, and Mozilla AMO submissions are uploaded with matching privacy declarations and reproducible source build instructions.
+
+---
+
+### T-39 · Optional v0.2 local companion app and external on-device LLM summary bridge
+
+**Scope.** Future `v0.2` planning only (`packages/core/src/companion-events.ts`, dedicated local companion transport/CSP design). Keep completely out of `v0.1.0`.
+
+**Requirements.**
+1. Before altering `connect-src 'none'` in `apps/extension/wxt.config.ts`, write and review a dedicated security and CSP boundary specification covering exact loopback permissions, host authentication, payload limits, and revocation when the companion stops.
+2. Connect an explicitly opt-in local desktop companion (consuming validated `source: 'desktop'` events from `packages/core/src/companion-events.ts`) and/or an explicitly consented local Ollama HTTP provider for `Segment.aiSummary` (titles, headings, and viewport snippets only, never screenshot pixels).
+3. Ensure redaction (`deleteFrames`, `forgetRecent`, `wipeDomain`) and automated 6-hour pruning stay synchronized across browser and companion-contributed timeline segments with zero silent data retention.
+
+**Done when.**
+- Default `v0.2` installs still enforce strict local privacy (`connect-src 'none'` when companion/Ollama bridge is disabled) with zero automatic background connections.
+- End-to-end tests verify companion schema validation, authentication/origin checks, and synchronized deletion across both stores.

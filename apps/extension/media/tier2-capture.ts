@@ -18,7 +18,7 @@ export interface Tier2Transition { url: string; since: number; segmentId: string
 export interface Tier2Ports {
   now(): number;
   autoCapture: ReturnType<typeof createAutoCaptureState>;
-  privacy(): Promise<{ pauseUntil?: number; excludedDomains?: string[] }>;
+  privacy(): Promise<{ pauseUntil?: number; excludedDomains?: string[]; storePaths?: boolean }>;
   window(): Promise<Tier2Window | null>;
   activeTab(windowId: number): Promise<Tier2Tab | null>;
   zoom(tabId: number): Promise<number | undefined>;
@@ -30,6 +30,8 @@ export interface Tier2Ports {
     previousHash?: string): Promise<ImageReplyWire>;
   /** Durable vault write of the encoded WebP; runs off the service worker thread. */
   put(frame: Draft, webp: string): Promise<unknown>;
+  /** Flushes a finalized segment's end/dwell into the vault on URL transitions (T-37B). */
+  flushSegment?(segment: { id: string; end: number; dwellMs: number; openerTabId?: number }): Promise<void>;
   /** Opt-in page-context extraction (T-33); the implementation owns the 4s per-tab cooldown. */
   extract?(tabId: number): Promise<unknown>;
   sessionGet(key: string): Promise<unknown>;
@@ -82,6 +84,14 @@ export function createTier2Sampler(ports: Tier2Ports) {
       ...(current ? { dwellMs: Math.max(0, now - current.since) } : {}),
     };
     await ports.sessionSet(TIER2_LEDGER_KEY, { ...ledger, [String(tabId)]: next });
+    if (current) {
+      // Flush the finalized segment's end time and dwell into the vault so
+      // segment metadata survives service-worker restarts (T-37B).
+      await ports.flushSegment?.({
+        id: current.segmentId, end: now, dwellMs: Math.max(0, now - current.since),
+        ...(current.openerTabId !== undefined ? { openerTabId: current.openerTabId } : {}),
+      }).catch(() => undefined);
+    }
     return next;
   }
 
@@ -108,6 +118,8 @@ export function createTier2Sampler(ports: Tier2Ports) {
     if (!window) { ports.note?.(`no-window:${trigger}`); return 'blocked'; }
     const tab = await ports.activeTab(window.windowId);
     if (!tab) { ports.note?.(`no-tab:${trigger}`); return 'blocked'; }
+    // Decision log records origin-only context, never paths or queries (T-37B).
+    ports.note?.(`sample ${trigger} ${scrubOrigin(tab.url)}`);
     const now = ports.now();
     const transitionInfo = await transition(tab.id, tab, now);
     const context: CaptureContext = {
@@ -123,10 +135,11 @@ export function createTier2Sampler(ports: Tier2Ports) {
       ...(privacy.pauseUntil === undefined ? {} : { pauseUntil: privacy.pauseUntil }),
       ...(state.allowlistOnly ? { allow: state.allow, allowlistOnly: true } : {}),
     });
-    const coordinator = buildCoordinator(ports, context, policy, transitionInfo, tab, window);
+    const coordinator = buildCoordinator(ports, context, policy, transitionInfo, tab, window, privacy.storePaths === true);
     running = coordinator;
     try {
       const result = await coordinator.capture();
+      ports.note?.(`result ${result} ${trigger}`);
       if (result === 'stored') { lastCaptureAt = ports.now(); await ports.badge('REC'); }
       return result;
     } finally { running = undefined; }
@@ -144,10 +157,15 @@ function canonicalHost(url: URL): string {
   return url.hostname.replace(/\.$/, '').toLowerCase();
 }
 
+/** Decision-log helper: records the origin only, never paths, queries, or hashes. */
+function scrubOrigin(url: string): string {
+  try { return new URL(url).origin; } catch { return 'unknown'; }
+}
+
 type Tier2Frame = { webp: string; hash: string; draft: Draft; saveHash?: (hash: string) => Promise<void> };
 
 function buildCoordinator(ports: Tier2Ports, context: CaptureContext, policy: PolicyEngine,
-  transitionInfo: Tier2Transition, tab: Tier2Tab, window: Tier2Window):
+  transitionInfo: Tier2Transition, tab: Tier2Tab, window: Tier2Window, storePaths: boolean):
   CaptureCoordinator<Tier2Frame> {
   let pageContext: PageContext | undefined;
   return new CaptureCoordinator<Tier2Frame>({
@@ -196,7 +214,13 @@ function buildCoordinator(ports: Tier2Ports, context: CaptureContext, policy: Po
       // default while zoomFactor carries the real tab zoom.
       const draft: Draft = {
         id: crypto.randomUUID(), segment: transitionInfo.segmentId, day: dayKey(context.now), ts: context.now,
-        domain: canonicalHost(origin), url: origin.origin + '/',
+        domain: canonicalHost(origin),
+        // Opt-in scoped path storage (T-37B): origin-only by default; the
+        // opt-in stores the sanitized pathname with no query, hash, or
+        // credentials (pathname can never contain credential parts).
+        url: storePaths
+          ? origin.origin + (origin.pathname.startsWith('/') ? origin.pathname : '/')
+          : origin.origin + '/',
         zoomFactor: typeof zoom === 'number' && Number.isFinite(zoom) && zoom > 0 ? zoom : 1,
         ...(title ? { title } : {}),
         ...(pageContext?.headings?.length ? { headings: pageContext.headings } : {}),

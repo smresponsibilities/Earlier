@@ -129,12 +129,17 @@ for (const browser of ['chrome', 'edge', 'firefox']) {
   assert.equal(dirs.includes('image-offscreen.html'), !firefox);
   assert((await readdir(new URL('assets/', folder))).some(file => /^image-worker-.*[.]js$/.test(file)));
   const assets = await readdir(new URL('assets/', folder));
-  const storageWorker = assets.find(file => /^vault-worker-.*[.]js$/.test(file));
-  assert(storageWorker, browser + ': missing bundled storage worker');
+  // Vite emits one worker asset per importing entry (the background service
+  // worker and the offscreen document each bundle their own copy), so match
+  // the gate's intent — a bundled storage worker exists AND a loader chunk
+  // references one of the emitted assets — instead of relying on readdir
+  // order picking the referenced copy.
+  const storageWorkers = assets.filter(file => /^vault-worker-.*[.]js$/.test(file));
+  assert(storageWorkers.length > 0, browser + ': missing bundled storage worker');
   const chunks = new URL('chunks/', folder);
   const code = (await Promise.all((await readdir(chunks)).filter(file => file.endsWith('.js'))
     .map(file => readFile(new URL(file, chunks), 'utf8')))).join('\n');
-  assert(code.includes('/assets/' + storageWorker), browser + ': storage worker loader does not point to the bundled asset');
+  assert(storageWorkers.some(worker => code.includes('/assets/' + worker)), browser + ': storage worker loader does not point to the bundled asset');
   if (!firefox) {
     const chunkDir = new URL('chunks/', folder);
     const loader = (await readdir(chunkDir)).find(file => /^image-offscreen-.*[.]js$/.test(file));

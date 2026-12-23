@@ -734,6 +734,72 @@
   "overview_pref_reclaim": {
     "message": "Compact closed segments and reclaim raw screenshots"
   },
+  "overview_tier2_summary": {
+    "message": "Auto-capture settings & live status"
+  },
+  "overview_tier2_on": {
+    "message": "Tier 2 auto-capture is on ($1s cadence)."
+  },
+  "overview_tier2_off": {
+    "message": "Tier 2 auto-capture is off."
+  },
+  "overview_tier2_health_ok": {
+    "message": "Host permissions for capture are granted."
+  },
+  "overview_tier2_health_missing": {
+    "message": "Host permissions are not granted; capture stays off."
+  },
+  "overview_tier2_enable": {
+    "message": "Enable auto-capture…"
+  },
+  "overview_tier2_disable": {
+    "message": "Turn off auto-capture"
+  },
+  "overview_tier2_cadence": {
+    "message": "Sampling cadence"
+  },
+  "overview_tier2_allowonly": {
+    "message": "Allowlist-only mode"
+  },
+  "overview_tier2_allow_add": {
+    "message": "Allowed host"
+  },
+  "overview_tier2_allow_btn": {
+    "message": "Add"
+  },
+  "overview_tier2_allow_remove": {
+    "message": "Remove $1"
+  },
+  "overview_tier2_rule_invalid": {
+    "message": "Enter a valid host, for example example.com"
+  },
+  "overview_tier2_error": {
+    "message": "Auto-capture settings could not be updated."
+  },
+  "overview_tier2_log": {
+    "message": "Recent capture decisions (last 50)"
+  },
+  "overview_tier2_log_empty": {
+    "message": "No capture decisions recorded yet."
+  },
+  "overview_tier2_log_refresh": {
+    "message": "Refresh decision log"
+  },
+  "popup_tier2_rec": {
+    "message": "Auto-capture recording · $1s cadence"
+  },
+  "popup_tier2_paused": {
+    "message": "Auto-capture paused"
+  },
+  "popup_tier2_blocked": {
+    "message": "Auto-capture blocked on this tab"
+  },
+  "popup_tier2_off": {
+    "message": "Auto-capture off"
+  },
+  "popup_paths_label": {
+    "message": "Store URL path (strip query & tokens)"
+  },
   "overview_btn_refresh_health": {
     "message": "Refresh storage health"
   },

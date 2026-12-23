@@ -6,6 +6,7 @@ import { makeVaultClient } from '../../media/vault-client';
 import type { Draft } from '../../../../packages/storage/src/vault';
 import { registerForegroundOffscreen } from '../../media/foreground-offscreen';
 registerForegroundOffscreen();
+let idleCompaction: Promise<number> | undefined;
 browser.runtime.onMessage.addListener((message, sender, respond) => {
   const trusted = isPackageSender(sender, browser.runtime.id, browser.runtime.getURL(''), 'background');
   if (trusted && typeof message === 'object' && message !== null &&
@@ -20,6 +21,48 @@ browser.runtime.onMessage.addListener((message, sender, respond) => {
       try { return await client.request(retentionDays ? { kind: 'maintenance', retentionDays } : { kind: 'maintenance' }); }
       finally { client.close(); }
     })().then(respond, () => respond({ error: 'Vault maintenance failed' }));
+    return true;
+  }
+  if (trusted && typeof message === 'object' && message !== null &&
+    (message as { route?: unknown }).route === 'tier2-segment-end') {
+    // Durable dwell flush (T-37B): the service worker relays finalized segment
+    // end/dwell/opener metadata into the vault worker like Tier 2 writes.
+    const segment = (message as { segment?: unknown }).segment as
+      { id?: unknown; end?: unknown; dwellMs?: unknown; openerTabId?: unknown } | undefined;
+    if (!segment || typeof segment.id !== 'string' || !segment.id ||
+        typeof segment.end !== 'number' || !Number.isFinite(segment.end) ||
+        typeof segment.dwellMs !== 'number' || !Number.isFinite(segment.dwellMs) ||
+        (segment.openerTabId !== undefined && typeof segment.openerTabId !== 'number')) {
+      respond({ error: 'Invalid segment end' });
+      return true;
+    }
+    void (async () => {
+      const client = makeVaultClient();
+      try { return await client.request({ kind: 'segmentEnd', segment: {
+        id: segment.id as string, end: segment.end as number, dwellMs: segment.dwellMs as number,
+        ...(segment.openerTabId !== undefined ? { openerTabId: segment.openerTabId as number } : {}),
+      } }); }
+      finally { client.close(); }
+    })().then(respond, () => respond({ error: 'Segment flush failed' }));
+    return true;
+  }
+  if (trusted && typeof message === 'object' && message !== null &&
+    (message as { route?: unknown }).route === 'tier2-idle-compaction') {
+    // Background idle compaction (T-37B): one bounded pass over closed,
+    // uncompacted segments; encoding runs on this full page context while
+    // publication keeps the vault lock inside the compaction vault worker.
+    idleCompaction ??= (async () => {
+      const { createReelWorker, runIdleCompactionPass } = await import('../../media/idle-compaction');
+      const vault = createReelWorker();
+      try {
+        return await runIdleCompactionPass({
+          permit: { signal: new AbortController().signal, stillIdle: () => true },
+          vault, maxSegments: 2,
+        });
+      } finally { vault.stop(); }
+    })();
+    void idleCompaction.then(respond, () => respond({ error: 'Idle compaction failed' }))
+      .finally(() => { idleCompaction = undefined; });
     return true;
   }
   if (trusted && validTier2Put(message)) {

@@ -17,6 +17,10 @@ body { margin: 0; padding: 14px; }
 .popup-status { background: var(--surface-subtle); padding: 2px 8px; border-radius: 30px; font-size: .77rem; color: var(--ink-muted); }
 .popup-status[data-mode="ready"] { color: var(--ok); }
 .popup-status[data-mode="paused"], .popup-status[data-mode="excluded"] { color: var(--danger); }
+/* T-37B live Tier 2 status line. */
+.popup-tier2 { font-size: .72rem; color: var(--ink-muted); }
+.popup-tier2[data-tier2="rec"] { color: var(--ok); }
+.popup-tier2[data-tier2="paused"], .popup-tier2[data-tier2="blocked"] { color: var(--danger); }
 .manual-save { display: grid; gap: 7px; padding: 12px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
 .earlier-popup h2 { font-size: 1.02rem; }
 .manual-save > p { color: var(--ink-muted); }

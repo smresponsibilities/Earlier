@@ -14,6 +14,61 @@
   import { summarizerAvailability, buildSummaryInput, summarizeOnDevice, type SummarizerAvailability } from '../../media/summarizer';
   import { load, localFrame, deleteFrames, groupFrames, saveEdit, setSegmentPin, setHiddenDomains, setStoragePrefs, pruneLocalCaptures, configuredRetention, checkVaultMaintenance, inspectCompaction, loadCompactionStrip, loadSegmentForSummary, loadSegmentText, saveSegmentSummary, type Edit } from './data';
   import { startIdleCompaction, type IdleCompaction } from './compaction-queue';
+  import { AUTO_CAPTURE_KEY, createAutoCaptureState, validAllowlistRule, type AutoCaptureState } from '../../media/auto-capture';
+
+  // Tier 2 in-app settings (T-37B): enable/disable, cadence, allowlist-only,
+  // allowlist editing and the last 50 privacy decision reasons live inside
+  // Overview. permissions.request stays bound to this package page's direct
+  // user gesture; the background storage.onChanged listener re-schedules
+  // capture the moment the state key changes.
+  const autoPort = createAutoCaptureState({
+    get: key => browser.storage.local.get(key).then(map => map[key]),
+    set: (key, value) => browser.storage.local.set({ [key]: value }).then(() => undefined),
+    request: grant => browser.permissions.request({ origins: [...grant.origins], permissions: [...grant.permissions] as ('alarms' | 'idle')[] }).then(result => result === true),
+    contains: origins => browser.permissions.contains({ origins: [...origins] }),
+    clearAlarms: async () => { await browser.alarms?.clearAll().catch(() => undefined); },
+  });
+  let autoState = $state<AutoCaptureState>({ enabled: false, cadenceSeconds: 10, allowlistOnly: false, allow: [] });
+  let autoHealth = $state<'ok' | 'missing'>('missing');
+  let autoError = $state('');
+  let autoAllowDraft = $state('');
+  let captureLog = $state<{ ts: number; reason: string }[]>([]);
+  async function refreshAuto() {
+    autoState = await autoPort.load();
+    autoHealth = await browser.permissions.contains({ origins: ['http://*/*', 'https://*/*'] }) ? 'ok' : 'missing';
+  }
+  async function refreshCaptureLog() {
+    const stored = (await browser.storage.session.get('earlier-capture-log'))['earlier-capture-log'];
+    captureLog = Array.isArray(stored) ? stored as { ts: number; reason: string }[] : [];
+  }
+  async function enableTier2() {
+    autoError = '';
+    try {
+      const { state } = await autoPort.enable({
+        cadenceSeconds: autoState.cadenceSeconds, allowlistOnly: autoState.allowlistOnly, allow: autoState.allow,
+      });
+      autoState = state;
+      await refreshAuto();
+    } catch { autoError = t('overview_tier2_error'); }
+  }
+  async function disableTier2() {
+    autoError = '';
+    try { autoState = await autoPort.disable(); } catch { autoError = t('overview_tier2_error'); }
+  }
+  async function patchAutoState(patch: Partial<AutoCaptureState>) {
+    autoError = '';
+    const next = { ...autoState, ...patch };
+    autoState = next;
+    await browser.storage.local.set({ [AUTO_CAPTURE_KEY]: next });
+  }
+  async function addAllowRule() {
+    autoError = '';
+    try {
+      const rule = validAllowlistRule(autoAllowDraft);
+      if (!autoState.allow.includes(rule)) await patchAutoState({ allow: [...autoState.allow, rule] });
+      autoAllowDraft = '';
+    } catch { autoError = t('overview_tier2_rule_invalid'); }
+  }
 
   const { startupMaintenance }: { startupMaintenance: Promise<{missingCount:number;skipped:boolean} | undefined> } = $props();
   let startupState = $state<'pending'|'completed'|'throttled'|'unavailable'>('pending');
@@ -529,6 +584,7 @@
     theaterPos = -1;
     theaterGapText = '';
     theaterTimer = window.setInterval(theaterTick, 1000 / theaterSpeed);
+    theaterTick();
   }
   function closeTheater() {
     if (theaterTimer !== undefined) window.clearInterval(theaterTimer);
@@ -766,6 +822,42 @@
         <button onclick={() => void verifyRepair()}>{t('overview_btn_repair')}</button>
       </div>
     </details>
+    <details class="storage auto-capture-drawer" ontoggle={event => { if ((event.currentTarget as HTMLDetailsElement).open) { void refreshAuto(); void refreshCaptureLog(); } }}>
+      <summary>{t('overview_tier2_summary')}</summary>
+      <div class="storage-content">
+        <p>{autoState.enabled ? t('overview_tier2_on', autoState.cadenceSeconds) : t('overview_tier2_off')}</p>
+        <p>{autoHealth === 'ok' ? t('overview_tier2_health_ok') : t('overview_tier2_health_missing')}</p>
+        {#if !autoState.enabled}
+          <button onclick={() => void enableTier2()}>{t('overview_tier2_enable')}</button>
+        {:else}
+          <button onclick={() => void disableTier2()}>{t('overview_tier2_disable')}</button>
+          <label>{t('overview_tier2_cadence')}
+            <select value={autoState.cadenceSeconds} onchange={e => void patchAutoState({ cadenceSeconds: Number(e.currentTarget.value) as AutoCaptureState['cadenceSeconds'] })}>
+              <option value={5}>5s</option><option value={10}>10s</option><option value={30}>30s</option>
+            </select>
+          </label>
+          <label><input type="checkbox" checked={autoState.allowlistOnly} onchange={e => void patchAutoState({ allowlistOnly: e.currentTarget.checked })}> {t('overview_tier2_allowonly')}</label>
+          <div class="tier2-allow">
+            <label>{t('overview_tier2_allow_add')} <input type="text" bind:value={autoAllowDraft} placeholder="example.com"></label>
+            <button onclick={() => void addAllowRule()}>{t('overview_tier2_allow_btn')}</button>
+            {#each autoState.allow as rule (rule)}
+              <button onclick={() => void patchAutoState({ allow: autoState.allow.filter(existing => existing !== rule) })}>{t('overview_tier2_allow_remove', rule)}</button>
+            {/each}
+          </div>
+        {/if}
+        {#if autoError}<p role="alert">{autoError}</p>{/if}
+        <section aria-label={t('overview_tier2_log')}>
+          <h2>{t('overview_tier2_log')}</h2>
+          {#if captureLog.length === 0}<p>{t('overview_tier2_log_empty')}</p>{/if}
+          <ul>
+            {#each captureLog as entry, index (entry.ts + '-' + index)}
+              <li><time datetime={new Date(entry.ts).toISOString()}>{new Date(entry.ts).toLocaleTimeString()}</time> {entry.reason}</li>
+            {/each}
+          </ul>
+          <button onclick={() => void refreshCaptureLog()}>{t('overview_tier2_log_refresh')}</button>
+        </section>
+      </div>
+    </details>
   </div>
   {#if missingFiles}<p role="alert">{t('overview_alert_missing')}</p>{/if}
   {#if !ready}<p>{t('overview_opening')}</p>
@@ -935,6 +1027,12 @@
   .storage-content p{font-size:.86rem;line-height:1.45}
   .storage-content label{display:grid;gap:.25rem;margin-top:.7rem}
   .storage-content input[type=file]{min-width:0;width:100%;box-sizing:border-box}
+/* T-37B Tier 2 settings drawer + decision log. */
+.tier2-allow{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center}
+.tier2-allow label{display:flex;gap:.4rem;align-items:center;margin-top:0}
+.tier2-allow input[type=text]{min-width:0;max-width:16rem}
+.auto-capture-drawer ul{max-height:11rem;overflow-y:auto;margin:.2rem 0;padding-left:1.1rem;display:grid;gap:.15rem}
+.auto-capture-drawer li{font-size:.78rem;line-height:1.35}
   .toolbar,.segment-actions form{display:flex;align-items:center;flex-wrap:wrap;gap:.6rem;margin:0 0 .8rem}
   input,button,select,summary{font:inherit}
   button,select,input:not([type=checkbox]):not([type=range]){padding:.5rem;border:1px solid var(--line);border-radius:.45rem;background:var(--surface);color:var(--ink)}

@@ -29,7 +29,7 @@ async function sha(bytes:ArrayBuffer) {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
 }
 function checkSignal(signal:AbortSignal) {if(signal.aborted)throw new DOMException('Compaction cancelled','AbortError');}
-export async function publishReel(db:IDBDatabase,vault:FileSystemDirectoryHandle,candidate:ReelCandidate,signal:AbortSignal){
+export async function publishReel(db:IDBDatabase,vault:FileSystemDirectoryHandle,candidate:ReelCandidate,signal:AbortSignal,excluding?:ReadonlySet<string>){
   const {snapshot,codec,reel,strip,deltas,offsets,spriteFrames}=candidate;
   if(snapshot.version!==1 || !validId.test(snapshot.segmentId) || !Array.isArray(snapshot.sources) ||
     snapshot.sources.length<12||snapshot.sources.length>120 || !Array.isArray(deltas)||deltas.length!==3 ||
@@ -77,7 +77,7 @@ export async function publishReel(db:IDBDatabase,vault:FileSystemDirectoryHandle
       raw.onsuccess=()=>{
         if(signal.aborted){abort();return;}
         if(!segment.result)return;
-        const now=ordered(raw.result as Frame[]);
+        const now=ordered((raw.result as Frame[]).filter(frame=>!excluding?.has(frame.id)));
         if(now.length!==snapshot.sources.length||!now.every((source,i)=>source.id===snapshot.sources[i]?.id&&source.file===snapshot.sources[i]?.file))return;
         tx.objectStore('settings').put(row);
         wrote=true;

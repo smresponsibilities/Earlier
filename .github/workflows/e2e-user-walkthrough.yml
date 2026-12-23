@@ -1,0 +1,91 @@
+name: E2E User Walkthrough and Fast-Forward Day
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - '.github/actions/pnpm-store-cache/**'
+      - '.github/workflows/e2e-user-walkthrough.yml'
+      - 'apps/extension/**'
+      - 'packages/**'
+      - 'scripts/smoke/**'
+      - 'scripts/bounded-session-gate/windows-input.ps1'
+      - 'pnpm-lock.yaml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: earlier-e2e-walkthrough-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+jobs:
+  walkthrough-chrome:
+    if: github.repository == 'smresponsibilities/Earlier' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: ./.github/actions/pnpm-store-cache
+      - run: pnpm install --frozen-lockfile
+      - name: Build shipped Chrome bundle
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:EXPECTED_SHA) { throw 'Exact candidate mismatch' }
+          pnpm build:chrome
+      - name: Run full user walkthrough in signed Chrome
+        shell: pwsh
+        env:
+          EARLIER_WALKTHROUGH_BROWSER: chrome
+          EARLIER_WALKTHROUGH_SHA: ${{ env.EXPECTED_SHA }}
+        run: node scripts/smoke/t37-user-walkthrough.mjs
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: earlier-e2e-walkthrough-chrome
+          path: tests/artifacts/smoke/t37-user-walkthrough-chrome.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  fastforward-day-personas:
+    if: github.repository == 'smresponsibilities/Earlier' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: ./.github/actions/pnpm-store-cache
+      - run: pnpm install --frozen-lockfile
+      - name: Build shipped Chrome bundle
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:EXPECTED_SHA) { throw 'Exact candidate mismatch' }
+          pnpm build:chrome
+      - name: Run 24h+ multi-persona fast-forward simulation in signed Chrome
+        shell: pwsh
+        env:
+          EARLIER_WALKTHROUGH_BROWSER: chrome
+          EARLIER_WALKTHROUGH_SHA: ${{ env.EXPECTED_SHA }}
+        run: node scripts/smoke/t37-fastforward-day.mjs
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: earlier-e2e-fastforward-chrome
+          path: tests/artifacts/smoke/t37-fastforward-chrome.json
+          if-no-files-found: warn
+          retention-days: 14

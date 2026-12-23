@@ -7,6 +7,7 @@ export type Request =
   | { kind: 'guardedPut'; frame: Draft; buffer: ArrayBuffer; authorization: MessagePort; guardStage?: true; ensureSegment?: { id: string; day: string; start: number } }
   | { kind: 'putBatch'; frames: {frame: Draft;buffer: ArrayBuffer}[]; durability?: 'strict' | 'relaxed'; ensureSegment?: { id: string; day: string; start: number } }
   | { kind: 'forget'; day: string; after: number; before: number }
+  | { kind: 'segmentEnd'; segment: { id: string; end: number; dwellMs: number; openerTabId?: number } }
   | { kind: 'forgetRecent'; after: number; before: number }
   | { kind: 'wipeDomain'; domain: string }
   | { kind: 'segment'; segment: Segment }

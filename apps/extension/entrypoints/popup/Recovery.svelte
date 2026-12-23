@@ -239,7 +239,8 @@
       const win = await browser.windows.getCurrent();
       if (!win.id || win.type !== 'normal' || win.incognito === true) throw new Error(t('popup_err_sweep'));
       const tabs = await browser.tabs.query({windowId: win.id});
-      const plan = planSweep(tabs.map(entry => ({id: entry.id ?? -1, pinned: entry.pinned, url: entry.url, title: entry.title})), win.id);
+      const activeId = tabs.find(entry => entry.active)?.id;
+      const plan = planSweep(tabs.map(entry => ({id: entry.id ?? -1, pinned: entry.pinned, url: entry.url, title: entry.title})), activeId);
       if (!plan.closeIds.length) throw new Error(t('popup_err_sweep'));
       sweepTabs = {close: plan.recordSites, preserved: plan.preserved};
       propose({kind: 'sweep', closeIds: plan.closeIds, sites: plan.recordSites, preserved: plan.preserved},

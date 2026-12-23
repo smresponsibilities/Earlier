@@ -8,6 +8,8 @@ export interface Frame {
 }
 export interface Segment { id: string; day: string; start: number; status: string; pinned: boolean;
   reelPath?: string | null; reelCodec?: string | null; stripPath?: string | null; aiSummary?: string | null;
+  /** Finalized segment end time and dwell, flushed by Tier 2 transitions (T-37B). */
+  end?: number; dwellMs?: number; openerTabId?: number;
 }
 export interface Draft { id: string; day: string; ts: number; segment: string; domain: string; url: string;
   manualBurst?: boolean;

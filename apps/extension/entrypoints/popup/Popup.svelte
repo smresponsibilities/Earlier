@@ -7,13 +7,14 @@
   import '../../../../packages/ui/src/tokens.css';
   import './popup.css';
   import BrandMark from '../../../../packages/ui/src/BrandMark.svelte';
+  import { AUTO_CAPTURE_KEY } from '../../media/auto-capture';
   import { resolveActiveTab, type ActiveTab } from './active-tab';
   import { exclusionHost } from './exclusion';
   import ManualCapture from './ManualCapture.svelte';
   import ForegroundSession from './ForegroundSession.svelte';
 
   const KEY = 'earlier-privacy-v1';
-  type Settings = { pauseUntil?: number; excludedDomains?: string[]; pageTextIndexing?: boolean; segmentSummaries?: boolean };
+  type Settings = { pauseUntil?: number; excludedDomains?: string[]; pageTextIndexing?: boolean; segmentSummaries?: boolean; storePaths?: boolean };
 
   let status = $state(t('popup_checking_settings'));
   let domainLabel = $state(t('popup_checking_tab'));
@@ -22,6 +23,10 @@
   let busy = $state(false);
   let indexing = $state(false);
   let summaries = $state(false);
+  let storePaths = $state(false);
+  // Live Tier 2 status line (T-37B): REC / PAUSED / BLOCKED / OFF plus cadence.
+  let tier2Line = $state('');
+  let tier2State = $state('off');
   let drawer: HTMLDetailsElement | undefined = $state();
   let sessionTab: ActiveTab | null = $state(null);
   let sessionEligible = $state(false);
@@ -69,6 +74,17 @@
       : result ? t('popup_status_restricted') : t('popup_status_unavailable');
     indexing = prior.pageTextIndexing === true;
     summaries = prior.segmentSummaries === true;
+    storePaths = prior.storePaths === true;
+    // Tier 2 live status (T-37B): enabled state + cadence from the auto-capture
+    // key, reconciled with the pause/exclusion state already computed above.
+    const auto = (await browser.storage.local.get(AUTO_CAPTURE_KEY))[AUTO_CAPTURE_KEY] as
+      { enabled?: boolean; cadenceSeconds?: number } | undefined;
+    const autoEnabled = auto?.enabled === true;
+    const cadence = auto?.cadenceSeconds === 5 || auto?.cadenceSeconds === 30 ? auto.cadenceSeconds : 10;
+    if (!autoEnabled) { tier2State = 'off'; tier2Line = t('popup_tier2_off'); }
+    else if (pausedNow) { tier2State = 'paused'; tier2Line = t('popup_tier2_paused'); }
+    else if (mode === 'ready') { tier2State = 'rec'; tier2Line = t('popup_tier2_rec', cadence); }
+    else { tier2State = 'blocked'; tier2Line = t('popup_tier2_blocked'); }
   }
   async function runAction(action: () => Promise<void>) {
     if (busy) return;
@@ -90,7 +106,7 @@
       await update(prior => ({excludedDomains: [...new Set([...(Array.isArray(prior.excludedDomains) ? prior.excludedDomains : []), host])]}));
     })();
   }
-  function onToggle(event: Event, field: 'pageTextIndexing' | 'segmentSummaries') {
+  function onToggle(event: Event, field: 'pageTextIndexing' | 'segmentSummaries' | 'storePaths') {
     if (!event.isTrusted) { event.preventDefault(); return; }
     const next = (event.currentTarget as HTMLInputElement).checked;
     void runAction(() => update(() => ({[field]: next})));
@@ -138,6 +154,7 @@
   <div class="popup-context">
     <p id="popup-domain" class="popup-domain">{domainLabel}</p>
     <p id="popup-status" class="popup-status" role="status" data-mode={mode}>{status}</p>
+    <p id="popup-tier2" class="popup-tier2" role="status" data-tier2={tier2State}>{tier2Line}</p>
   </div>
   <div id="popup-manual-capture"><ManualCapture /></div>
   <ForegroundSession tab={sessionTab} eligible={sessionEligible} />
@@ -154,6 +171,10 @@
     <label class="popup-indexing">
       <input type="checkbox" checked={summaries} onchange={event => onToggle(event, 'segmentSummaries')}>
       {t('popup_summaries_label')}
+    </label>
+    <label class="popup-indexing">
+      <input type="checkbox" checked={storePaths} onchange={event => onToggle(event, 'storePaths')}>
+      {t('popup_paths_label')}
     </label>
     <button type="button" disabled={busy} onclick={forget15}>{t('popup_forget_15')}</button>
   </div>

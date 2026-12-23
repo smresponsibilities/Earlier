@@ -11,6 +11,7 @@ type Input =
   | { kind: 'guardedPut'; frame: Draft; buffer: ArrayBuffer; authorization: MessagePort; guardStage?: true; ensureSegment?: SessionSegment }
   | { kind: 'putBatch'; frames: { frame: Draft; buffer: ArrayBuffer }[]; durability?: 'strict' | 'relaxed'; ensureSegment?: SessionSegment }
   | { kind: 'forget'; day: string; after: number; before: number }
+  | { kind: 'segmentEnd'; segment: { id: string; end: number; dwellMs: number; openerTabId?: number } }
   | { kind: 'forgetRecent'; after: number; before: number }
   | { kind: 'wipeDomain'; domain: string }
   | { kind: 'segment'; segment: Segment }
@@ -291,6 +292,21 @@ async function handle(db: IDBDatabase, dir: FileSystemDirectoryHandle, input: In
       return commit(db, ['segments'], tx => tx.objectStore('segments').put({id:s.id, day:s.day, start:s.start, status:String(s.status), pinned:s.pinned, pinKey:Number(s.pinned), reelPath:safeText(s.reelPath,512)||null, reelCodec:safeText(s.reelCodec,80)||null, stripPath:safeText(s.stripPath,512)||null, aiSummary:safeText(s.aiSummary,2000)||null}));
     }
     case 'delete': return purge(db, dir, await forSegment(db, input.segment), input.segment);
+    case 'segmentEnd': {
+      // Tier 2 transition flush (T-37B): finalize end time/dwell on the live
+      // segment row without touching compaction or pin fields.
+      const s = input.segment;
+      if (!s.id || !Number.isFinite(s.end) || !Number.isFinite(s.dwellMs)) throw new Error('Invalid segment end');
+      return commit(db, ['segments'], tx => {
+        const request = tx.objectStore('segments').get(s.id);
+        request.onsuccess = () => {
+          const row = request.result as Segment | undefined;
+          if (!row) return;
+          tx.objectStore('segments').put({ ...row, end: s.end, dwellMs: Math.max(0, Math.round(s.dwellMs)),
+            ...(s.openerTabId !== undefined ? { openerTabId: s.openerTabId } : {}) });
+        };
+      });
+    }
     case 'forgetRecent': {
       if (!Number.isFinite(input.after) || !Number.isFinite(input.before) || input.after > input.before) throw new Error('Invalid forget range');
       if (input.before - input.after > 900_000) throw new Error('Invalid forget window');

@@ -100,12 +100,15 @@ async function exactBrand(brand) {
     try{if((await stat(target)).isFile()){executablePath=target;break;}}catch(error){if(error.code!=='ENOENT')throw error;}
   }
   assert(executablePath,'Official signed Chromium-family binary not found');
-  const check=spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-Command',[
+  const verifyArgs=['-NoProfile','-NonInteractive','-Command',[
     '$ErrorActionPreference="Stop"',
     '$item=Get-Item -LiteralPath $env:EARLIER_NATIVE_BROWSER',
     '$sig=Get-AuthenticodeSignature -LiteralPath $item.FullName',
     '[PSCustomObject]@{version=$item.VersionInfo.ProductVersion; product=$item.VersionInfo.ProductName; status=[string]$sig.Status; publisher=$sig.SignerCertificate.Subject} | ConvertTo-Json -Compress',
-  ].join(';')],{encoding:'utf8',windowsHide:true,timeout:30000,env:{...process.env,EARLIER_NATIVE_BROWSER:executablePath}});
+  ].join(';')];
+  const verifyEnv={...process.env,EARLIER_NATIVE_BROWSER:executablePath};
+  let check=spawnSync('pwsh.exe',verifyArgs,{encoding:'utf8',windowsHide:true,timeout:30000,env:verifyEnv});
+  if(check.error?.code==='ENOENT')check=spawnSync('powershell.exe',verifyArgs,{encoding:'utf8',windowsHide:true,timeout:30000,env:verifyEnv});
   assert(check.status===0&&!check.error,'Browser signature verification did not complete');
   const id=JSON.parse(check.stdout);
   assert.equal(id.status,'Valid','Native fixture browser signature invalid');

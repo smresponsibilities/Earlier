@@ -1,7 +1,7 @@
 :root { font: 13px/1.48 var(--ui); }
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html, body { inline-size: 360px; min-inline-size: 360px; }
+html, body { inline-size: 360px; min-inline-size: 360px; overflow-x: clip; }
 body { margin: 0; padding: 14px; }
 .earlier-popup p, .earlier-popup h1, .earlier-popup h2 { margin: 0; }
 .popup-header { display: flex; align-items: center; gap: 10px; margin-bottom: 13px; }

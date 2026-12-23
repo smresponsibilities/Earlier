@@ -20,6 +20,9 @@ try {
   const page = await context.newPage();
   await page.goto(origin + '/rewind.html');
   const storage=page.locator('details.storage');
+  const autoCapture=page.locator('details.auto-capture-drawer');
+  assert.equal(await storage.count(),1,'Storage & Backup is a distinct drawer');
+  assert.equal(await autoCapture.count(),1,'Auto-capture has its own drawer');
   const prune=page.getByRole('button',{name:'Prune local screenshots'});
   assert.equal(await storage.evaluate(node=>node.open),false,'Maintenance controls start collapsed');
   assert.equal(await prune.isVisible(),false);
@@ -30,6 +33,7 @@ try {
       button.textContent === 'Prune local screenshots' && !button.disabled));
   };
   await ready();
+  assert.equal(await autoCapture.evaluate(node=>node.open),false,'Opening Storage & Backup leaves Auto-capture closed');
   // Test-only storage helpers are installed in the disposable page after each navigation.
   const fixture = (op, rows = []) => page.evaluate(async ({op,rows}) => {
     const vaultName = 'earlier-vault-v1';
